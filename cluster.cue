@@ -658,8 +658,8 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 		// in, so it presupposes `auth`.
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
-			google?: _#SignInProvider & {_name: "google"}
-			apple?:  _#SignInProvider & {_name: "apple"}
+			google?:                                    _#SignInProvider & {_name: "google"}
+			apple?:                                     _#SignInProvider & {_name: "apple"}
 			// The Ory broker's: no preset names its issuer, so the program does.
 			email?: _#SignInProvider & {_name: "email", issuer: _, client: _}
 			// AT Protocol's client is the door's origin and its issuer the
@@ -667,16 +667,16 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 			bluesky?: close({})
 		}
 		_#SignInProvider: {
-			_name: string
+			_name:                                                                string
 			[!~"^(_name|issuer|internal|client|scope|params|credential)$"]~(K,_): error("signIn.\(_name).\(K): field not allowed")
 			// Signs in by the ID token the provider's own button hands the
 			// page, for a client registered to the page's origins.
 			credential?: true
-			issuer?:   string & !="" & !~"[$}]"
-			internal?: string & !="" & !~"[$}]"
-			client?:   string & !="" & !~"[$}]"
-			scope?:    string & !="" & !~"[$}]"
-			params?:   string & !="" & !~"[$}]"
+			issuer?:     string & !="" & !~"[$}]"
+			internal?:   string & !="" & !~"[$}]"
+			client?:     string & !="" & !~"[$}]"
+			scope?:      string & !="" & !~"[$}]"
+			params?:     string & !="" & !~"[$}]"
 		}
 		if len(signIn) > 0 {
 			auth: true
@@ -1298,7 +1298,8 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 				if X.meta.served != _|_ {deps: ["\(X.meta.served.ref):outs"]}
 				dockerfile: {
 					// The root an app static's target mirrors its path under, or "".
-					let _under = [for s in X.meta.statics {[
+					let _staticFiles = [if X.meta.served == _|_ for s in X.meta.statics {s.file}]
+					let _under = [if X.meta.served == _|_ for s in X.meta.statics {[
 						if !strings.HasPrefix(s.file, X.meta.runtime) if strings.HasSuffix(s.target, "/\(s.file)") {strings.TrimSuffix(s.target, s.file)},
 						"",
 					][0]}]
@@ -1332,7 +1333,7 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 								{from: {name: "root"}, srcs: [strings.TrimPrefix(s.file, X.meta.root)], dst: s.target}
 							},
 							if _under[i] != "" {
-								{srcs: [for t in list.Slice(X.meta.statics, i, _end["\(i)"]) {t.file}], dst: _under[i], parents: true}
+								{srcs: list.Slice(_staticFiles, i, _end["\(i)"]), dst: _under[i], parents: true}
 							},
 							{srcs: [s.file], dst: s.target},
 						][0]}],
@@ -1491,7 +1492,7 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 						dockerfile: null
 					}
 					dockerfile: {
-						from:    name: #RedisImage
+						from: name: #RedisImage
 						workdir: "/data"
 						cmd:     ["sh", "-c", "exec redis-server --save '' --appendonly no --maxmemory \"${REDIS_MAXMEMORY:-256mb}\" --maxmemory-policy noeviction"]
 						healthcheck: {
@@ -1575,7 +1576,7 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 						// so the rendered file is the only pipeline conduit finds and
 						// every start of the container can render it again.
 						copy: [{srcs: [X.meta.conduitTemplate], dst: "/conduit/cdc-to-bus.yaml.tmpl"}]
-						cmd: ["sh", "-c", "set -eu; mkdir -p /conduit/pipelines; envsubst < /conduit/cdc-to-bus.yaml.tmpl > /conduit/pipelines/cdc-to-bus.yaml; slot=$(sed -nE 's/.*logrepl\\.slotName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); pub=$(sed -nE 's/.*logrepl\\.publicationName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); if [ -n \"$slot\" ]; then [ -n \"$pub\" ] || { echo \"conduit: slot $slot has no logrepl.publicationName\" >&2; exit 1; }; state=$(printf '%s\\n' \"SELECT COALESCE((SELECT '1' FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost'), '0') || ',' || COALESCE((SELECT '1' FROM pg_publication WHERE pubname = :'pub' AND obj_description(oid, 'pg_publication') = 'slot_reset_pending'), '0');\" | psql \"$DATABASE_URL\" -XAt -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"); if [ \"$state\" != \"0,0\" ]; then echo \"conduit: slot $slot recovery needed ($state); recreating slot and signalling readers to rebuild\" >&2; i=0; until curl -fsS \"$MESH_EVENTS_URL/v1.0/healthz/outbound\" >/dev/null; do i=$((i + 1)); [ \"$i\" -lt 30 ] || { echo \"conduit: mesh-events at $MESH_EVENTS_URL not ready\" >&2; exit 1; }; sleep 1; done; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS 'slot_reset_pending';\" \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost';\" \"SELECT pg_create_logical_replication_slot(:'slot', 'pgoutput') WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = :'slot');\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"; curl -fsS -H 'Content-Type: text/plain' --data '{\"__table\":\"slot_reset\"}' \"$MESH_EVENTS_URL/v1.0/publish/redis-streams/cdc-events\"; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS NULL;\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v pub=\"$pub\"; fi; fi; exec /app/conduit run"]
+						cmd:  ["sh", "-c", "set -eu; mkdir -p /conduit/pipelines; envsubst < /conduit/cdc-to-bus.yaml.tmpl > /conduit/pipelines/cdc-to-bus.yaml; slot=$(sed -nE 's/.*logrepl\\.slotName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); pub=$(sed -nE 's/.*logrepl\\.publicationName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); if [ -n \"$slot\" ]; then [ -n \"$pub\" ] || { echo \"conduit: slot $slot has no logrepl.publicationName\" >&2; exit 1; }; state=$(printf '%s\\n' \"SELECT COALESCE((SELECT '1' FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost'), '0') || ',' || COALESCE((SELECT '1' FROM pg_publication WHERE pubname = :'pub' AND obj_description(oid, 'pg_publication') = 'slot_reset_pending'), '0');\" | psql \"$DATABASE_URL\" -XAt -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"); if [ \"$state\" != \"0,0\" ]; then echo \"conduit: slot $slot recovery needed ($state); recreating slot and signalling readers to rebuild\" >&2; i=0; until curl -fsS \"$MESH_EVENTS_URL/v1.0/healthz/outbound\" >/dev/null; do i=$((i + 1)); [ \"$i\" -lt 30 ] || { echo \"conduit: mesh-events at $MESH_EVENTS_URL not ready\" >&2; exit 1; }; sleep 1; done; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS 'slot_reset_pending';\" \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost';\" \"SELECT pg_create_logical_replication_slot(:'slot', 'pgoutput') WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = :'slot');\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"; curl -fsS -H 'Content-Type: text/plain' --data '{\"__table\":\"slot_reset\"}' \"$MESH_EVENTS_URL/v1.0/publish/redis-streams/cdc-events\"; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS NULL;\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v pub=\"$pub\"; fi; fi; exec /app/conduit run"]
 					}
 					compose: {
 						develop: watch: [{action: "sync+restart", path: "../\(X.meta.conduitTemplate)", target: "/conduit/cdc-to-bus.yaml.tmpl"}]
@@ -2384,25 +2385,10 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 		service_healthy:                "healthy"
 		service_completed_successfully: "completed"
 	}
-	// What a target waits on; a target that waits on nothing has no field.
-	_waits: {
-		let W = self
-		t: _
-		out: {
-			if W.t.compose != _|_ if W.t.compose.depends_on != _|_ {for k, v in W.t.compose.depends_on {(k): v}}
-			if W.t.entrypoint != _|_ if W.t.entrypoint.after != _|_ {
-				for k, c in W.t.entrypoint.after {(k): {started: _started, healthy: _healthy, completed: _completed}[c]}
-			}
-		}
-	}
-	_networks: {
-		let N = self
-		name:     string
-		t:        _
-		_bridges: [for b in R.cluster.state.bridges if b.container == N.name if b.simulator != _|_ {b}]
-		_base:    [if N.t.compose.networks != _|_ {N.t.compose.networks}, if len(_bridges) > 0 {[]}, ["default"]][0]
-		out:      [for nw, _ in {for n in list.Concat([_base, [if len(_bridges) > 0 {"airlock-out"}], [for b in _bridges {"bridge-\(b.name)-egress"}]]) {(n): true}} {nw}]
-	}
+	// What a target waits on and bridge simulators for each container, precomputed once.
+	_bridgesByContainer: {for n, _ in R._local {
+		(n): [for b in R.cluster.state.bridges if b.container == n if b.simulator != _|_ {b}]
+	}}
 	// A bridge's container runs here only as its simulator.
 	_bridged:    {for b in R.cluster.state.bridges {(b.container): true}}
 	_simulators: {for b in R.cluster.state.bridges if b.simulator != _|_ {(b.container): b.simulator}}
@@ -2414,6 +2400,14 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 			}
 		}
 	}
+	_waitsByTarget: {for n, t in R._local {
+		(n): {
+			if t.compose != _|_ if t.compose.depends_on != _|_ {for k, v in t.compose.depends_on {(k): v}}
+			if t.entrypoint != _|_ if t.entrypoint.after != _|_ {
+				for k, c in t.entrypoint.after {(k): {started: _started, healthy: _healthy, completed: _completed}[c]}
+			}
+		}
+	}}
 	targets: {
 		// Every bridge's container is declared and built, run here or not: a
 		// release deploys the real one.
@@ -2506,6 +2500,10 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 		}
 		for n, t in R._local {
 			let restartOnFailure = [if t.compose != _|_ if t.compose.restart != _|_ {t.compose.restart == "on-failure"}, false][0]
+			let _waits = R._waitsByTarget[n]
+			let _bridges = R._bridgesByContainer[n]
+			let _baseNetworks = [if t.compose.networks != _|_ {t.compose.networks}, if len(_bridges) > 0 {[]}, ["default"]][0]
+			let _networkList = [for nw, _ in {for nwKey in list.Concat([_baseNetworks, [if len(_bridges) > 0 {"airlock-out"}], [for b in _bridges {"bridge-\(b.name)-egress"}]]) {(nwKey): true}} {nw}]
 			(n): {
 				for f, v in t if f != "compose" && f != "deps" && f != "entrypoint" && (!restartOnFailure || f != "process-compose") {(f): v}
 				if restartOnFailure {
@@ -2523,7 +2521,7 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 					entrypoint: {
 						for ef, ev in t.entrypoint if ef != "after" {(ef): ev}
 						after: {
-							for k, v in (R._waits & {"t": t}).out if R._local[k].entrypoint != _|_ {
+							for k, v in _waits if R._local[k].entrypoint != _|_ {
 								(k): _afterCondition[v.condition]
 							}
 						}
@@ -2532,21 +2530,21 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 
 				// What it waits on, and an image it copies from (a `from.ref`
 				// copy, which bayt does not read as a dependency).
-				deps: list.Concat([[for k, _ in (R._waits & {"t": t}).out {":\(k):outs"}], [if t.deps != _|_ for d in t.deps {d}]])
+				deps: list.Concat([[for k, _ in _waits {":\(k):outs"}], [if t.deps != _|_ for d in t.deps {d}]])
 				compose: {
 					for f, v in t.compose if f != "depends_on" && f != "networks" {(f): v}
-					depends_on: {for k, v in (R._waits & {"t": t}).out {("\(R.project)-\(k)"): v}}
-					networks:   {for nw in (R._networks & {name: n, "t": t}).out {(nw): aliases: [n]}}
+					depends_on: {for k, v in _waits {("\(R.project)-\(k)"): v}}
+					networks:   {for nw in _networkList {(nw): aliases: [n]}}
 				}
 			}
 		}
 	}
 	_dangling: [
-		for b in R.cluster.state.bridges if b.simulator != _|_ if !list.Contains([for m, _ in R._live {m}], b.container) {"bridge \(b.name) references missing container \(b.container)"},
+		for b in R.cluster.state.bridges if b.simulator != _|_ if R._live[b.container] == _|_ {"bridge \(b.name) references missing container \(b.container)"},
 		for b in R.cluster.state.bridges if b.simulator != _|_
 		for o in R.cluster.state.bridges if o.container == b.container if o.simulator != _|_ if o.name != b.name {"bridges \(b.name) and \(o.name) both simulate container \(b.container)"},
-		for n, t in R._local for k, _ in (R._waits & {"t": t}).out
-		if !list.Contains([for m, _ in R._local {m}], k) {"\(n) waits on \(k)"},
+		for n, w in R._waitsByTarget for k, _ in w
+		if R._local[k] == _|_ {"\(n) waits on \(k)"},
 	]
 	_dangling: []
 }

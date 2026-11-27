@@ -1,9 +1,9 @@
 import assert from 'node:assert/strict'
-import { PGlite } from 'npm:@electric-sql/pglite@0.5.8'
+import { PGlite } from 'npm:@electric-sql/pglite@0.5.17'
 import { pg_ivm } from 'npm:@electric-sql/pglite-pg_ivm@0.0.9'
 import { loadIncrementalViews } from './runtime.ts'
 
-Deno.test('pg_ivm 1.13 maintains joins, grouped counts and maxima transactionally on PGlite 0.5.8', async () => {
+Deno.test('pg_ivm 1.13 maintains joins, grouped counts and maxima transactionally on PGlite 0.5.17', async () => {
   const db = await loadIncrementalViews(await PGlite.create({ extensions: { pg_ivm } }))
   try {
     await db.exec(await Deno.readTextFile(new URL('./proof.sql', import.meta.url)))

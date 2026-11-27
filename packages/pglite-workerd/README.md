@@ -1,7 +1,7 @@
 ---
 type: reference
 title: PGlite for workerd
-description: "@electric-sql/pglite 0.5.8 built so a Durable Object loads it as built, its data directory kept page by page in the object's SQLite, and the resumable, verified load that puts a directory there."
+description: "@electric-sql/pglite 0.5.17 built so a Durable Object loads it as built, its data directory kept page by page in the object's SQLite, and the resumable, verified load that puts a directory there."
 ---
 
 # PGlite for workerd
@@ -17,17 +17,25 @@ Stock PGlite does not load in workerd. It misdetects its environment, asks for
 callbacks (workerd: "Wasm code generation disallowed by embedder"), and re-arms
 an idle timer every 10 s that keeps an object awake. This build has none of
 those: plpgsql, dict_snowball and unaccent (with its rules, for search that
-ignores accents, as the cluster's PostgreSQL offers) linked in, host callbacks as imports,
-`-sENVIRONMENT=web`, assets resolved against `import.meta.url` only when not
-passed, a 16 MiB memory minimum, 1 MiB linear heap growth, and no timer left
-pending between queries. Linear growth limits unused WASM allocation at the
-cost of more frequent growth operations; it does not cap the heap.
-[`bayt.cue`](bayt.cue) pins every input; [`patches/`](patches) carries the
-source changes, [`wasm.nu`](wasm.nu) the relink.
+ignores accents, as the cluster's PostgreSQL offers) linked in, host callbacks
+through trampolines compiled in, `-sENVIRONMENT=web`, a 16 MiB memory minimum,
+1 MiB linear heap growth, and no timer left pending between queries. Linear
+growth limits unused WASM allocation at the cost of more frequent growth
+operations; it does not cap the heap.
+
+Upstream's sources build as published. [`host/`](host) is linked around them
+instead of patched into them, so an upgrade changes pins, not hunks:
+[`pgl_host.c`](host/pgl_host.c) holds the trampolines, the wrapped `dlopen`,
+`dlsym` and `dlclose` that find the linked modules, and the wrapped
+`enable_timeout_after` and `enable_timeout_every` that never arm the idle
+stats and startup-progress timeouts (`-Wl,--wrap`);
+[`add-function.js`](host/add-function.js), a pre-js, hands PGlite's
+`addFunction` a trampoline in place of a module compiled at runtime.
+[`bayt.cue`](bayt.cue) pins every input, [`wasm.nu`](wasm.nu) the relink.
 
 | Target | Image | Product |
 |---|---|---|
-| `wasm` | pglite-builder 3.1.74-7 | `release/`: `pglite.{js,wasm,data}`, `initdb.{js,wasm}` |
+| `wasm` | pglite-builder 6.0.13-1 | `release/`: `pglite.{js,wasm,data}`, `initdb.{js,wasm}` |
 | `dist` | node 22.23.3, pnpm 9.7.0 | `dist/`: pglite's package over `wasm`'s release |
 | `icu` | node 22.23.3 | `icu-root.tgz`: the five ICU 76 files a collation over the root locale (`und-u-…`) opens, out of 4,136 |
 | `package` | scratch | both at the image root, for a local export |

@@ -10,14 +10,14 @@
       }
     ],
     "from": {
-      "name": "electricsql/pglite-builder:3.1.74-7@sha256:9e75d29ed19d651b393bf9462bbe770405bd3b26e57d3b76001ac844539835e1"
+      "name": "electricsql/pglite-builder:6.0.13-1@sha256:bf535c52c522f2c33582e5cd5cd3ca47997013d0fb28c2eacbbe59380e6241ff"
     },
     "add": [
       {
         "dest": "/src/",
-        "sha256": "31b7d5c46a9501b653536cce2ba593739144981cb0aa25692b678d68505ad2cd",
+        "sha256": "da3dd47e6f2cd2f1965b186355be48fc2f379479060f1f8a53bd4c221a591944",
         "unpack": true,
-        "url": "https://github.com/electric-sql/postgres-pglite/archive/b133782cd759f08b3aeb263b80a963b39c7b7af1.tar.gz"
+        "url": "https://github.com/electric-sql/postgres-pglite/archive/b25720fc33b4ddac4ef808ff24f214561ce8c066.tar.gz"
       },
       {
         "url": "https://codeload.github.com/sraoss/pg_ivm/tar.gz/b66487f7a6f8deee3998e858d773e19923e4bd4b",
@@ -44,7 +44,7 @@
   "srcs": {
     "globs": [
       "wasm.nu",
-      "patches/postgres-pglite.patch",
+      "host/**",
       "modules/**"
     ],
     "exclude": []
@@ -59,7 +59,7 @@
     "globs": []
   },
   "env": {
-    "PGLITE_VERSION": "0.5.8"
+    "PGLITE_VERSION": "0.5.17"
   },
   "synthetics": {
     "bayt": {
@@ -138,7 +138,7 @@
       "outs": {
         "globs": [
           "wasm.nu",
-          "patches/postgres-pglite.patch",
+          "host/**",
           "modules/**"
         ],
         "exclude": []
@@ -174,7 +174,7 @@
       "srcs": {
         "globs": [
           "wasm.nu",
-          "patches/postgres-pglite.patch",
+          "host/**",
           "modules/**"
         ],
         "exclude": [],
@@ -183,7 +183,7 @@
       },
       "name": "builtin",
       "dockerfile": {
-        "do": "nu wasm.nu /src/postgres-pglite-b133782cd759f08b3aeb263b80a963b39c7b7af1 release /src/pg_ivm-b66487f7a6f8deee3998e858d773e19923e4bd4b"
+        "do": "nu wasm.nu /src/postgres-pglite-b25720fc33b4ddac4ef808ff24f214561ce8c066 release /src/pg_ivm-b66487f7a6f8deee3998e858d773e19923e4bd4b"
       },
       "shell": "exec",
       "stop": false

@@ -1,4 +1,4 @@
-// @electric-sql/pglite 0.5.8 built so a Durable Object loads it as built
+// @electric-sql/pglite 0.5.17 built so a Durable Object loads it as built
 // (README.md): every stage runs in a pinned image from pinned sources, and
 // `package` is the directory `just build` exports to dist/.
 package pglite_workerd
@@ -11,15 +11,15 @@ import (
 	ivm "github.com/bonisoft3/mecha/packages/incremental-views:incremental_views"
 )
 
-// @electric-sql/pglite@0.5.8 and the postgres-pglite commit it pins, as
+// @electric-sql/pglite@0.5.17 and the postgres-pglite commit it pins, as
 // GitHub's archives of those commits.
 _pglite: {
-	commit: "ae182ff8bd5ba4acb887d6c925d607a1498aa0b5"
-	sha256: "10b24517c31d23bbe952fa8cf9810952cd69cc72e8527f842b23125967dbf72c"
+	commit: "5ece6ad149d33607b2d72c8819af72a30baffff3"
+	sha256: "a7eef69316cdd79c8027a6b2c2743a016e3ea0ae12f197f8e30c765ecb96bfa8"
 }
 _postgresPglite: {
-	commit: "b133782cd759f08b3aeb263b80a963b39c7b7af1"
-	sha256: "31b7d5c46a9501b653536cce2ba593739144981cb0aa25692b678d68505ad2cd"
+	commit: "b25720fc33b4ddac4ef808ff24f214561ce8c066"
+	sha256: "da3dd47e6f2cd2f1965b186355be48fc2f379479060f1f8a53bd4c221a591944"
 }
 // The ICU 76 data mecha-browser loads, as the registry's tarball.
 _icuFull: {
@@ -29,8 +29,8 @@ _icuFull: {
 // The files a collation over the root locale (`und-u-…`) opens, out of the
 // full set's 4,136: an object's isolate holds its data modules in its 128 MB.
 _icuRoot: ["icudt76l/res_index.res", "icudt76l/keyTypeData.res", "icudt76l/timezoneTypes.res", "icudt76l/coll/ucadata.icu", "icudt76l/coll/root.res"]
-// build-with-docker.sh's image at that commit, emsdk 3.1.74.
-_builder: "electricsql/pglite-builder:3.1.74-7@sha256:9e75d29ed19d651b393bf9462bbe770405bd3b26e57d3b76001ac844539835e1"
+// build-with-docker.sh's image at that commit, emsdk 6.0.13.
+_builder: "electricsql/pglite-builder:6.0.13-1@sha256:bf535c52c522f2c33582e5cd5cd3ca47997013d0fb28c2eacbbe59380e6241ff"
 // The repository's nushell (.mise.toml), a static musl binary.
 _nushell: "ghcr.io/nushell/nushell:0.115.1-alpine@sha256:f938ac013d373f4de002900cdc594dab3f2dd55696333e29ed73f48ae724cb77"
 // The node the package's build and validate_test.ts were checked under,
@@ -58,9 +58,9 @@ _build: bayt.#project & {
 		// pglite.{js,wasm,data} linked for workerd, and the initdb its
 		// package carries.
 		"wasm": {
-			srcs: globs: ["wasm.nu", "patches/postgres-pglite.patch", "modules/**"]
+			srcs: globs: ["wasm.nu", "host/**", "modules/**"]
 			outs: globs: ["release/**"]
-			env: PGLITE_VERSION: "0.5.8"
+			env: PGLITE_VERSION: "0.5.17"
 			dockerfile: {
 				from: name: _builder
 				defaultPreamble: nu: {priority: -10, copy: {
@@ -76,11 +76,10 @@ _build: bayt.#project & {
 			cmd: "builtin": dockerfile: do: "nu wasm.nu /src/postgres-pglite-\(_postgresPglite.commit) release /src/pg_ivm-\(ivm.#Source.commit)"
 		}
 
-		// The TypeScript package over the wasm: pglite's own build, with the
-		// patched sources and `wasm`'s release/ in place of upstream's.
+		// The TypeScript package over the wasm: pglite's own build, with
+		// `wasm`'s release/ in place of upstream's.
 		"dist": {
 			deps: [":wasm:outs"]
-			srcs: globs: ["patches/pglite.patch"]
 			outs: globs: ["dist/**"]
 			_tree: "/src/pglite-\(_pglite.commit)"
 			dockerfile: {
@@ -88,10 +87,10 @@ _build: bayt.#project & {
 				add: [_archive & {_repo: "pglite", _pin: _pglite}]
 			}
 			cmd: {
-				"patch": {
+				"release": {
 					priority: -3
 					shell:    "sh"
-					dockerfile: do: "git -C \(_tree) apply \"$PWD/patches/pglite.patch\" && cp -R release \(_tree)/packages/pglite/release"
+					dockerfile: do: "cp -R release \(_tree)/packages/pglite/release"
 				}
 				"pnpm": {
 					priority: -2

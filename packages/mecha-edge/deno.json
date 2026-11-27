@@ -1,7 +1,7 @@
 {
   "nodeModulesDir": "auto",
   "imports": {
-    "@electric-sql/pglite": "npm:@electric-sql/pglite@0.5.8",
+    "@electric-sql/pglite": "npm:@electric-sql/pglite@0.5.17",
     "@electric-sql/pglite-icu-full": "npm:@electric-sql/pglite-icu-full@0.0.2",
     "@simplewebauthn/server": "npm:@simplewebauthn/server@10.0.1",
     "@atproto/jwk-webcrypto": "npm:@atproto/jwk-webcrypto@0.3.4",

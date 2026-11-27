@@ -5,8 +5,8 @@
     "npm:@duckdb/duckdb-wasm@1.33.1-dev57.0": "1.33.1-dev57.0",
     "npm:@electric-sql/client@1.5.27": "1.5.27",
     "npm:@electric-sql/pglite-icu-full@0.0.2": "0.0.2",
-    "npm:@electric-sql/pglite-pg_ivm@0.0.9": "0.0.9_@electric-sql+pglite@0.5.8",
-    "npm:@electric-sql/pglite@0.5.8": "0.5.8",
+    "npm:@electric-sql/pglite-pg_ivm@0.0.9": "0.0.9_@electric-sql+pglite@0.5.17",
+    "npm:@electric-sql/pglite@0.5.17": "0.5.17",
     "npm:@tanstack/db@0.8.0": "0.8.0_typescript@5.9.3",
     "npm:@tanstack/electric-db-collection@0.4.0": "0.4.0_typescript@5.9.3",
     "npm:@types/node@*": "20.19.43",
@@ -38,14 +38,14 @@
     "@electric-sql/pglite-icu-full@0.0.2": {
       "integrity": "sha512-K/yQbMlODpnwmjIPUkM6dFKVQjdGKVPArdjmlK275KVWDY+AbHCDEuvcDZXneQw8ELYKHnXhPEhJWSFUtpLk4A=="
     },
-    "@electric-sql/pglite-pg_ivm@0.0.9_@electric-sql+pglite@0.5.8": {
+    "@electric-sql/pglite-pg_ivm@0.0.9_@electric-sql+pglite@0.5.17": {
       "integrity": "sha512-mbTcDLQyzeOG4rX6LLHhWDPJeQUv2xHvayKtf4oE7xujWEGWEDUEJP1+U0pXXELtIoWiUzzPBWjzKY1mRisqkQ==",
       "dependencies": [
         "@electric-sql/pglite"
       ]
     },
-    "@electric-sql/pglite@0.5.8": {
-      "integrity": "sha512-n9tsbUOhwx2epK1V0ZG9Ar4SHWUju04dhmzZXiSBXwBoleOvIfals33NAaWgagQVAL4Rbvx/Ptsu3P+pA09f6Q=="
+    "@electric-sql/pglite@0.5.17": {
+      "integrity": "sha512-8SvKjiUjaU+0O0dbxjOfN+jXz14TEqDWbwDkYOW1aQ11y/ph2JvFVI27ABBo5nfw+ZfSqy4hKCNlbnbB1TDE+g=="
     },
     "@microsoft/fetch-event-source@2.0.1": {
       "integrity": "sha512-W6CLUJ2eBMw3Rec70qrsEW0jOm/3twwJv21mrmj2yORiaVmVYGS4sSS5yUwvQc1ZlDLYGPnClVWmUUMagKNsfA=="
@@ -405,7 +405,7 @@
       "npm:@electric-sql/client@1.5.27",
       "npm:@electric-sql/pglite-icu-full@0.0.2",
       "npm:@electric-sql/pglite-pg_ivm@0.0.9",
-      "npm:@electric-sql/pglite@0.5.8",
+      "npm:@electric-sql/pglite@0.5.17",
       "npm:@tanstack/db@0.8.0",
       "npm:@tanstack/electric-db-collection@0.4.0",
       "npm:croner@10.0.1"

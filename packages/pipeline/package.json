@@ -19,7 +19,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@electric-sql/pglite": "^0.5.8",
+    "@electric-sql/pglite": "^0.5.17",
     "jq-wasm": "1.1.0-jq-1.8.1",
     "js-yaml": "^4.1.0"
   },

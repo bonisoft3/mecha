@@ -1,13 +1,17 @@
 # Builds PGlite's backend for workerd inside electricsql/pglite-builder, from
-# the postgres-pglite tree at <src> patched with patches/postgres-pglite.patch,
-# and writes pglite.{js,wasm,data} and initdb.{js,wasm} to <out>. Upstream's
+# the postgres-pglite tree at <src> as published, and writes
+# pglite.{js,wasm,data} and initdb.{js,wasm} to <out>. Upstream's
 # build-pglite.sh configures, builds and installs Postgres (its steps 1-2,
-# unchanged); the backend is then linked again for workerd:
+# unchanged); the backend is then linked again for workerd, with host/ linked
+# around upstream's objects rather than patched into its sources:
 #   - no dynamic linking: plpgsql, dict_snowball, unaccent, pg_ivm and the
-#     package's own modules are linked in, found by pgl_dlopen() through a
-#     generated pgl_static_modules table, and the FS
+#     package's own modules are linked in, found by host/pgl_host.c's wrapped
+#     dlopen() through a generated pgl_static_modules table, and the FS
 #     bundle carries an empty placeholder .so for each (dfmgr stat()s the file
 #     before dlopen) and no other module;
+#   - no runtime compilation for callbacks: host/add-function.js hands out
+#     trampolines compiled in for Emscripten's addFunction;
+#   - no timer between queries: host/pgl_host.c's wrapped timeouts;
 #   - -sENVIRONMENT=web: no node or worker branches in the glue;
 #   - INITIAL_MEMORY=16MB, growing on demand.
 # The tree is built at a fixed path, /work/postgres-pglite, whatever directory
@@ -22,11 +26,13 @@ const MODULES = [[name dir]; [plpgsql src/pl/plpgsql/src] [dict_snowball src/bac
 const EXPORTS = [
   _main _malloc _free _fopen _fclose _fflush _pclose ___errno_location _strerror
   _pgl_freopen _pgl_pq_flush _pgl_run_atexit_funcs _pgl_sendConnData _pgl_setPGliteActive
-  _pgl_setPGliteExitStatus _pgl_getPGliteExitStatus _pgl_startPGlite _pgl_getMyProcPort
+  _pgl_startPGlite _pgl_getMyProcPort
   _pq_buffer_remaining_data _ProcessStartupPacket _PostgresMainLoopOnce _PostgresMainLongJmp
   _PostgresSendReadyForQueryIfNecessary _IsTransactionBlock _emscripten_force_exit
+  _pgl_set_rw_cbs _pgl_set_system_fn _pgl_set_popen_fn _pgl_set_pclose_fn _pgl_trampoline
 ]
-const RUNTIME = [FS MEMFS PROXYFS setValue getValue UTF8ToString stringToNewUTF8 stringToUTF8OnStack callMain ENV]
+const RUNTIME = [FS MEMFS PROXYFS setValue getValue UTF8ToString stringToNewUTF8 stringToUTF8OnStack callMain ENV stackSave stackRestore HEAPU8]
+const WRAPPED = [dlopen dlsym dlclose enable_timeout_after enable_timeout_every]
 
 def words []: string -> list<string> { split row --regex '\s+' | where $it != '' }
 
@@ -92,7 +98,7 @@ export def static-table [modules: table]: nothing -> string {
     '/* The modules linked into this backend (pglite-build/wasm.nu). */'
     '#include "postgres.h"'
     '#include "fmgr.h"'
-    ('#include "{m}/pglite/src/pglitec/pgl_static_modules.h"' | fill $TREE)
+    '#include "pgl_static_modules.h"'
     ...$entries
     'const pgl_static_module pgl_static_modules[] = {'
     ...($modules | each {|m| '  {"{m}", {m}_symbols},' | fill $m.name })
@@ -103,9 +109,11 @@ export def static-table [modules: table]: nothing -> string {
 }
 
 # The backend linked for workerd, in src/backend.
-export def link [modules: table, cflags: list<string>, prefix: string] {
+export def link [modules: table, cflags: list<string>, prefix: string, host: path] {
   static-table $modules | save -f ($STATIC | path join pgl_static_modules.c)
-  ^emcc ...$cflags $'-I($TREE)/src/include' -c -o ($STATIC | path join pgl_static_modules.o) ($STATIC | path join pgl_static_modules.c)
+  for c in [[src out]; [($STATIC | path join pgl_static_modules.c) pgl_static_modules.o] [($host | path join pgl_host.c) pgl_host.o]] {
+    ^emcc ...$cflags $'-I($TREE)/src/include' $'-I($host)' -c -o ($STATIC | path join $c.out) $c.src
+  }
   # The backend's own link line, printed without upstream's LDFLAGS_EX: its
   # pglite target recurses into src/timezone and would relink zic with
   # these flags.
@@ -114,10 +122,11 @@ export def link [modules: table, cflags: list<string>, prefix: string] {
   let ldflags = [
     -sWASM_BIGINT -sSUPPORT_LONGJMP=emscripten -sFORCE_FILESYSTEM=1 -sUSE_PTHREADS=0
     -sEXIT_RUNTIME=1 -sMODULARIZE=1 -sEXPORT_ES6=1 -sEXPORT_NAME=Module -sALLOW_MEMORY_GROWTH -sMEMORY_GROWTH_LINEAR_STEP=1048576
-    -sERROR_ON_UNDEFINED_SYMBOLS=1 -sINVOKE_RUN=0
-    $'($TREE)/pglite/src/pglitec/pglitec.o' ($STATIC | path join pgl_static_modules.o)
+    -sERROR_ON_UNDEFINED_SYMBOLS=1 -sINVOKE_RUN=0 -sDEFAULT_TO_CXX
+    $'($TREE)/pglite/src/pglitec/pglitec.o' ($STATIC | path join pgl_static_modules.o) ($STATIC | path join pgl_host.o)
     ...($modules | sort-by name | get objs | flatten)
-    -lproxyfs.js --post-js $'($TREE)/pglite/scripts/doNotSetExitCode.js'
+    ('-Wl,' + ($WRAPPED | each {|s| '--wrap=' + $s } | str join ','))
+    -lproxyfs.js --post-js $'($TREE)/pglite/scripts/doNotSetExitCode.js' --pre-js ($host | path join add-function.js)
   ]
   let preload = [
     [$'($TREE)/pglite/static/PGPASSFILE' /home/postgres/.pgpass]
@@ -141,12 +150,11 @@ export def link [modules: table, cflags: list<string>, prefix: string] {
 
 def main [src: path, out: path, ivm: path] {
   let out = $out | path expand
-  let patch = $env.FILE_PWD | path join patches postgres-pglite.patch
+  let host = $env.FILE_PWD | path join host
   rm -rf /work
   mkdir ($STATIC | path join lib postgresql)
   cp -r $src $TREE
   cd $TREE
-  ^git apply $patch
   let built = upstream
   # The package's own modules, placed in the tree beside contrib's.
   cp -r ($env.FILE_PWD | path join modules pgl_step) ($TREE | path join contrib pgl_step)
@@ -162,7 +170,7 @@ include $(top_srcdir)/contrib/contrib-global.mk' | save -f $ivmMake
   # unaccent's dictionary reads its rules from tsearch_data when first used.
   cp ...(glob ($TREE | path join contrib unaccent 'unaccent--*.sql')) ($TREE | path join contrib unaccent unaccent.control) ($built.prefix | path join share postgresql extension)
   cp ($TREE | path join contrib unaccent unaccent.rules) ($built.prefix | path join share postgresql tsearch_data)
-  link (modules) $built.cflags $built.prefix
+  link (modules) $built.cflags $built.prefix $host
   mkdir $out
   cp src/backend/pglite.js src/backend/pglite.wasm src/backend/pglite.data ($built.prefix | path join bin initdb.js) ($built.prefix | path join bin initdb.wasm) $out
   cd /

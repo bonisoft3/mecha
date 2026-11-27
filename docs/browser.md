@@ -43,7 +43,7 @@ ICU data is required for declared collations to honor case and accent equivalenc
 
 | component | package | what it is |
 |---|---|---|
-| PostgreSQL | `@electric-sql/pglite` 0.5.8 | Postgres in WASM, with one connection, as a superuser |
+| PostgreSQL | `@electric-sql/pglite` 0.5.17 | Postgres in WASM, with one connection, as a superuser |
 | PostgREST | `postgrest-js` | A subset: GET, POST, PATCH and DELETE on a table; `eq neq gt gte lt lte like ilike is in`, and `or=(…)`/`and=(…)` one level deep; `select`, `order`, `limit`/`offset`; `Prefer` return, count and resolution. To-one embeds use foreign keys or invoker computed relationships; no RPC or to-many embeds; `ignore-duplicates` is a bare `ON CONFLICT DO NOTHING`, and `merge-duplicates` conflicts on `id` only. A value written to a column whose type has a domain representation (a cast from json by a function) goes through that function, a JSON null as SQL NULL, and one written to a json or jsonb column is the JSON it was sent (a string stays a JSON string, a null is SQL NULL), as PostgREST's does. A handler given `scopes` does what `db-pre-request` does: it sets `app.scopes` and switches role inside the request's transaction |
 | Electric | `shapes.ts` | Electric's HTTP shape protocol over a per-table log, fed by triggers; the [edge cluster](../packages/mecha-edge/README.md) serves it too |
 | auth | `cluster.ts` | One guest per boot, with unsigned tokens |

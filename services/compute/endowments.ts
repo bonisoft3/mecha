@@ -7,8 +7,9 @@ import { Xlsx } from "../airlock/xlsx.ts";
 import { Cheerio } from "./cheerio.ts";
 import { Crypto } from "./crypto.ts";
 import { endowable, ENDOWABLE } from "./language.ts";
+import { Xml } from "./xml.ts";
 
-const VALUES: Record<string, unknown> = { Crypto, TextEncoder, TextDecoder, URL, URLSearchParams, Cheerio, Pdf, Xlsx };
+const VALUES: Record<string, unknown> = { Crypto, TextEncoder, TextDecoder, URL, URLSearchParams, Cheerio, Xml, Pdf, Xlsx };
 
 /** A compartment's globals for a module declaring `names`: each declared
  * endowment, hardened, and a throwing getter for every endowable name it did

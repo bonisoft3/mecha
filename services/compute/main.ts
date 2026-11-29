@@ -41,7 +41,7 @@
 //   - and past it, only what the computation declares in `endowments`
 //     (language.ts's ENDOWABLE): Crypto, WebCrypto's operations that are
 //     deterministic by their specification (crypto.ts), TextEncoder,
-//     TextDecoder, URL, URLSearchParams, Cheerio, Pdf and Xlsx. One used undeclared
+//     TextDecoder, URL, URLSearchParams, Cheerio, Xml, Pdf and Xlsx. One used undeclared
 //     throws.
 //
 // The service loads every computation at startup and dies on one it refuses;

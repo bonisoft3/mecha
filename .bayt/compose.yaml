@@ -65,6 +65,12 @@ services:
       service: libraries_mecha-compute-image
     profiles:
     - compute-image
+  lake-image:
+    extends:
+      file: ./compose.lake-image.yaml
+      service: libraries_mecha-lake-image
+    profiles:
+    - lake-image
   activepieces-image:
     extends:
       file: ./compose.activepieces-image.yaml

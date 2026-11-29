@@ -11,6 +11,11 @@
 
 import { endowable } from "../compute/language.ts";
 
+/** The instant each run began, recorded as the ledger counts it and handed to
+ * the handler as `sink.at`. Brought at the airlock's start, as read.ts's
+ * journal is, so a retained edge database's recorded airlock.sql is unchanged. */
+export const LEDGER_RUN_SQL = "ALTER TABLE airlock.external_effect_ledger ADD COLUMN IF NOT EXISTS entered_at TIMESTAMPTZ";
+
 /** What the program declared for an effect, as pronto emits it into
  * effects.json. */
 export type Effect = {
@@ -38,6 +43,11 @@ export type Effect = {
   credential?: { header: string; scheme?: string; secret: string };
   /** What the handler may use past the language (compute's language.ts). */
   endowments?: string[];
+  /** A query the host runs right before each run, the frozen input as `$1`
+   * (jsonb): unless its first row's first column is true, the effect settles
+   * done as `{skipped: skip}` and no handler is called. The handler's realm
+   * reads no database, so a condition of the send's own moment is the host's. */
+  precondition?: { sql: string; skip: string };
   /** The media type of a sink that takes no JSON, whose handler sends its
    * body already encoded, as a string; or multipart/form-data, whose handler
    * sends a list of parts the airlock encodes (multipart.ts). */
@@ -92,6 +102,10 @@ export function outcome(effect: Effect, answer: Answer | "unknown", reconciled: 
   if ("failed" in answer) return { target: effect.onError, kind: "failed", data: answer.failed, reconciled };
   throw new Error("an absent answer is no outcome: the sink has no record, so the effect is issued");
 }
+
+/** The outcome of a run whose precondition did not hold: done, skipped, and
+ * no handler called. */
+export const skipped = (effect: Effect): Outcome => outcome(effect, { done: { skipped: effect.precondition!.skip } }, false);
 
 /** The target the local stack's airlock stands on: launch's and the checks'. */
 export const LOCAL = "local";
@@ -254,6 +268,12 @@ export function parseManifest(text: string): Record<string, Effect> {
       }
     }
     if (e.credential !== undefined && !credentialChecked(e.credential)) bad(CREDENTIAL);
+    if (e.precondition !== undefined) {
+      const p = e.precondition;
+      if (typeof p !== "object" || p === null || Object.keys(p).length !== 2 || typeof p.sql !== "string" || p.sql === "" || typeof p.skip !== "string" || p.skip === "") {
+        bad("precondition is not {sql, skip}, two non-empty strings");
+      }
+    }
   }
   return effects;
 }

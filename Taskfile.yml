@@ -53,6 +53,7 @@ tasks:
       - buf lint proto
       - task: test:ticker
       - task: test:compute
+      - task: test:lake
       - task: test:durex
       - task: test:airlock
       - task: test:auth
@@ -108,6 +109,18 @@ tasks:
       - "../durex/work.ts"
       - "../durex/work.sql"
       - "../durex/migrate.ts"
+
+  test:lake:
+    desc: "lake writer: batches into DuckLake over a Postgres catalog, refusals, maintenance; the Postgres cases run where initdb is on PATH"
+    dir: services/lake
+    cmds:
+      - mise x -- deno run --frozen --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-sys=homedir install.ts
+      - mise x -- deno test --frozen --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-run --allow-sys .
+    sources:
+      - "*.ts"
+      - "deno.json"
+      - "deno.lock"
+      - "../compute/pg-test.ts"
 
   test:durex:
     desc: "Durex durable execution: atomic receipts, scoped crash recovery and explicit migration"

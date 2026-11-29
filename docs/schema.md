@@ -86,7 +86,12 @@ public write permissions. It enables the same `migrate` target as `state.pgroll`
 readers wait for that target to succeed. The image puts these statements in
 `/pgroll/<name>.sql`, beside the ledger's JSON migrations. The runner applies
 pending JSON migrations first, then each SQL file in a transaction on every
-release, retaining the same pgroll baseline and history across restatements. This is native release
+release, retaining the same pgroll baseline and history across restatements.
+Two names run apart, ahead of the migrations: `roles`, in a transaction, so a
+migration may grant a role it creates; and `databases`, statement by
+statement outside one, since `CREATE DATABASE` refuses a transaction,
+under the same lock and statement bounds set for the session. A
+cluster that keeps events places `databases` itself (`#LakeDatabaseSql`). This is native release
 reconciliation, not an exception to the edge tier's immutable script ledger.
 
 ## mecha's own tables, from protobuf

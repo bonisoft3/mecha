@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { type Effect, encodedBody, ledgerKeySql, outcome, parseManifest, step, undeployed } from "./reentry.ts";
+import { type Effect, encodedBody, ledgerKeySql, outcome, parseManifest, skipped, step, undeployed } from "./reentry.ts";
 
 const effect = (over: Partial<Effect> = {}): Effect => ({
   table: "payment",
@@ -79,6 +79,16 @@ Deno.test("secrets are named by environment variables", () => {
   assertEquals(parseManifest(manifest(["CAL_WEBHOOK_SECRET"])).charge.secrets, ["CAL_WEBHOOK_SECRET"]);
   for (const bad of [["cal-secret"], [""], "CAL", [1]]) {
     assertThrows(() => parseManifest(manifest(bad)), Error, "secrets");
+  }
+});
+
+Deno.test("a precondition is a query and the reason a run it refuses is skipped", () => {
+  const manifest = (precondition: unknown) => JSON.stringify({ effects: { charge: { ...effect(), precondition } } });
+  const p = { sql: "SELECT ($1::jsonb ->> 'ok')::boolean", skip: "consent" };
+  assertEquals(parseManifest(manifest(p)).charge.precondition, p);
+  assertEquals(skipped({ ...effect(), precondition: p }), { target: "settled", kind: "done", data: { skipped: "consent" }, reconciled: false });
+  for (const bad of [{ sql: "", skip: "consent" }, { sql: "SELECT true" }, { sql: "SELECT true", skip: 1 }, { ...p, extra: 1 }, "SELECT true"]) {
+    assertThrows(() => parseManifest(manifest(bad)), Error, "precondition");
   }
 });
 

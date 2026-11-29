@@ -37,6 +37,7 @@
 * [[../services/durex/docs/index|Durex]] - reference: Durable Cortex execution, persisted invocations, retries, recovery, atomic completion and the explicit upgrade from internal Airlock work.
 * [airlock](../services/airlock/README.md) - reference: External integrations — the ledger a guard claims, the Graphile job its worker hears at the commit, the handler's cage and its sink reached only through a Dapr binding, what a run does after a crash, and the bindings-only daprd a cluster places it behind.
 * [@mecha/lake](../packages/lake/README.md) - reference: The browser-side consumer of a published DuckLake.
+* [The lake writer](../services/lake/README.md) - reference: The service that commits event batches into a DuckLake over a Postgres catalog — its HTTP contract, the event's shape, its environment and its scheduled maintenance.
 
 * [[../services/activepieces/README|Activepieces runner]] — app-selected standard pieces, scoped actions and process isolation; optional [[../pieces/mail/README|mail piece]].
 

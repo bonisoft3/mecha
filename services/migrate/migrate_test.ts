@@ -71,8 +71,8 @@ Deno.test("the migrate target carries every volume forward, and a failure keeps 
   await Deno.writeTextFile(mounted, `services:\n  ${svc("migrate")}:\n    volumes: ["${sets}:/pgroll:ro"]\n`);
 
   const db = env("database");
-  const sql = (query: string) =>
-    must(compose(["exec", "-T", svc("database"), "psql", "-U", db.POSTGRES_USER, "-d", db.POSTGRES_DB, "-X", "-v", "ON_ERROR_STOP=1", "-qtA", "-c", query]), query);
+  const sql = (query: string, database = db.POSTGRES_DB) =>
+    must(compose(["exec", "-T", svc("database"), "psql", "-U", db.POSTGRES_USER, "-d", database, "-X", "-v", "ON_ERROR_STOP=1", "-qtA", "-c", query]), query);
   // Electric's image carries curl and sits on the stack's network, so every
   // HTTP question is asked from inside it rather than through a published port.
   const curl = (...args: string[]) => compose(["exec", "-T", svc("electric"), "curl", "-sS", "-f", ...args]);
@@ -148,6 +148,53 @@ Deno.test("the migrate target carries every volume forward, and a failure keeps 
       await must(boot(), "boot");
       assert.equal(await sql("SELECT json_agg(m ORDER BY created_at) FROM pgroll.migrations m"), before);
       assert.equal((await states())[svc("migrate")].ExitCode, 0);
+    });
+
+    // A cluster that keeps events: its `databases` reconcile runs outside a
+    // transaction, since CREATE DATABASE refuses one, and is restated on every
+    // release over a database that already has it.
+    await t.step("a databases reconcile makes the lake role and database, and a second run changes nothing", async () => {
+      await offer({});
+      const lake = await must(run("mise", ["x", "--", "cue", "export", ".:cluster", "-e", "#LakeDatabaseSql", "--out", "text"]), "cue export");
+      await Deno.writeTextFile(`${sets}/databases.sql`, lake);
+      const keyed = `${scratch}/lake-password.yaml`;
+      await Deno.writeTextFile(keyed, `services:\n  ${svc("migrate")}:\n    environment:\n      LAKE_PASSWORD: lake-test-password\n`);
+      for (let i = 0; i < 2; i++) {
+        await must(compose(["stop"]), "compose stop");
+        await must(boot([mounted, keyed]), "boot");
+        assert.equal((await states())[svc("migrate")].ExitCode, 0);
+      }
+      assert.equal(await sql("SELECT datname || ' ' || pg_get_userbyid(datdba) FROM pg_database WHERE datname = 'lake'"), "lake lake");
+      assert.equal(await sql("SELECT rolcanlogin FROM pg_roles WHERE rolname = 'lake'"), "t");
+      // Its reader may read what the writer creates, and with no
+      // LAKE_READER_PASSWORD has no password to log in with.
+      assert.equal(await sql("SELECT rolcanlogin::text || ' ' || (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'lake_reader'"), "true true");
+      assert.equal(await sql("SELECT defaclacl::text FROM pg_default_acl WHERE defaclrole = 'lake'::regrole", "lake"), "{lake_reader=r/lake}");
+      // Without its password the step refuses.
+      const refused = await compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted]);
+      assert.equal(refused.ok, false);
+      assert.match(refused.stderr + refused.stdout, /LAKE_PASSWORD is required/);
+      // An empty LAKE_PASSWORD once passed psql's defined-check and set the
+      // lake role the empty password.
+      const blank = `${scratch}/lake-password-blank.yaml`;
+      await Deno.writeTextFile(blank, `services:\n  ${svc("migrate")}:\n    environment:\n      LAKE_PASSWORD: ""\n`);
+      const empty = await compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted, blank]);
+      assert.equal(empty.ok, false);
+      assert.match(empty.stderr + empty.stdout, /LAKE_PASSWORD is required/);
+      // Nor may it set lake_reader the empty password.
+      const blankReader = `${scratch}/lake-reader-password-blank.yaml`;
+      await Deno.writeTextFile(blankReader, `services:\n  ${svc("migrate")}:\n    environment:\n      LAKE_PASSWORD: lake-test-password\n      LAKE_READER_PASSWORD: ""\n`);
+      const emptyReader = await compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted, blankReader]);
+      assert.equal(emptyReader.ok, false);
+      assert.match(emptyReader.stderr + emptyReader.stdout, /LAKE_READER_PASSWORD, where set, is the password of lake_reader/);
+      // A password once set is cleared when the deployment stops setting one,
+      // or a restored database keeps a reader login nobody configured.
+      const readerKeyed = `${scratch}/lake-reader-password.yaml`;
+      await Deno.writeTextFile(readerKeyed, `services:\n  ${svc("migrate")}:\n    environment:\n      LAKE_PASSWORD: lake-test-password\n      LAKE_READER_PASSWORD: lake-reader-test-password\n`);
+      await must(compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted, readerKeyed]), "migrate with a reader password");
+      assert.equal(await sql("SELECT (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'lake_reader'"), "false");
+      await must(compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted, keyed]), "migrate without one");
+      assert.equal(await sql("SELECT (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'lake_reader'"), "true");
     });
 
     await t.step("an existing database with an incompatible pg_ivm catalog is refused before migrations", async () => {

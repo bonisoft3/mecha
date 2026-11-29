@@ -172,6 +172,7 @@ const EFFECTS: Record<string, { effect: Effect; source: string }> = {
   based: { effect: base({ idempotent: true, reentry: undefined }), source: HANDLER },
   absent: { effect: base({ idempotent: true, reentry: undefined, bridge: { name: "sofascore", targets: ["cloudflare"], simulated: false } }), source: HANDLER },
   pinned: { effect: base({ idempotent: true, reentry: undefined, secrets: ["PIX_KEY"], secretFields: ["pin"] }), source: PINNED },
+  stamped: { effect: base({ idempotent: true, reentry: undefined }), source: `export async function issue(input, sink) { return { done: { at: sink.at } }; }` },
   // A second effect naming the same field of the same table.
   repinned: { effect: base({ table: "pay_pinned", idempotent: true, reentry: undefined, secrets: ["PIX_KEY"], secretFields: ["pin"] }), source: PINNED },
 };
@@ -390,6 +391,13 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
       const runner = await start(airlock, liveness.key, { noHandleSignals: true, housekeepingMs: 0 });
       worker = { stop: async () => (await runner.stop(), await liveness.release()) };
       await until("the worker's pool recorded", async () => (await db!.query("SELECT count(*)::int AS n FROM airlock.pool")).rows[0].n === 1);
+    });
+
+    await t.step("a run hands its handler the instant the ledger recorded it began", async () => {
+      await charging("stamped", "t1", 1);
+      assertEquals(await settled("stamped", "t1"), { status: "settled", entered: 1, kind: "done", reconciled: false });
+      const { rows: [l] } = await db!.query("SELECT outcome->'data'->>'at' AS at, entered_at FROM airlock.external_effect_ledger WHERE key = 'stamped:t1'");
+      assertEquals(new Date(l.at).getTime(), (l.entered_at as Date).getTime());
     });
 
     await t.step("a sink that acts settles the machine in onDone at once, the call keyed by the ledger", async () => {

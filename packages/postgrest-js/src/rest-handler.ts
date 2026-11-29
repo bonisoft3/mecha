@@ -261,6 +261,64 @@ async function handleDelete(
 }
 
 /**
+ * A call as PostgREST's `POST /rpc/<fn>` makes it: the body's keys are the
+ * arguments by name (an empty body is none), the candidate is the function
+ * whose inputs take every key and whose required inputs the keys cover, and
+ * the answer is the function's value as JSON, its rows for a set-returning
+ * one, or no content for void. It runs as the request's role, with its
+ * claims, like any write.
+ */
+async function handleRpc(db: Queryable, fn: string, req: Request): Promise<Response> {
+  const text = await req.text()
+  let body: unknown
+  try {
+    body = text === '' ? {} : JSON.parse(text)
+  } catch (err) {
+    if (!(err instanceof SyntaxError)) throw err
+    return new Response(JSON.stringify({ error: `rpc arguments are not JSON: ${err.message}` }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+  }
+  if (body === null || typeof body !== 'object' || Array.isArray(body)) {
+    return new Response(JSON.stringify({ error: 'rpc arguments must be a JSON object' }), { status: 400, headers: { 'Content-Type': 'application/json' } })
+  }
+  const args = body as Record<string, unknown>
+  const names = Object.keys(args).map(validateIdentifier)
+  const { rows } = await db.query<{ retset: boolean; void: boolean }>(
+    `SELECT p.proretset AS retset, p.prorettype = 'void'::regtype AS void
+       FROM pg_catalog.pg_proc p
+       JOIN pg_catalog.pg_namespace n ON n.oid = p.pronamespace,
+       LATERAL (SELECT coalesce(array_agg(a.name ORDER BY a.i), '{}') AS names
+                  FROM unnest(coalesce(p.proargnames, '{}'),
+                              coalesce(p.proargmodes, array_fill('i'::"char", ARRAY[coalesce(cardinality(p.proargnames), 0)]))) WITH ORDINALITY AS a(name, mode, i)
+                 WHERE a.mode IN ('i', 'b', 'v')) inputs
+      WHERE n.nspname = 'public' AND p.proname = $1 AND p.prokind = 'f'
+        AND cardinality(inputs.names) = p.pronargs AND NOT ('' = ANY(inputs.names))
+        AND has_function_privilege(p.oid, 'EXECUTE')
+        AND inputs.names @> $2::text[] AND $2::text[] @> inputs.names[1:p.pronargs - p.pronargdefaults]`,
+    [fn, names],
+  )
+  if (rows.length === 0) {
+    return new Response(JSON.stringify({ error: `Could not find the function public.${fn}(${names.join(', ')})` }), { status: 404, headers: { 'Content-Type': 'application/json' } })
+  }
+  if (rows.length > 1) {
+    return new Response(JSON.stringify({ error: `Could not choose the best candidate function for public.${fn}(${names.join(', ')})` }), { status: 300, headers: { 'Content-Type': 'application/json' } })
+  }
+  const params = names.map((name) => {
+    const value = args[name]
+    return value !== null && typeof value === 'object' ? JSON.stringify(value) : value
+  })
+  const call = `public."${fn}"(${names.map((name, i) => `"${name}" => $${i + 1}`).join(', ')})`
+  if (rows[0].void) {
+    await db.query(`SELECT ${call}`, params)
+    return new Response(null, { status: 204 })
+  }
+  const sql = rows[0].retset
+    ? `SELECT coalesce(jsonb_agg(r), '[]'::jsonb) AS data FROM ${call} AS r`
+    : `SELECT to_jsonb(${call}) AS data`
+  const result = await db.query<{ data: unknown }>(sql, params)
+  return new Response(JSON.stringify(result.rows[0].data), { status: 200, headers: { 'Content-Type': 'application/json' } })
+}
+
+/**
  * What mecha's pre-request hook adds to a write's response on the server tier
  * (rls.sql): the transaction it ran in, which the client confirms the write by,
  * as the 32-bit xid the shape stream reports. Read inside that transaction, so
@@ -364,9 +422,14 @@ export function createRestHandler(
     } catch (err) {
       const message = err instanceof Error ? err.message : String(err)
       const isValidationError = err instanceof ReadQueryError || message.startsWith('Invalid identifier:')
-      const isForbidden = typeof err === 'object' && err !== null && 'code' in err && err.code === '42501'
+      const code = typeof err === 'object' && err !== null && 'code' in err ? String(err.code) : ''
+      // As PostgREST answers a raised SQLSTATE PTxyz: with status xyz, of
+      // those a Response carries; one that takes no body gets none.
+      const raised = /^PT[2-5]\d\d$/.test(code) ? Number(code.slice(2)) : undefined
+      if (raised === 204 || raised === 205 || raised === 304) return new Response(null, { status: raised })
       return new Response(JSON.stringify({ error: message }), {
-        status: isForbidden ? 403 : isValidationError ? 400 : 500,
+        // A null or check violation and a malformed value are the client's, as PostgREST answers them.
+        status: raised ?? (code === '42501' ? 403 : isValidationError || ['23502', '23514', '22P02'].includes(code) ? 400 : 500),
         headers: { 'Content-Type': 'application/json' },
       })
     }
@@ -384,6 +447,13 @@ async function route(db: Queryable, req: Request, schema?: ReadSchema, cacheOwne
       status: 400,
       headers: { 'Content-Type': 'application/json' },
     })
+  }
+
+  if (table === 'rpc' && segments.length === 2) {
+    if (req.method.toUpperCase() !== 'POST') {
+      return new Response(JSON.stringify({ error: `Method ${req.method} not allowed` }), { status: 405, headers: { 'Content-Type': 'application/json' } })
+    }
+    return await handleRpc(db, validateIdentifier(segments[1]), req)
   }
 
   // Validate table name is a safe identifier before using it in SQL

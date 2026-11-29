@@ -20,6 +20,7 @@ package cluster
 import (
 	"encoding/base64"
 	"encoding/json"
+	"encoding/yaml"
 	"list"
 	"path"
 	"regexp"
@@ -346,6 +347,8 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	meshInternal: 50002
 	airlock:      9997
 	ticker:       9998
+	lake:         #LakePort
+	events:       #EventsPort
 }
 #AppliancePorts: [for _, p in #AppliancePort {p}]
 
@@ -355,6 +358,91 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 
 // The glibc Redis binaries also run in the Debian release appliance.
 #RedisImage: "redis:8.4.8-trixie@sha256:90cb779e1f814f1123532293f7a7a18a6a48bdc01aa0a9d54ce9f3d61b71018f"
+
+// Vector, which answers the door's /e for a cluster that keeps events
+// (#Cluster.state.events). Debian's, so the docker appliance runs its binary
+// beside the rest of its glibc processes.
+#VectorImage: "timberio/vector:0.62.0-debian@sha256:6266b1d35c844918ff1c48ea2ec4f57c2b0664c46f3e17fc2418d5dda1692068"
+
+// Where the lake image installed its DuckDB extensions (services/lake/lake.ts).
+#LakeExtensions: "/app/extensions"
+
+// The lake writer's port (services/lake/main.ts) and Vector's /e.
+#LakePort:   8700
+#EventsPort: 8686
+
+// Rill, which reads the lake for the app's operators (pronto's rill/
+// project). Its image is amd64 alone, and so is the service.
+#RillImage: "rilldata/rill:v0.92.1@sha256:4a9b7c8729ab9fa4fff640c4023739d31690e2b77323b48dfbe95b018983afc6"
+#RillPort:  9009
+
+// The DuckDB Rill embeds, an older one than the writer's, which reads the
+// writer's DuckLake but loads none of its extensions: the project's loads
+// (pronto's rill/connectors/lake.yaml) are baked into the image for it, by
+// checksum. Beside the lake's two, aws and azure, whose credential_chain
+// secrets Rill's model executor creates under `rill start`.
+#RillDuckdb: "v1.5.5"
+#RillExtensions: {
+	ducklake:         "sha256:733ccf19fedcfd5e0bfaf85993219145181099cc411076cabf14933ea16ab452"
+	postgres_scanner: "sha256:e0f631a5535f165468bc8a20501f8bc1490adbc877d38fcdff2f8d05531e1e5b"
+	aws:              "sha256:7454a7830b21e678f1700c6cc428540be3a688e959c81515fd1bfc0a538db3b3"
+	azure:            "sha256:3dc0d1c338285afb580b56d82ebedd1b97ada7d5386044c56fcc3181624906e0"
+}
+
+// The events one client address may send /e in a minute, ten a second: far
+// past what a reader's pages and clicks make, a bound on what a script does.
+#EventsPerClient: 600
+
+// The lake writer's catalog: a database beside the app's, owned by the role
+// `lake` the writer logs in as, which holds nothing of the app's. CREATE
+// DATABASE runs in no transaction, so this is the `databases` reconcile, which
+// the migrate runner restates outside one on every release (services/migrate).
+// The password is the deployment's LAKE_PASSWORD, set here on every release
+// as on Kubernetes the operator sets it, since the initdb step that sets the
+// other roles' (#RolePasswordsStep) never runs on a live database.
+// Its readers (pronto's Rill) log in as `lake_reader`, which may SELECT what
+// `lake` creates there and nothing else, so a reader that re-attaches the lake
+// read-write still cannot write it. Its password is LAKE_READER_PASSWORD where
+// a deployment runs a reader; without one the role has none, one it had
+// before included, and no login, and an empty one is refused, as
+// LAKE_PASSWORD's is.
+// `\\connect lake` is a new session, so it restates the bounds migrate sets.
+#LakeDatabaseSql: """
+	\\getenv lake_password LAKE_PASSWORD
+	\\if :{?lake_password}
+	SELECT :'lake_password' = '' AS lake_password_empty \\gset
+	\\else
+	\\set lake_password_empty true
+	\\endif
+	\\if :lake_password_empty
+	DO $$ BEGIN RAISE EXCEPTION 'LAKE_PASSWORD is required: the password of the lake role, which the lake writer logs in as'; END $$;
+	\\endif
+	SELECT 'CREATE ROLE lake LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'lake')
+	\\gexec
+	ALTER ROLE lake PASSWORD :'lake_password';
+	SELECT 'CREATE DATABASE lake OWNER lake' WHERE NOT EXISTS (SELECT FROM pg_database WHERE datname = 'lake')
+	\\gexec
+	ALTER DATABASE lake OWNER TO lake;
+	SELECT 'CREATE ROLE lake_reader LOGIN' WHERE NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'lake_reader')
+	\\gexec
+	\\getenv lake_reader_password LAKE_READER_PASSWORD
+	\\if :{?lake_reader_password}
+	SELECT :'lake_reader_password' = '' AS lake_reader_password_empty \\gset
+	\\if :lake_reader_password_empty
+	DO $$ BEGIN RAISE EXCEPTION 'LAKE_READER_PASSWORD, where set, is the password of lake_reader, which Rill logs in as: it cannot be empty'; END $$;
+	\\endif
+	ALTER ROLE lake_reader PASSWORD :'lake_reader_password';
+	\\else
+	ALTER ROLE lake_reader PASSWORD NULL;
+	\\endif
+	GRANT CONNECT ON DATABASE lake TO lake_reader;
+	\\connect lake
+	SET lock_timeout = '5s';
+	SET statement_timeout = '60s';
+	GRANT USAGE ON SCHEMA public TO lake_reader;
+	GRANT SELECT ON ALL TABLES IN SCHEMA public TO lake_reader;
+	ALTER DEFAULT PRIVILEGES FOR ROLE lake IN SCHEMA public GRANT SELECT ON TABLES TO lake_reader;
+	"""
 
 // The PostgreSQL the database image runs.
 #PostgresImage: "postgres:18-trixie@sha256:073e7c8b84e2197f94c8083634640ab37105effe1bc853ca4d5fbece3219b0e8"
@@ -535,6 +623,12 @@ _devSealKeyFile: _ @embed(file="services/airlock/dev-seal.key", type=text)
 _devElectricSecret:        "dev-electric-secret"
 _devElectricPassword:      "dev-electric-password"
 _devAuthenticatorPassword: "dev-authenticator-password"
+_devLakePassword:          "dev-lake-password"
+_devLakeReaderPassword:    "dev-lake-reader-password"
+
+// The lake role's development password, which the docker appliance defaults
+// to as compose does.
+#DevLakePassword: _devLakePassword
 
 #ComputationRpc: "^[a-z_][a-z0-9_]{0,62}$"
 
@@ -618,6 +712,13 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 		// The container endpoints those effects reach through (#Bridge).
 		bridges: *[] | [...#Bridge]
 
+		// The app's events (services/lake/README.md): Vector takes the door's
+		// /e, its decoder `vrl` over the whole body leaving one log event per
+		// event or answering 400, and its sink hands batches to the lake
+		// writer, whose catalog is the `lake` database (#LakeDatabaseSql).
+		events?: {vrl: string & !=""}
+		if events != _|_ {reconcile: databases: #LakeDatabaseSql}
+
 		// Where the effect steps run (#GraphileMigration), the ledger first.
 		steps: {
 			graphile:      *#GraphileMigration | #GraphileStep
@@ -698,6 +799,11 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 
 		// An effect runs from the database's queue and settles in its ledger.
 		if len(X.state.effects) > 0 {
+			server: true
+		}
+
+		// Events land beside the app's Postgres.
+		if X.state.events != _|_ {
 			server: true
 		}
 
@@ -903,6 +1009,11 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 	// PostgREST's, likewise.
 	let authenticatorPassword = "${AUTHENTICATOR_PASSWORD:-\(_devAuthenticatorPassword)}"
 
+	// The lake writer's, which it reads as PGPASSWORD and never in a URI.
+	let lakePassword = "${LAKE_PASSWORD:-\(_devLakePassword)}"
+	// Rill's, as the lake reader, the same way.
+	let lakeReaderPassword = "${LAKE_READER_PASSWORD:-\(_devLakeReaderPassword)}"
+
 	// The scheme and host a reader reaches the door at, stated by the
 	// deployment and never read off a request: the door answers any Host. Its
 	// default is the door's own name for a person's browser (the Caddyfile's)
@@ -1075,6 +1186,10 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 								// The schedule step is initdb's alone, so a volume older
 								// than the cluster's first schedule lacks its table.
 								if len(X.state.schedules) > 0 {REQUIRED_TABLES: "schedule"}
+								if X.state.events != _|_ {
+									LAKE_PASSWORD:        lakePassword
+									LAKE_READER_PASSWORD: lakeReaderPassword
+								}
 							}
 							after: {
 								database: "healthy"
@@ -1863,6 +1978,185 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 				}
 			}
 
+			// The door's /e: Vector decodes each request with the program's
+			// `vrl`, answering 400 for a batch it refuses, and hands what it
+			// accepted to the lake writer, retrying a 5xx a bounded number of
+			// times, then dropping the batch. Past its buffer it drops the
+			// newest: events are loss-tolerant, and the door never waits on
+			// the lake. /e is open, so each client address the door forwards
+			// (X-Forwarded-For) keeps at most #EventsPerClient events a minute;
+			// Vector drops the rest after answering 200.
+			if X.state.events != _|_ {
+				let vectorConfig = {
+					sources: e: {
+						type:          "http_server"
+						address:       "0.0.0.0:\(#EventsPort)"
+						path:          "/e"
+						strict_path:   true
+						method:        "POST"
+						log_namespace: true
+						framing: method: "bytes"
+						// Vector interpolates `$` in its config; `$$` is one.
+						decoding: {codec: "vrl", vrl: source: strings.Replace(X.state.events.vrl, "$", "$$", -1)}
+						headers: ["X-Forwarded-For"]
+					}
+					transforms: {
+						// A request without the header shares one key with every other.
+						client: {
+							type:   "remap"
+							inputs: ["e"]
+							source: ".client = to_string(%http_server.headers.\"X-Forwarded-For\") ?? \"\""
+						}
+						throttle: {
+							type:        "throttle"
+							inputs:      ["client"]
+							key_field:   "{{ client }}"
+							threshold:   #EventsPerClient
+							window_secs: 60
+						}
+					}
+					sinks: lake: {
+						type:   "http"
+						inputs: ["throttle"]
+						uri:    "http://lake:\(#LakePort)/batch"
+						method: "post"
+						// A JSON array of the batch's events, as the writer's body
+						// holds it: the seven keys, the throttle's key left behind.
+						encoding: {codec: "json", except_fields: ["client"]}
+						payload_prefix: "{\"batch\":"
+						payload_suffix: "}"
+						request: {
+							headers: "Content-Type": "application/json"
+							retry_max_duration_secs: 30
+							retry_attempts:          20
+						}
+						batch: {max_events: 1000, timeout_secs: 1}
+						buffer: {type: "memory", max_events: 10000, when_full: "drop_newest"}
+						healthcheck: uri: "http://lake:\(#LakePort)/health"
+					}
+				}
+				vector: bayt.healthcheck.tcp & X._image & {
+					healthcheck: {
+						port:           #EventsPort
+						interval:       "5s"
+						start_interval: "500ms"
+						start_period:   "30s"
+					}
+					"process-compose": activate: "mise x --"
+					expose: http: port: #EventsPort
+					entrypoint: {
+						shell: "nu"
+						// The host roster's Vector (pronto's #HostTools) on the same
+						// config, on loopback, where both ports are fixed. Vector
+						// publishes no build for some hosts, where mise installs none.
+						let hostConfig = strings.Replace(strings.Replace(yaml.Marshal(vectorConfig), "0.0.0.0:\(#EventsPort)", "127.0.0.1:\(#EventsPort)", -1), "http://lake:\(#LakePort)", "http://127.0.0.1:\(#LakePort)", -1)
+						// Resolved through mise, never PATH: another vector there is unpinned.
+						do:         "let pinned = (^mise which vector | complete); if $pinned.exit_code != 0 { error make {msg: 'mise pins no Vector for this platform, which meta.events needs at /e: launch this app with docker'} }; let vector = ($pinned.stdout | str trim); let cfg = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join $'vector-($nu.pid).yaml'); '\(base64.Encode(null, hostConfig))' | decode base64 | decode utf-8 | save -f $cfg; exec $vector --config $cfg"
+						dockerfile: null
+						after: lake: "started"
+					}
+					dockerfile: {
+						from: name: #VectorImage
+						epilogue: ["COPY <<'VECTOR' /etc/vector/vector.yaml\n\(yaml.Marshal(vectorConfig))VECTOR"]
+					}
+					compose: restart: "on-failure"
+				}
+				// One replica, its data on a volume and its catalog the `lake`
+				// database, which the migrate step creates. Its health reads the
+				// catalog and queues behind maintenance, so its bound is long.
+				lake: bayt.healthcheck.http & X._image & {
+					healthcheck: {
+						port:           #LakePort
+						path:           "/health"
+						interval:       "10s"
+						timeout:        "30s"
+						retries:        30
+						start_interval: "1s"
+						start_period:   "120s"
+					}
+					"process-compose": activate: "mise x --"
+					expose: http: port: #LakePort
+					entrypoint: {
+						shell:      "nu"
+						do:         "let base = ($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir); let app = (if (($env.LAKE_APP_DIR? | default '') != '') { $env.LAKE_APP_DIR } else if ('services/lake/main.ts' | path exists) { 'services/lake' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/lake') }); let ext = ($base | path join 'lake-extensions'); if (not ($ext | path join '\(#DuckdbExtensionsMarker)' | path exists)) { mkdir $ext; with-env { DUCKDB_EXTENSIONS_DIR: $ext } { ^deno run --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-sys=homedir --config ($app | path join 'deno.json') ($app | path join 'install.ts') }; '' | save -f ($ext | path join '\(#DuckdbExtensionsMarker)') }; let data = ($base | path join 'lake-data'); mkdir $data; with-env { DUCKDB_EXTENSIONS_DIR: $ext, LAKE_DATA: $data } { exec deno run --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-sys --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"
+						dockerfile: null
+						env: {
+							// A URI without its password, which libpq reads from
+							// PGPASSWORD: process-compose drops a merged entry whose value
+							// holds `=`, which conninfo's keywords do.
+							LAKE_CATALOG:          ["postgresql://lake@", {peer: "database", port: "pg"}, "/lake"]
+							PGPASSWORD:            lakePassword
+							LAKE_DATA:             "/lake/data"
+							LAKE_MAINTAIN_EVERY:   "300"
+							LAKE_RETAIN_SNAPSHOTS: "86400"
+						}
+						after: X._schemaReady
+					}
+					dockerfile: from: (_from & {in: X.meta.images.lake}).out
+					compose: {
+						restart: "on-failure"
+						// Anonymous, so a recreated writer keeps the files its
+						// catalog names. The extensions the image installed are a
+						// volume too, seeded from the image, so a check reading the
+						// lake (pronto's `lake: true`) loads them and fetches none.
+						volumes: ["/lake/data", "\(#LakeExtensions)"]
+					}
+				}
+				// Rill over the lake, for the app's operators: attached read-only
+				// as the lake's reader, the writer's files mounted read-only, on
+				// the internal network, published on loopback by a launch and
+				// routed by no door. Rill writes its own state into the project,
+				// so it runs a copy of the one the image holds.
+				rill: bayt.healthcheck.http & X._image & {
+					healthcheck: {
+						port:           #RillPort
+						path:           "/v1/health"
+						interval:       "10s"
+						start_interval: "1s"
+						start_period:   "120s"
+					}
+					expose: http: {port: #RillPort, publish: true, address: "127.0.0.1"}
+					entrypoint: {
+						host:  false
+						shell: "sh"
+						do:    "rm -rf \"$HOME/project\" && cp -R /rill \"$HOME/project\" && exec rill start --no-open --env LAKE_CATALOG=\"$LAKE_CATALOG\" --env LAKE_DATA=\"$LAKE_DATA\" \"$HOME/project\""
+						env: {
+							// DuckLake's metadata path: the catalog as the reader's role
+							// (#LakeDatabaseSql), whose grants are SELECT alone. libpq
+							// reads PGPASSWORD; it is in no URI.
+							LAKE_CATALOG: ["postgres:postgresql://lake_reader@", {peer: "database", port: "pg"}, "/lake"]
+							PGPASSWORD:   lakeReaderPassword
+							LAKE_DATA:    "/lake/data"
+						}
+						// The writer has created lake.events, which the models read.
+						after: lake: "healthy"
+					}
+					srcs: globs: ["\(X.meta.rill)/**"]
+					dockerfile: {
+						from: name: #RillImage
+						add: [for n, sum in #RillExtensions {
+							url:      "https://extensions.duckdb.org/\(#RillDuckdb)/linux_amd64/\(n).duckdb_extension.gz"
+							checksum: sum
+							dest:     "/home/rill/.duckdb/extensions/\(#RillDuckdb)/linux_amd64/"
+						}]
+						copy: [{srcs: [X.meta.rill], dst: "/rill/"}]
+						// A remote ADD lands root's and unreadable to rill, the image's
+						// user, which runs Rill with its analytics off.
+						let ext = "/home/rill/.duckdb/extensions/\(#RillDuckdb)/linux_amd64"
+						epilogue: [
+							"USER root",
+							"RUN gunzip \(ext)/*.gz && chown rill:rill \(ext)/* && mkdir -p /home/rill/.rill && printf 'analytics_enabled: false\\n' > /home/rill/.rill/config.yaml && chown -R rill:rill /home/rill/.rill",
+						]
+						user: "rill"
+					}
+					compose: {
+						platform:     "linux/amd64"
+						restart:      "on-failure"
+						volumes_from: ["\(X.meta.app)-lake:ro"]
+					}
+				}
+			}
+
 			// A schedule, effect or machine timer requires a clock. A
 			// ticker with nothing to sweep is a container answering pokes nobody
 			// sends.
@@ -2220,6 +2514,10 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 						if len(X.state.effects) > 0 {
 							airlock: "healthy"
 						}
+						if X.state.events != _|_ {
+							vector: "healthy"
+							lake:   "healthy"
+						}
 
 						// Consumer-added services (escape hatches) gate here by
 						// unification, which the closed definition would otherwise refuse.
@@ -2228,6 +2526,10 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 				}
 				compose: {
 					depends_on: {
+						// A container's alone: a host launch runs no Rill.
+						if X.state.events != _|_ {
+							rill: condition: "service_healthy"
+						}
 						...
 					}
 					healthcheck: {
@@ -2322,6 +2624,8 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 			clock:      #From
 			compute:    #From
 			airlock:    #From
+			// The lake writer, for a cluster that keeps events.
+			lake?: #From
 		}
 		// The program's effects.json (services/airlock/README.md), relative to
 		// the app dir.
@@ -2333,6 +2637,8 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 		bounds: {authStatementMs: int & >0, tickerCallMs: int & >0}
 		// The proxy's config, relative to the app dir.
 		caddyfile: *"docker/Caddyfile" | string
+		// The Rill project over the lake, relative to the app dir.
+		rill: *"rill" | string
 		// The one published door: the port the proxy listens on, the scheme
 		// it serves, and the host variable that moves it. Unset, the host port
 		// is `host` where people type it, else the project's own
@@ -2520,8 +2826,9 @@ _devAuthenticatorPassword: "dev-authenticator-password"
 				if t.entrypoint != _|_ {
 					entrypoint: {
 						for ef, ev in t.entrypoint if ef != "after" {(ef): ev}
+						// A host process waits on host processes alone.
 						after: {
-							for k, v in _waits if R._local[k].entrypoint != _|_ {
+							for k, v in _waits if R._local[k].entrypoint != _|_ if (R._local[k].entrypoint.host & false) == _|_ {
 								(k): _afterCondition[v.condition]
 							}
 						}

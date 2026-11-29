@@ -24,6 +24,17 @@ def main [dir: string, baseline: string] {
 			exit 1
 		}
 	}
+	# Databases beside this one (the cluster's `databases`), each statement on
+	# its own: CREATE DATABASE runs in no transaction, so the bounds the other
+	# steps set LOCAL hold for the session here.
+	let databases = ($dir | path join databases.sql)
+	if ($databases | path exists) {
+		let r = (^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA -c "SET lock_timeout = '5s'; SET statement_timeout = '60s'; SET pgroll.no_inferred_migrations = 'TRUE';" $"--file=($databases)" | complete)
+		if $r.exit_code != 0 {
+			print -e $"migrate: ($databases): ($r.stderr | str trim)"
+			exit 1
+		}
+	}
 	# Roles ahead of the ledger, which may grant one (the cluster's `roles`).
 	let roles = ($dir | path join roles.sql)
 	if ($roles | path exists) {
@@ -62,7 +73,7 @@ def main [dir: string, baseline: string] {
 			}
 			$latest = $name
 		}
-		let sql_files = (if ($dir | path exists) { glob ($dir | path join "*.sql" | str replace -a (char -u 5c) "/") | sort | where {|f| ($f | path basename) != "roles.sql" } } else { [] })
+		let sql_files = (if ($dir | path exists) { glob ($dir | path join "*.sql" | str replace -a (char -u 5c) "/") | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql"] } } else { [] })
 		for file in $sql_files {
 			let r = (^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" $"--file=($file)" | complete)
 			if $r.exit_code != 0 {

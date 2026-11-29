@@ -20,6 +20,8 @@ include:
   required: false
 - path: ./compose.compute-image.yaml
   required: false
+- path: ./compose.lake-image.yaml
+  required: false
 - path: ./compose.activepieces-image.yaml
   required: false
 - path: ./compose.airlock-image.yaml

@@ -21,6 +21,8 @@ export interface EdgeSink {
   blob(key: unknown): Promise<Uint8Array>
   /** The deployment's origin, for a sink that calls or links back. */
   readonly origin: string
+  /** The instant the ledger recorded this run as begun, RFC 3339. */
+  readonly at: string
 }
 
 /** A bridge's container on cloudflare: a Durable Object namespace of this
@@ -72,6 +74,8 @@ export interface ClaimedRun {
   /** The invoking row's primary key, as the ledger names it. */
   row: Record<string, unknown>
   entered: number
+  /** The instant the ledger recorded the run as begun, RFC 3339: sink.at. */
+  at: string
   until: number
   /** The row's secret fields, sealed, from the object's memory: what the
    * dispatcher opens for the handler, absent where none was held. */
@@ -205,7 +209,7 @@ function sinkOrigin(target: { url: string } | { secret: string }, strings: Recor
  * throw or its bound decided, after which the sink starts no call. */
 type Gate = { over: boolean }
 
-function makeSink(spec: EdgeEffect, key: string, cfg: PerformConfig, { strings, aiBinding }: ReturnType<typeof extractEnv>, gate: Gate = { over: false }): EdgeSink {
+function makeSink(spec: EdgeEffect, key: string, at: string, cfg: PerformConfig, { strings, aiBinding }: ReturnType<typeof extractEnv>, gate: Gate = { over: false }): EdgeSink {
   const { fetcher = fetch, callTimeoutMs = CALL_TIMEOUT_MS } = cfg
   const tsbifrost = createTsBifrost({ target: 'cloudflare', config: cfg.ai, env: strings, aiBinding, fetcher })
   const credHeader: Record<string, string> = {}
@@ -219,6 +223,7 @@ function makeSink(spec: EdgeEffect, key: string, cfg: PerformConfig, { strings, 
   const base = spec.target.kind === 'origin' ? sinkOrigin(spec.target, strings, spec.declaration.handler) : undefined
   return {
     key,
+    at,
     blob: (blobKey: unknown) => contentBlob(cfg.blobs, blobKey),
     get origin(): string {
       return cfg.origin ?? die(`${key}: this release names no origin: give it a domain`)
@@ -295,7 +300,7 @@ function makeSink(spec: EdgeEffect, key: string, cfg: PerformConfig, { strings, 
 /** One run of a claimed effect: reconcile where its reentry policy asks, then
  * issue. A throw is the run's error, which the object retries or settles
  * `unknown` on the effect's last attempt. */
-export async function performEffect(spec: EdgeEffect, run: { key: string; entered: number; row?: Record<string, unknown>; sealed?: Record<string, string> }, input: unknown, cfg: PerformConfig = {}): Promise<Outcome> {
+export async function performEffect(spec: EdgeEffect, run: { key: string; entered: number; at: string; row?: Record<string, unknown>; sealed?: Record<string, string> }, input: unknown, cfg: PerformConfig = {}): Promise<Outcome> {
   const { log = console.error, handlerTimeoutMs = HANDLER_TIMEOUT_MS } = cfg
   const effect = spec.declaration
   const { key, entered } = run
@@ -304,8 +309,8 @@ export async function performEffect(spec: EdgeEffect, run: { key: string; entere
   // container airlock ends each call's cage.
   const reconciling: Gate = { over: false }
   const issuing: Gate = { over: false }
-  const reconcileSink = makeSink(spec, key, cfg, env, reconciling)
-  const sink = makeSink(spec, key, cfg, env, issuing)
+  const reconcileSink = makeSink(spec, key, run.at, cfg, env, reconciling)
+  const sink = makeSink(spec, key, run.at, cfg, env, issuing)
   // Closed in the bound's own callback, so a blob read that lands in the same
   // moment as the bound finds it closed, and again when the call settles.
   // and the moment the handler's own promise settles, ahead of the race.
@@ -404,7 +409,7 @@ export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, ru
   let answer: RunAnswer
   try {
     const spec = effects[claimed.effect] ?? die(`${run.key}: effect ${claimed.effect} is not in this dispatcher's effects.json`)
-    answer = { outcome: await performEffect(spec, { key: run.key, entered, row: claimed.row, sealed: claimed.sealed }, claimed.input, cfg) }
+    answer = { outcome: await performEffect(spec, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, cfg) }
   } catch (e) {
     answer = { error: e instanceof Error ? e.message : String(e) }
   }

@@ -182,7 +182,7 @@ Deno.test("a credential's header reaches the transport on every call, and the ha
   const rec = recording(() => ({ status: 200, body: null }));
   const answer = await h.call("issue", { amount: 1 }, "k", rec.transport, {}, { Authorization: "Bearer vk" });
   assertEquals(rec.calls.map((c) => c.headers), [{ Authorization: "Bearer vk" }]);
-  assertEquals(answer, { done: { secrets: [], sink: ["key", "origin", "fetch", "blob"] } });
+  assertEquals(answer, { done: { secrets: [], sink: ["key", "origin", "at", "fetch", "blob"] } });
 });
 
 Deno.test("an effect that declares no secrets hands its handler none, and the sink signs nothing", async () => {
@@ -295,6 +295,16 @@ Deno.test("a declared Cheerio endowment parses without opening another network d
 	} finally {
 		await Deno.remove(path);
 	}
+});
+
+// A handler's realm has no clock: a token it signs takes its instant from the
+// run, which the ledger recorded as it counted the run, so one signed on a
+// retry an hour after the claim is not already expired.
+Deno.test("sink.at is the instant the run began, and a call without one fails the handler that reads it", async () => {
+  const h = await Handler.admit("charge", await file(`export const issue = async (input, sink) => ({ done: Math.floor(Date.parse(sink.at) / 1000) });`), idempotent);
+  const transport = recording(() => ({ status: 200, body: null })).transport;
+  assertEquals(await h.call("issue", {}, "k", transport, {}, {}, { at: "2026-11-27T10:00:01.500Z" }), { done: 1795773601 });
+  await assertRejects(() => h.call("issue", {}, "k", transport), Error, "names no start");
 });
 
 // A whole 1×1 JPEG, as the print checkout stores each card's artwork.

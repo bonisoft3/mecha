@@ -300,6 +300,21 @@ _mecha: bayt.#project & _where & {
 				cmd: ["run", "--unstable-worker-options", "--allow-ffi", "--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-sys", "/app/main.ts"]
 			}
 		}
+		// The lake writer's extensions are installed at build, as compute's are.
+		"lake-image": _image & (deno.#cache & {entrypoints: "main.ts", frozen: false}).out & {
+			let _files = [for f in ["deno.json", "deno.lock", "main.ts", "lake.ts", "event.ts", "install.ts"] {"services/lake/\(f)"}]
+			srcs: globs: _files
+			cmd: "duckdb": (deno.#duckdbContainerCmd & {
+				do: "deno run --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-sys=homedir install.ts"
+			}).out
+			dockerfile: {
+				from: name: _deno
+				workdir: "/app"
+				copy: [{srcs: _files, dst: "/app/"}]
+				expose: [8700]
+				cmd: ["run", "--allow-ffi", "--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-sys", "/app/main.ts"]
+			}
+		}
 		"activepieces-image": (activepieces.#Target & {source: "services/activepieces"}).target
 		// The handler cage imports compute's realm through its sibling directory.
 		"airlock-image": _image & (deno.#cache & {entrypoints: "main.ts cage.ts tsbifrost.ts"}).out & {

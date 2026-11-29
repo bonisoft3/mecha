@@ -1,6 +1,8 @@
 import assert from 'node:assert/strict'
 import { type EdgeEffect, type EdgeSink, performEffect } from './dispatch.ts'
 
+const AT = '2026-11-27T10:00:00.000Z'
+
 const acquire = (issue: EdgeEffect['issue']): EdgeEffect => ({
   declaration: {
     table: 'sofa_request', field: 'status', state: 'acquiring', onDone: 'applied', onError: 'failed',
@@ -31,7 +33,7 @@ const judge: EdgeEffect['issue'] = async (input, sink) => {
 // comes back as any sink's.
 Deno.test('a container target is called through its binding, as the origin it stands for', async () => {
   const { seen, namespace } = binding(() => Promise.resolve(new Response(JSON.stringify({ accepted: true }), { status: 200 })))
-  const got = await performEffect(acquire(judge), { key: 'acquire:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: namespace }, log: () => {} })
+  const got = await performEffect(acquire(judge), { key: 'acquire:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: namespace }, log: () => {} })
   assert.deepEqual(got, { target: 'applied', kind: 'done', data: { accepted: true }, reconciled: false })
   assert.equal(seen.length, 1)
   assert.equal(seen[0].name, 'sofascore')
@@ -46,12 +48,12 @@ Deno.test('a container target is called through its binding, as the origin it st
 // infrastructure could not provide, is the run's error and no outcome.
 Deno.test("a container's own 500 is the sink's answer, and the stub's rejection the run's error", async () => {
   const { seen, namespace } = binding(() => Promise.resolve(new Response('no such page', { status: 500 })))
-  const got = await performEffect(acquire(judge), { key: 'acquire:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: namespace }, log: () => {} })
+  const got = await performEffect(acquire(judge), { key: 'acquire:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: namespace }, log: () => {} })
   assert.deepEqual(got, { target: 'failed', kind: 'failed', data: { status: 500, reason: 'no such page' }, reconciled: false })
   assert.equal(seen.length, 1)
   const provisioning = binding(() => Promise.reject(new Error('there is no container instance that can be provided to this durable object')))
   await assert.rejects(
-    performEffect(acquire(judge), { key: 'acquire:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: provisioning.namespace }, log: () => {} }),
+    performEffect(acquire(judge), { key: 'acquire:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_SOFASCORE: provisioning.namespace }, log: () => {} }),
     /no container instance that can be provided/,
   )
   assert.equal(provisioning.seen.length, 1)
@@ -59,7 +61,7 @@ Deno.test("a container's own 500 is the sink's answer, and the stub's rejection 
 
 Deno.test('a container target whose binding the dispatcher lacks is the run\'s error', async () => {
   await assert.rejects(
-    performEffect(acquire(judge), { key: 'acquire:r1', entered: 1 }, { id: 'r1' }, { env: {}, log: () => {} }),
+    performEffect(acquire(judge), { key: 'acquire:r1', entered: 1, at: AT }, { id: 'r1' }, { env: {}, log: () => {} }),
     /BRIDGE_SOFASCORE is not a Durable Object binding of this dispatcher/,
   )
 })
@@ -81,20 +83,20 @@ const render = (issue: EdgeEffect['issue']): EdgeEffect => ({
 Deno.test('an isolate target is called through its service binding, as the container it stands for', async () => {
   const seen: Request[] = []
   const answering = (answer: () => Promise<Response>) => ({ fetch: (request: Request) => { seen.push(request); return answer() } })
-  const ok = await performEffect(render(judge), { key: 'render:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.resolve(Response.json({ pages: 1 }))) }, log: () => {} })
+  const ok = await performEffect(render(judge), { key: 'render:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.resolve(Response.json({ pages: 1 }))) }, log: () => {} })
   assert.deepEqual(ok, { target: 'rendered', kind: 'done', data: { pages: 1 }, reconciled: false })
   assert.equal(seen[0].url, 'http://pdf/acquire')
   assert.equal(seen[0].method, 'POST')
   assert.equal(seen[0].headers.get('Idempotency-Key'), encodeURIComponent('render:r1'))
   assert.deepEqual(await seen[0].json(), { id: 'r1' })
-  const refused = await performEffect(render(judge), { key: 'render:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.resolve(new Response('bad definition', { status: 400 }))) }, log: () => {} })
+  const refused = await performEffect(render(judge), { key: 'render:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.resolve(new Response('bad definition', { status: 400 }))) }, log: () => {} })
   assert.deepEqual(refused, { target: 'failed', kind: 'failed', data: { status: 400, reason: 'bad definition' }, reconciled: false })
   await assert.rejects(
-    performEffect(render(judge), { key: 'render:r1', entered: 1 }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.reject(new Error('Worker exceeded memory limit'))) }, log: () => {} }),
+    performEffect(render(judge), { key: 'render:r1', entered: 1, at: AT }, { id: 'r1' }, { env: { BRIDGE_PDF: answering(() => Promise.reject(new Error('Worker exceeded memory limit'))) }, log: () => {} }),
     /exceeded memory limit/,
   )
   await assert.rejects(
-    performEffect(render(judge), { key: 'render:r1', entered: 1 }, { id: 'r1' }, { env: {}, log: () => {} }),
+    performEffect(render(judge), { key: 'render:r1', entered: 1, at: AT }, { id: 'r1' }, { env: {}, log: () => {} }),
     /BRIDGE_PDF is not a service binding of this dispatcher/,
   )
 })
@@ -116,7 +118,7 @@ Deno.test("an origin named by a secret is this deployment's, read at the run", a
   const asked: string[] = []
   const fetcher = ((url: string) => { asked.push(url); return Promise.resolve(new Response('{"ok":true}')) }) as unknown as typeof fetch
   for (const origin of ['https://api.sandbox.vendor.example', 'https://api.vendor.example']) {
-    const got = await performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1 }, {}, { env: { VENDOR_ORIGIN: origin, VENDOR_KEY: 'k' }, fetcher, log: () => {} })
+    const got = await performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1, at: AT }, {}, { env: { VENDOR_ORIGIN: origin, VENDOR_KEY: 'k' }, fetcher, log: () => {} })
     assert.deepEqual(got, { target: 'quoted', kind: 'done', data: { ok: true }, reconciled: false })
   }
   assert.deepEqual(asked, ['https://api.sandbox.vendor.example/v4.0/quotes', 'https://api.vendor.example/v4.0/quotes'])
@@ -127,7 +129,7 @@ Deno.test("an origin named by a secret is this deployment's, read at the run", a
 // would otherwise land in the log.
 Deno.test("an origin secret unset, or no https origin without a path, is the run's error before any call", async () => {
   const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
-  const run = (env: Record<string, string>) => performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1 }, {}, { env: { VENDOR_KEY: 'k', ...env }, fetcher, log: () => {} })
+  const run = (env: Record<string, string>) => performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1, at: AT }, {}, { env: { VENDOR_KEY: 'k', ...env }, fetcher, log: () => {} })
   await assert.rejects(run({}), /origin secret VENDOR_ORIGIN is not set on this deployment/)
   for (const bad of ['http://api.vendor.example', 'https://api.vendor.example/', 'https://api.vendor.example/v4.0', 'sk_live_leaked']) {
     await assert.rejects(run({ VENDOR_ORIGIN: bad }), (e: Error) => /VENDOR_ORIGIN is not an https origin without a path/.test(e.message) && !e.message.includes(bad))
@@ -154,8 +156,8 @@ Deno.test("a routed AI tier calls the route this deployment's setting names", as
   const drawn: string[] = []
   const AI = { run: (model: string) => (drawn.push(model), Promise.resolve({ image: 'AQID' })) }
   const fetcher = ((url: string) => { drawn.push(url); return Promise.resolve(new Response(JSON.stringify({ candidates: [{ content: { parts: [{ inlineData: { data: 'AQID' } }] } }] }))) }) as unknown as typeof fetch
-  await performEffect(illustrate, { key: 'illustrate:c1', entered: 1 }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'cloudflare' }, fetcher, log: () => {} })
-  await performEffect(illustrate, { key: 'illustrate:c1', entered: 1 }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'google', GEMINI_API_KEY: 'k' }, fetcher, log: () => {} })
+  await performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'cloudflare' }, fetcher, log: () => {} })
+  await performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'google', GEMINI_API_KEY: 'k' }, fetcher, log: () => {} })
   assert.deepEqual(drawn, ['@cf/black-forest-labs/flux-1-schnell', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-image:generateContent'])
 })
 
@@ -165,7 +167,7 @@ Deno.test("a routed AI tier calls the route this deployment's setting names", as
 Deno.test("an AI setting unset, undeclared, or selecting an unkeyed route is the run's error before any call", async () => {
   const AI = { run: () => { throw new Error('called') } }
   const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
-  const run = (env: Record<string, string>) => performEffect(illustrate, { key: 'illustrate:c1', entered: 1 }, {}, { ai: routedAi, env: { AI, ...env }, fetcher, log: () => {} })
+  const run = (env: Record<string, string>) => performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env: { AI, ...env }, fetcher, log: () => {} })
   await assert.rejects(run({}), /AI setting AI_IMAGE_HEAVY is not set on this deployment/)
   await assert.rejects(run({ AI_IMAGE_HEAVY: 'AIzaLeaked' }), (e: Error) => /AI_IMAGE_HEAVY is not one of google, cloudflare/.test(e.message) && !e.message.includes('AIzaLeaked'))
   await assert.rejects(run({ AI_IMAGE_HEAVY: 'google' }), /reads GEMINI_API_KEY or GOOGLE_API_KEY, and this deployment holds none/)
@@ -179,9 +181,9 @@ Deno.test("an unkeyed route refuses only the tier it routes", async () => {
   const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
   const sketch: EdgeEffect = { ...illustrate, issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: { tier: 'cheap', prompt: 'a paca' } })).body }) }
   const env = { AI, AI_IMAGE_HEAVY: 'google' }
-  await performEffect(sketch, { key: 'sketch:c1', entered: 1 }, {}, { ai: routedAi, env, fetcher, log: () => {} })
+  await performEffect(sketch, { key: 'sketch:c1', entered: 1, at: AT }, {}, { ai: routedAi, env, fetcher, log: () => {} })
   assert.equal(drawn.length, 1, 'level 2 ran on Workers AI')
-  await assert.rejects(performEffect(illustrate, { key: 'illustrate:c1', entered: 1 }, {}, { ai: routedAi, env, fetcher, log: () => {} }), /reads GEMINI_API_KEY or GOOGLE_API_KEY, and this deployment holds none/)
+  await assert.rejects(performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env, fetcher, log: () => {} }), /reads GEMINI_API_KEY or GOOGLE_API_KEY, and this deployment holds none/)
 })
 
 // The edge encodes a multipart effect's parts as the container airlock does
@@ -206,7 +208,7 @@ Deno.test("a multipart effect's parts reach an origin as bytes under the airlock
       ] })).body,
     }),
   }
-  const got = await performEffect(upload, { key: 'attach:m1', entered: 1 }, { pdf: `${hash}.pdf` }, { env: { HERMES_KEY: 'hk' }, blobs, fetcher, log: () => {} })
+  const got = await performEffect(upload, { key: 'attach:m1', entered: 1, at: AT }, { pdf: `${hash}.pdf` }, { env: { HERMES_KEY: 'hk' }, blobs, fetcher, log: () => {} })
   assert.deepEqual(got, { target: 'attached', kind: 'done', data: { id: 'att_1' }, reconciled: false })
   const [req] = seen
   assert.equal(req.url, 'https://hermes.example.com/hermes/message/attachment/upload')
@@ -241,7 +243,7 @@ Deno.test('an upload whose blob arrives after its handler call ended is never st
     late = sink.fetch('/upload', { method: 'POST', body: [{ name: 'file', filename: 'a.bin', blob: `${hash}.bin` }] }).catch(e => e)
     return new Promise(() => {})
   }, false)
-  await assert.rejects(performEffect(effect, { key: 'attach:m2', entered: 1 }, {}, { blobs, fetcher, handlerTimeoutMs: 50, log: () => {} }), /gave no answer in 50ms/)
+  await assert.rejects(performEffect(effect, { key: 'attach:m2', entered: 1, at: AT }, {}, { blobs, fetcher, handlerTimeoutMs: 50, log: () => {} }), /gave no answer in 50ms/)
   const ended = await late
   assert.match(String(ended), /after its handler call ended/)
   assert.deepEqual(seen, [])
@@ -251,16 +253,16 @@ Deno.test('a body goes only with POST, PUT or PATCH, as in the container airlock
   const seen: Request[] = []
   const fetcher = ((url: string, init: RequestInit) => { seen.push(new Request(url, init)); return Promise.resolve(Response.json({ ok: true })) }) as unknown as typeof fetch
   const calling = (method: string) => uploading(async (_input, sink) => ({ done: (await sink.fetch('/x', { method, body: [{ name: 'a', value: '1' }] })).body }))
-  const got = await performEffect(calling('PATCH'), { key: 'attach:p', entered: 1 }, {}, { fetcher, log: () => {} })
+  const got = await performEffect(calling('PATCH'), { key: 'attach:p', entered: 1, at: AT }, {}, { fetcher, log: () => {} })
   assert.deepEqual(got.data, { ok: true })
   assert.equal(seen[0].method, 'PATCH')
   assert.equal((await seen[0].formData()).get('a'), '1')
   for (const method of ['DELETE', 'GET']) {
-    await assert.rejects(performEffect(calling(method), { key: 'attach:d', entered: 1 }, {}, { fetcher, log: () => {} }), /takes no body/)
+    await assert.rejects(performEffect(calling(method), { key: 'attach:d', entered: 1, at: AT }, {}, { fetcher, log: () => {} }), /takes no body/)
   }
   assert.equal(seen.length, 1)
   // Body-less, a multipart effect's call names no content type: there is no boundary.
-  await performEffect(uploading(async (_input, sink) => ({ done: (await sink.fetch('/x', { method: 'DELETE' })).body })), { key: 'attach:e', entered: 1 }, {}, { fetcher, log: () => {} })
+  await performEffect(uploading(async (_input, sink) => ({ done: (await sink.fetch('/x', { method: 'DELETE' })).body })), { key: 'attach:e', entered: 1, at: AT }, {}, { fetcher, log: () => {} })
   assert.equal(seen[1].headers.get('content-type'), null)
 })
 
@@ -277,7 +279,7 @@ Deno.test("a call begun in the same turn the handler's bound fires is never star
     real(ms === 50 ? () => { cb(); late ??= held!.fetch('/late').catch(e => e) } : cb, ms)) as typeof setTimeout
   try {
     const effect = uploading((_input, sink) => { held = sink; return new Promise(() => {}) }, false)
-    await assert.rejects(performEffect(effect, { key: 'attach:m3', entered: 1 }, {}, { fetcher, handlerTimeoutMs: 50, log: () => {} }), /gave no answer in 50ms/)
+    await assert.rejects(performEffect(effect, { key: 'attach:m3', entered: 1, at: AT }, {}, { fetcher, handlerTimeoutMs: 50, log: () => {} }), /gave no answer in 50ms/)
   } finally {
     globalThis.setTimeout = real
   }
@@ -298,7 +300,7 @@ Deno.test('a call the handler did not await starts nothing once it has answered'
       return { failed: 'cancelled' }
     }, false)
     if (!multipart) effect.declaration = { ...effect.declaration, contentType: 'text/plain' }
-    const got = await performEffect(effect, { key: 'attach:c', entered: 1 }, {}, { fetcher, log: () => {} })
+    const got = await performEffect(effect, { key: 'attach:c', entered: 1, at: AT }, {}, { fetcher, log: () => {} })
     assert.equal(got.kind, 'failed')
     assert.match(String(await late), /after its handler call ended/)
     assert.deepEqual(seen, [], `multipart ${multipart}`)
@@ -309,7 +311,7 @@ Deno.test('a call the handler awaits reaches the sink', async () => {
   const seen: string[] = []
   const fetcher = ((url: string) => { seen.push(url); return Promise.resolve(Response.json({ id: 1 })) }) as unknown as typeof fetch
   const effect = uploading(async (_input, sink) => ({ done: (await sink.fetch('/upload', { method: 'POST', body: [{ name: 'a', value: '1' }] })).body }))
-  assert.deepEqual((await performEffect(effect, { key: 'attach:w', entered: 1 }, {}, { fetcher, log: () => {} })).data, { id: 1 })
+  assert.deepEqual((await performEffect(effect, { key: 'attach:w', entered: 1, at: AT }, {}, { fetcher, log: () => {} })).data, { id: 1 })
   assert.equal(seen.length, 1)
 })
 
@@ -322,7 +324,7 @@ Deno.test('a part the airlock refuses reaches the handler as a TypeError, as in 
     }
     return { done: seen }
   })
-  assert.deepEqual((await performEffect(effect, { key: 'attach:t', entered: 1 }, {}, { fetcher, log: () => {} })).data, [[true, 'TypeError'], [true, 'TypeError']])
+  assert.deepEqual((await performEffect(effect, { key: 'attach:t', entered: 1, at: AT }, {}, { fetcher, log: () => {} })).data, [[true, 'TypeError'], [true, 'TypeError']])
 })
 
 Deno.test("a call's headers are taken as it is asked, before its body is encoded", async () => {
@@ -339,7 +341,7 @@ Deno.test("a call's headers are taken as it is asked, before its body is encoded
     await Promise.all([first, second])
     return { done: null }
   })
-  await performEffect(effect, { key: 'attach:h', entered: 1 }, {}, { blobs, fetcher, log: () => {} })
+  await performEffect(effect, { key: 'attach:h', entered: 1, at: AT }, {}, { blobs, fetcher, log: () => {} })
   assert.deepEqual(sent.sort(), [['/a', 'one'], ['/b', 'two']])
 })
 
@@ -354,5 +356,5 @@ Deno.test('a part holding a function or a header holding a symbol is a TypeError
     }
     return { done: seen }
   })
-  assert.deepEqual((await performEffect(effect, { key: 'attach:f', entered: 1 }, {}, { fetcher, log: () => {} })).data, [[true, 'TypeError'], [true, 'TypeError']])
+  assert.deepEqual((await performEffect(effect, { key: 'attach:f', entered: 1, at: AT }, {}, { fetcher, log: () => {} })).data, [[true, 'TypeError'], [true, 'TypeError']])
 })

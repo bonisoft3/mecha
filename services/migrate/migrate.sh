@@ -46,6 +46,13 @@ DO $$ BEGIN
 END $$;
 SQL
 
+# Databases beside this one (the cluster's `databases`), each statement on its
+# own: CREATE DATABASE runs in no transaction, so the bounds the other steps
+# set LOCAL hold for the session here.
+if [ -f "$dir/databases.sql" ]; then
+	ask -c "SET lock_timeout = '5s'; SET statement_timeout = '60s'; SET pgroll.no_inferred_migrations = 'TRUE';" --file="$dir/databases.sql"
+fi
+
 # Roles ahead of the ledger, which may grant one (the cluster's `roles`).
 if [ -f "$dir/roles.sql" ]; then
 	ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$dir/roles.sql"
@@ -87,7 +94,7 @@ done
 # Permissions follow the current declaration, outside the immutable ledger.
 # Suppress inferred migrations so restating them does not alter pgroll history.
 for file in "$dir"/*.sql; do
-	[ "$(basename "$file")" = roles.sql ] && continue
+	case "$(basename "$file")" in roles.sql | databases.sql) continue ;; esac
 	ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$file"
 done
 

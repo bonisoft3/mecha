@@ -8,6 +8,11 @@ import "strings"
 // against #Published.
 #Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces"]
 
+// The images only a cluster that keeps events runs (#Cluster.state.events),
+// built from mecha's sources; a consumer names them for such a cluster alone,
+// so every other app's build is what it was before they existed.
+#EventsImages: ["lake"]
+
 // Those built from mecha's sources, which a consumer that builds them from a
 // checkout carries as each target's srcs view (bayt.cue holds this to the
 // targets).

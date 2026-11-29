@@ -19,7 +19,7 @@ This file is the contract.
 |---|---|
 | **ledger** | `airlock.external_effect_ledger` ([airlock.sql](airlock.sql)), in a schema only its owner may use: one row per effect performed, keyed `<effect>:<key fields>`, holding the instance's primary key, the input frozen at the claim, how many runs began, and the outcome. |
 | **claim** | The interpreter's insert of that row, in the transition's own commit, with the Graphile job enqueued beside it only if the insert added a row. |
-| **run** | One handler call. It commits `entered + 1` before it calls the sink. |
+| **run** | One handler call. It commits `entered + 1`, and `entered_at`, the instant it began, before it calls the sink. |
 | **outcome** | `{target, kind, data, reconciled}`, `kind` being `done`, `failed` or `unknown`. Committed on its own, then the machine is moved to `target`; a crash between the two re-delivers the move alone. |
 
 ## The shape
@@ -73,7 +73,7 @@ one it refuses; `admit.ts <effects.json> <dir>` runs the same admission and exit
 
 ## A handler
 
-`effects/<name>.js` in the program: one ES module, importing nothing, in compute's
+`effects/<name>.js` in the program, or one the framework ships and embeds there (pronto's conversion handlers): one ES module, importing nothing, in compute's
 language (no clock, no `Math.random`, no host time zone or locale). It exports exactly
 `issue`, plus `reconcile` where its sink is not idempotent and reconciles:
 
@@ -109,6 +109,12 @@ export async function reconcile(input, sink) {
   header is the effect's `credential: {header, scheme?, secret}`: the airlock reads the
   variable once and adds the header to every call, and the handler never holds it. A
   client certificate is not declared yet.
+- A condition of the send's own moment, such as a reader's consent, is the effect's
+  `precondition: {sql, skip}`, since the handler's realm reads no database: the host runs
+  the query right before each run with the frozen input as `$1` (jsonb), and unless its
+  first row's first column is true the effect settles done as `{skipped: skip}` and no
+  handler is called. The edge's object runs it at the claim. An error in the query fails
+  the run.
 - A sink that takes no JSON declares `contentType`, and its handler sends the body already
   encoded, as a string, which arrives as it was sent.
 - A sink that takes `multipart/form-data` declares it bare, and its handler sends the body
@@ -186,6 +192,11 @@ export async function reconcile(input, sink) {
   the host reads the plane (the same binding's `get`, R2 at the edge) and fails the run
   when the bytes do not hash to the key, so the input carries keys and a repeated run
   reads what the first one read. Bytes a handler puts in a JSON body are sent as base64.
+- `sink.at` is the instant the run began, as the ledger recorded it when it counted the run
+  (`entered_at`), in RFC 3339: the one clock a handler reads, such as a bearer token's
+  `iat`. A claim asked again for the same run answers the same instant. The column is
+  brought at the airlock's start, and by the edge's object before its first claim
+  (`LEDGER_RUN_SQL` in [reentry.ts](reentry.ts)), as the read journal is.
 - `sink.origin` is the release's origin, for a sink that links or calls back: the door's
   `ORIGIN` in a container cluster, `https://<domain>` at the edge. It never follows the host
   a request came by, so every run of a release names the same one; a release without one

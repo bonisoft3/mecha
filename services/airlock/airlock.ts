@@ -20,7 +20,7 @@
 import { run, type Runner, type Task } from "graphile-worker";
 import { EventEmitter } from "node:events";
 import pg from "pg";
-import { type Answer, type Effect, ledgerKeySql, outcome, type Outcome, step, undeployed } from "./reentry.ts";
+import { type Answer, type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step, undeployed } from "./reentry.ts";
 import { BreakerOpen, type Handler, type Transport } from "./handler.ts";
 import { type BlobStore, stowed } from "./blobs.ts";
 import { expand, get, journalIndexed, journalIndexes, type Read, READ_JOURNAL_SQL, ReadCache, readOutcome, Unparsable, Unsendable } from "./read.ts";
@@ -420,6 +420,7 @@ async function prune(a: Airlock): Promise<void> {
  * and old wakes, which cost a scan of the queue, at start and once a minute. */
 export async function start(a: Airlock, key: string, opts: { noHandleSignals?: boolean; housekeepingMs?: number } = {}): Promise<Runner> {
   await a.db.query(READ_JOURNAL_SQL);
+  await a.db.query(LEDGER_RUN_SQL);
   if (Object.values(a.effects).some((e) => e.secretFields?.length)) {
     if (a.seal === undefined) throw new Error("an effect reads a secret field, and the airlock holds no seal key (AIRLOCK_SEAL_KEY)");
     await publishSeal(a.db, a.seal);
@@ -462,10 +463,10 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
     const consumed: string[] = [];
     if (settled === null) {
       const { rows: [c] } = await a.db.query(
-        "UPDATE airlock.external_effect_ledger SET entered = entered + 1 WHERE key = $1 RETURNING entered",
+        "UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 RETURNING entered, entered_at",
         [key],
       );
-      settled = await perform(a, l.effect, effect, key, l.input, c.entered, l.row, consumed);
+      settled = await perform(a, l.effect, effect, key, l.input, c.entered, (c.entered_at as Date).toISOString(), l.row, consumed);
     }
     await settle(a, key, l, effect, settled, consumed);
   };
@@ -498,7 +499,7 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
  * answer: retried while the ledger counts fewer runs than the effect's
  * attempts, `unknown` on the last, and a run past them calls nothing. An open
  * breaker spends no attempt. */
-async function perform(a: Airlock, name: string, effect: Effect, key: string, input: unknown, entered: number, row: Record<string, unknown>, consumed: string[]) {
+async function perform(a: Airlock, name: string, effect: Effect, key: string, input: unknown, entered: number, at: string, row: Record<string, unknown>, consumed: string[]) {
   const handler = a.handlers[name] ?? die(`no handler is admitted for ${name}`);
   if (entered > effect.attempts) return outcome(effect, "unknown", false);
   const next = step(effect, entered);
@@ -515,12 +516,17 @@ async function perform(a: Airlock, name: string, effect: Effect, key: string, in
   // A reconcile that answered reached the sink, so a breaker its issue meets is a throw.
   let reached = false;
   try {
+    // A failing query is a failed run, as a handler's throw is.
+    if (effect.precondition !== undefined) {
+      const { rows: [held] } = await a.db.query({ text: effect.precondition.sql, values: [JSON.stringify(input)], rowMode: "array" });
+      if (held?.[0] !== true) return skipped(effect);
+    }
     if (next === "reconcile") {
-      const known = await handler.call("reconcile", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin });
+      const known = await handler.call("reconcile", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin, at });
       reached = true;
       if (!("absent" in known)) return outcome(effect, await stowed(known, key, a.blobs), true);
     }
-    const answer = await handler.call("issue", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin }) as Answer;
+    const answer = await handler.call("issue", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin, at }) as Answer;
     return outcome(effect, await stowed(answer, key, a.blobs), false);
   } catch (e) {
     if (e instanceof BreakerOpen && !reached) {

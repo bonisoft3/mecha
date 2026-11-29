@@ -8,7 +8,7 @@
 // machine here, in the object's database
 // ([[../../../docs/archive/2026-11-06-edge-airlock-dispatcher]]).
 import type { PGlite } from '@electric-sql/pglite'
-import { type Effect, ledgerKeySql, outcome, type Outcome, step, undeployed } from '../../../services/airlock/reentry.ts'
+import { type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step, undeployed } from '../../../services/airlock/reentry.ts'
 import { Logger, runOnce } from 'graphile-worker'
 import type { EventEmitter } from 'node:events'
 import { GraphilePool } from './graphile-pool.ts'
@@ -98,6 +98,18 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
       [key, ms / 1000, JSON.stringify(lease)])
     return { token: `${j.id}:${j.revision}`, until: new Date(j.run_at).getTime() }
   }
+
+  // The column a claim records its run's instant in (sink.at), brought once
+  // per object before its first claim, as the container airlock brings it at
+  // its start: a retained database's recorded airlock.sql stays as it was.
+  let ledgerReady: Promise<void> | undefined
+  // A failed bringing is asked again by the next claim, not kept as every
+  // claim's answer.
+  const ledgerRun = () => ledgerReady ??= serialize(async () => { await db.exec(LEDGER_RUN_SQL) }, 'low')
+    .catch((e) => {
+      ledgerReady = undefined
+      throw e
+    })
 
   // The outcome is recorded once; the move follows the recorded one, so an
   // answer delivered again, or a later run's, moves nothing differently.
@@ -265,6 +277,24 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
   const beyond = (declaration: Effect, entered: number): Outcome | null =>
     entered > declaration.attempts || step(declaration, entered) === 'unknown' ? outcome(declaration, 'unknown', false) : null
 
+  // The run's precondition, read here, where the database is, right before
+  // the dispatcher calls the handler: on every claim, a claim asked again
+  // included, since the dispatcher calls the handler after either.
+  // A query that fails is a failed run, counted, as a handler's throw is: in
+  // a savepoint, so the count commits and the answer backs off or settles.
+  const holds = async (tx: Pick<PGlite, 'query'>, declaration: Effect, input: unknown): Promise<boolean | { error: string }> => {
+    if (declaration.precondition === undefined) return true
+    await tx.query('SAVEPOINT precondition')
+    try {
+      const { rows: [held] } = await tx.query<unknown[]>(declaration.precondition.sql, [JSON.stringify(input)], { rowMode: 'array' })
+      await tx.query('RELEASE SAVEPOINT precondition')
+      return held?.[0] === true
+    } catch (e) {
+      await tx.query('ROLLBACK TO SAVEPOINT precondition')
+      return { error: `precondition: ${e instanceof Error ? e.message : String(e)}` }
+    }
+  }
+
   // A claim redeems the dispatch it was sent under: it counts the run and
   // renews its lease for as long as the run can still call its sink, which
   // also makes the token stale, so a second delivery of the same message
@@ -272,31 +302,44 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
   // run's. Whether the run may happen is decided again here, on the number the
   // claim produces, since the ledger is the one that counts.
   async function claim(key: string, token: string, claimant: string): Promise<ClaimedRun | null> {
+    await ledgerRun()
     const claimed = await serialize(() => db.transaction(async (tx) => {
       const { rows: [current] } = await tx.query<{ token: string; payload: Lease; run_at: Date }>(
         `SELECT id || ':' || revision AS token, payload, run_at FROM graphile_worker._private_jobs WHERE key = airlock.job_key($1::text) AND locked_at IS NULL`, [key])
       if (current === undefined) return null
       // The same dispatch asked again, as after a reply lost on the way back:
-      // the run it counted, counted once.
+      // the run it counted, counted once. One counted before the ledger had
+      // entered_at takes its instant now, and keeps it.
       if (current.token !== token) {
         if (current.payload.claimed !== token || current.payload.claimant !== claimant) return null
-        const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown> }>(
-          'SELECT effect, input, row FROM airlock.external_effect_ledger WHERE key = $1 AND outcome IS NULL AND entered = $2', [key, current.payload.entered])
+        const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown>; entered_at: Date }>(
+          `UPDATE airlock.external_effect_ledger SET entered_at = coalesce(entered_at, clock_timestamp())
+            WHERE key = $1 AND outcome IS NULL AND entered = $2
+            RETURNING effect, input, row, entered_at`, [key, current.payload.entered])
         if (l === undefined) return null
-        return { kind: 'run' as const, run: { effect: l.effect, input: l.input, row: l.row, entered: current.payload.entered!, until: new Date(current.run_at).getTime() } }
+        const declaration = spec(key, l.effect).declaration
+        const held = await holds(tx, declaration, l.input)
+        if (held !== true) return held === false ? { kind: 'settles' as const, settles: skipped(declaration), row: l.row, declaration } : { kind: 'failed' as const, entered: current.payload.entered!, ...held }
+        return { kind: 'run' as const, run: { effect: l.effect, input: l.input, row: l.row, entered: current.payload.entered!, at: l.entered_at.toISOString(), until: new Date(current.run_at).getTime() } }
       }
-      const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown>; entered: number }>(
-        `UPDATE airlock.external_effect_ledger SET entered = entered + 1 WHERE key = $1 AND outcome IS NULL
-         RETURNING effect, input, row, entered`, [key])
+      const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown>; entered: number; entered_at: Date }>(
+        `UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL
+         RETURNING effect, input, row, entered, entered_at`, [key])
       if (l === undefined) return null
       const declaration = spec(key, l.effect).declaration
       const settles = beyond(declaration, l.entered)
       if (settles !== null) return { kind: 'settles' as const, settles, row: l.row, declaration }
+      const held = await holds(tx, declaration, l.input)
+      if (held !== true) return held === false ? { kind: 'settles' as const, settles: skipped(declaration), row: l.row, declaration } : { kind: 'failed' as const, entered: l.entered, ...held }
       const { until } = await schedule(key, runBoundMs(declaration, l.entered, handlerTimeoutMs) + ANSWER_MARGIN_MS, { claimed: token, claimant, entered: l.entered }, tx)
-      return { kind: 'run' as const, run: { effect: l.effect, input: l.input, row: l.row, entered: l.entered, until } }
+      return { kind: 'run' as const, run: { effect: l.effect, input: l.input, row: l.row, entered: l.entered, at: l.entered_at.toISOString(), until } }
     }), 'low')
     if (claimed === null) return null
     if (claimed.kind === 'run') return claimed.run
+    if (claimed.kind === 'failed') {
+      await answer(key, claimed.entered, { error: claimed.error })
+      return null
+    }
     await serialize(async () => {
       await settle(key, claimed.row, claimed.declaration, claimed.settles)
       await db.query(`SELECT graphile_worker.remove_job(airlock.job_key($1::text))`, [key])

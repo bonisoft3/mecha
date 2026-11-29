@@ -51,6 +51,10 @@ export async function postgres() {
   ]);
   return {
     url: `postgresql://postgres@localhost:${port}/postgres`,
+    /** Drops every connection, as a crash and a supervisor's restart would. */
+    async restart() {
+      await run("pg_ctl", ["-D", `${root}/data`, "-w", "-m", "immediate", "-l", `${root}/log`, "restart"]);
+    },
     async [Symbol.asyncDispose]() {
       await run("pg_ctl", ["-D", `${root}/data`, "-m", "immediate", "stop"]);
       await Deno.remove(root, { recursive: true });

@@ -53,11 +53,11 @@ function harness(db: PGlite, effects: EdgeEffects, cfg: PerformConfig = {}, gate
   return { airlock, queued, lines, priorities, deliver, retried: () => retried }
 }
 
-// A claim's run without the instant its lease ends, which moves with the
-// clock, and the row's key, which is the ledger's own.
+// A claim's run without the instants its lease ends and it began, which move
+// with the clock, and the row's key, which is the ledger's own.
 const counted = (claimed: ClaimedRun | null) => {
   if (claimed === null) return null
-  const { until: _until, row: _row, ...run } = claimed
+  const { until: _until, at: _at, row: _row, ...run } = claimed
   return run
 }
 const status = async (db: PGlite, table: string, id: string) =>
@@ -436,6 +436,166 @@ Deno.test('sink.origin is the release\'s, and a release without one fails the ru
   }
 })
 
+// A handler's realm has no clock: a token it signs takes its instant from the
+// run, which the ledger recorded as it counted the run, so one signed on a
+// retry an hour after the claim is not already expired.
+Deno.test('sink.at is the instant the ledger recorded the run as begun, the same on a claim asked again', async () => {
+  const stamped = draft(1, (_input, sink) => Promise.resolve({ done: { at: sink.at } }))
+  const ran = await ledger(ONE_DRAFT)
+  try {
+    const { airlock, deliver } = harness(ran, { e: stamped })
+    await airlock.drain()
+    await deliver()
+    const { rows: [l] } = await ran.query<{ at: string; entered_at: Date }>(`SELECT outcome->'data'->>'at' AS at, entered_at FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.equal(l.at, l.entered_at.toISOString())
+  } finally {
+    await ran.close()
+  }
+  const asked = await ledger(ONE_DRAFT)
+  try {
+    const { airlock, queued } = harness(asked, { e: stamped })
+    await airlock.drain()
+    const claimant = crypto.randomUUID()
+    const first = await airlock.claim('e:d1', queued[0].token, claimant)
+    const again = await airlock.claim('e:d1', queued[0].token, claimant)
+    const { rows: [l] } = await asked.query<{ entered_at: Date }>(`SELECT entered_at FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.equal(first?.at, l.entered_at.toISOString())
+    assert.equal(again?.at, first?.at)
+  } finally {
+    await asked.close()
+  }
+})
+
+// The handler's realm reads no database, so a condition of the send's own
+// moment (a reader's consent) is the object's to read, right before the run.
+Deno.test('a precondition the object reads at the claim settles the run skipped, and calls no handler', async () => {
+  const db = await ledger(`${ONE_DRAFT}
+    CREATE TABLE allowed (who text PRIMARY KEY);
+    UPDATE airlock.external_effect_ledger SET input = '{"who":"ana"}' WHERE key = 'e:d1';`)
+  try {
+    let called = 0
+    const gated = draft(1, () => { called++; return Promise.resolve({ done: { sent: true } }) }, {
+      precondition: { sql: "SELECT EXISTS (SELECT 1 FROM allowed WHERE who = $1::jsonb ->> 'who')", skip: 'consent' },
+    })
+    const { airlock, deliver } = harness(db, { e: gated })
+    await airlock.drain()
+    await deliver()
+    assert.equal(called, 0)
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'done')
+    const { rows: [l] } = await db.query<{ outcome: { data: unknown } }>(`SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.deepEqual(l.outcome.data, { skipped: 'consent' })
+  } finally {
+    await db.close()
+  }
+  const allowed = await ledger(`${ONE_DRAFT}
+    CREATE TABLE allowed (who text PRIMARY KEY);
+    INSERT INTO allowed VALUES ('ana');
+    UPDATE airlock.external_effect_ledger SET input = '{"who":"ana"}' WHERE key = 'e:d1';`)
+  try {
+    const gated = draft(1, () => Promise.resolve({ done: { sent: true } }), {
+      precondition: { sql: "SELECT EXISTS (SELECT 1 FROM allowed WHERE who = $1::jsonb ->> 'who')", skip: 'consent' },
+    })
+    const { airlock, deliver } = harness(allowed, { e: gated })
+    await airlock.drain()
+    await deliver()
+    const { rows: [l] } = await allowed.query<{ outcome: { data: unknown } }>(`SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.deepEqual(l.outcome.data, { sent: true })
+  } finally {
+    await allowed.close()
+  }
+})
+
+// A claim asked again, as after its reply was lost, returned the counted run
+// without reading the precondition, so a refusal recorded between the two
+// was sent anyway.
+Deno.test('a claim asked again reads the precondition again', async () => {
+  const db = await ledger(`${ONE_DRAFT}
+    CREATE TABLE allowed (who text PRIMARY KEY);
+    INSERT INTO allowed VALUES ('ana');
+    UPDATE airlock.external_effect_ledger SET input = '{"who":"ana"}' WHERE key = 'e:d1';`)
+  try {
+    const gated = draft(1, () => Promise.resolve({ done: {} }), {
+      precondition: { sql: "SELECT EXISTS (SELECT 1 FROM allowed WHERE who = $1::jsonb ->> 'who')", skip: 'consent' },
+    })
+    const { airlock, queued } = harness(db, { e: gated })
+    await airlock.drain()
+    const claimant = crypto.randomUUID()
+    assert.notEqual(await airlock.claim('e:d1', queued[0].token, claimant), null)
+    await db.query(`DELETE FROM allowed`)
+    assert.equal(await airlock.claim('e:d1', queued[0].token, claimant), null)
+    const { rows: [l] } = await db.query<{ outcome: { data: unknown } }>(`SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.deepEqual(l.outcome.data, { skipped: 'consent' })
+  } finally {
+    await db.close()
+  }
+})
+
+// A precondition query that failed rolled the run's count back with it, so
+// the effect was dispatched again every lease and never settled.
+Deno.test('a precondition query that fails is a failed run, counted and settled at the last attempt', async () => {
+  const db = await ledger(ONE_DRAFT)
+  try {
+    let called = 0
+    const broken = draft(1, () => { called++; return Promise.resolve({ done: {} }) }, { precondition: { sql: 'SELECT jsonb_array_length($1::jsonb) = 1', skip: 'consent' } })
+    const { airlock, queued, lines } = harness(db, { e: broken })
+    await airlock.drain()
+    assert.equal(await airlock.claim('e:d1', queued[0].token, crypto.randomUUID()), null)
+    assert.equal(called, 0)
+    assert.equal(await entered(db, 'e:d1'), 1)
+    const { rows: [l] } = await db.query<{ outcome: { kind: string } }>(`SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.equal(l.outcome.kind, 'unknown')
+    assert.ok(lines.some((line) => line.includes('non-array')), lines.join('\n'))
+  } finally {
+    await db.close()
+  }
+})
+
+// The ledger's column was brought once per object and the promise kept: one
+// failure answered every later claim until the object was evicted.
+Deno.test('a claim after the ledger failed to be brought brings it again', async () => {
+  const db = await ledger(ONE_DRAFT)
+  try {
+    const exec = db.exec.bind(db)
+    let failing = true
+    db.exec = ((query: string) => {
+      if (failing && query.includes('entered_at')) {
+        failing = false
+        return Promise.reject(new Error('transient'))
+      }
+      return exec(query)
+    }) as typeof db.exec
+    const { airlock, queued } = harness(db, { e: draft(1, () => Promise.resolve({ done: {} })) })
+    await airlock.drain()
+    await assert.rejects(airlock.claim('e:d1', queued[0].token, crypto.randomUUID()), /transient/)
+    assert.notEqual(await airlock.claim('e:d1', queued[0].token, crypto.randomUUID()), null)
+  } finally {
+    await db.close()
+  }
+})
+
+// A run counted before the ledger had entered_at holds it NULL: a claim of
+// it asked again read NULL.toISOString() and threw until the lease ran out.
+// The re-claim stamps it then, once, and answers that instant.
+Deno.test('a claim asked again of a run counted without entered_at stamps it once', async () => {
+  const stamped = draft(1, (_input, sink) => Promise.resolve({ done: { at: sink.at } }))
+  const asked = await ledger(ONE_DRAFT)
+  try {
+    const { airlock, queued } = harness(asked, { e: stamped })
+    await airlock.drain()
+    const claimant = crypto.randomUUID()
+    await airlock.claim('e:d1', queued[0].token, claimant)
+    await asked.query(`UPDATE airlock.external_effect_ledger SET entered_at = NULL WHERE key = 'e:d1'`)
+    const again = await airlock.claim('e:d1', queued[0].token, claimant)
+    const { rows: [l] } = await asked.query<{ entered_at: Date | null }>(`SELECT entered_at FROM airlock.external_effect_ledger WHERE key = 'e:d1'`)
+    assert.notEqual(l.entered_at, null)
+    assert.equal(again?.at, l.entered_at!.toISOString())
+    const third = await airlock.claim('e:d1', queued[0].token, claimant)
+    assert.equal(third?.at, again?.at)
+  } finally {
+    await asked.close()
+  }
+})
+
 // A bridge is a container the edge does not run: its effect settles failed at
 // once, saying which bridge is not deployed here, and nothing is dispatched.
 Deno.test('a bridge not deployed on cloudflare settles onError without dispatch', async () => {
@@ -701,7 +861,7 @@ Deno.test("the dispatcher retries reaching the object on what Cloudflare marks r
   const cluster = {
     effectClaim: async () => {
       if (++claims < 3) throw transient()
-      return { effect: 'e', input: {}, row: {}, entered: 1, until: Infinity }
+      return { effect: 'e', input: {}, row: {}, entered: 1, at: '2026-11-27T10:00:00.000Z', until: Infinity }
     },
     effectAnswer: async (_k: string, _n: number, a: unknown) => { answers.push(a) },
   }
@@ -720,7 +880,7 @@ Deno.test("the dispatcher retries reaching the object on what Cloudflare marks r
 Deno.test("an effect the dispatcher does not know is answered as the run's error", async () => {
   const answers: unknown[] = []
   const cluster = {
-    effectClaim: async () => ({ effect: 'new', input: {}, row: {}, entered: 1, until: Infinity }),
+    effectClaim: async () => ({ effect: 'new', input: {}, row: {}, entered: 1, at: '2026-11-27T10:00:00.000Z', until: Infinity }),
     effectAnswer: async (_k: string, _n: number, a: unknown) => { answers.push(a) },
   }
   assert.equal(await dispatchRun(cluster, {}, { key: 'e:d1', token: '1:0' }), 'answered')
@@ -828,7 +988,7 @@ Deno.test('an answer refused while the directory loads is held until the run\'s 
   let refusals = 2
   const answers: unknown[] = []
   const cluster = {
-    effectClaim: async () => ({ effect: 'e', input: {}, row: {}, entered: 1, until: 1_000 }),
+    effectClaim: async () => ({ effect: 'e', input: {}, row: {}, entered: 1, at: '2026-11-27T10:00:00.000Z', until: 1_000 }),
     effectAnswer: async (_k: string, _n: number, a: unknown) => {
       now += 100
       if (refusals-- > 0) throw loading()

@@ -16,7 +16,7 @@
 // the offer another tab is showing. A readable hint cookie says a session may
 // be there.
 import { type Proof, proofClaims, proofOf } from "./claims.ts";
-import { randomToken, signJwt, verifyJwt } from "./jwt.ts";
+import { randomToken, sha256url, signJwt, verifyJwt } from "./jwt.ts";
 
 export const SESSION_COOKIE = "__Host-mecha_session";
 export const HELD_COOKIE = "__Host-mecha_session_held";
@@ -57,7 +57,7 @@ export type Device = {
   signedOut: (req: Request) => string[];
   /** This device's own session while its way stands, and when it was signed
    * in (null for a cookie from before that was kept). */
-  current: (req: Request) => Promise<{ user: User; way: Way; since: number | null } | null>;
+  current: (req: Request) => Promise<{ user: User; way: Way; since: number | null; binding: string; proof: Proof } | null>;
   hasSession: (req: Request) => Promise<boolean>;
   /** The routes under /auth/session and /auth/signout, or null for any other. */
   route: (req: Request) => Promise<Response> | null;
@@ -98,7 +98,7 @@ export function deviceSession(cfg: DeviceConfig): Device {
   async function signedIn(req: Request, sub: string, way: Way, proof: Proof): Promise<string[]> {
     if (foreign(req)) return [];
     const exp = now() + SESSION_TTL_S;
-    const claims = { purpose: "device-session", sub, way, since: now(), ...proofClaims(proof), exp };
+    const claims = { purpose: "device-session", sub, way, sid: randomToken(16), since: now(), ...proofClaims(proof), exp };
     return [
       cookie(req, SESSION_COOKIE, await signJwt(cfg.secret, claims), SESSION_TTL_S),
       hint(req, SESSION_TTL_S),
@@ -124,6 +124,7 @@ export function deviceSession(cfg: DeviceConfig): Device {
     return {
       user,
       way,
+      binding: await sha256url(raw!),
       proof: proofOf(c),
       offer: typeof c.offer === "string" ? c.offer : null,
       since: typeof c.since === "number" ? c.since : null,

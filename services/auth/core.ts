@@ -96,12 +96,23 @@ async function namedByProvider(q: Query, id: string, called: string): Promise<vo
   );
 }
 
+const freshPasskey = ({ way, proof }: Authority) => way.kind === "passkey" && proof?.acr === "phr" &&
+  proof.amr?.includes("mfa") === true && typeof proof.auth_time === "number" &&
+  proof.auth_time <= now() && proof.auth_time >= now() - RECENT_S;
+
+async function hasPasskey(q: Query, id: string): Promise<boolean> {
+  const [row] = await q("select exists (select 1 from mecha_auth.webauthn_credential where user_id = $1::uuid) as held", [id]);
+  return row.held === true;
+}
+
 /** The account's ways taken in hand, and whether the sign-in that authorized
  * a change to them is still recent and its way still signs it in: a way
  * removed, or a deadline passed while the change waited, changes nothing. */
-async function authorizedBy(q: Query, id: string, { way, since }: Authority): Promise<boolean> {
+async function authorizedBy(q: Query, id: string, by: Authority, recent = true): Promise<boolean> {
+  const { way, since } = by;
   await q("select pg_advisory_xact_lock(hashtext($1))", [`mecha auth: ways ${id}`]);
-  if (since === null || since < Math.floor(Date.now() / 1000) - RECENT_S) return false;
+  if (recent && (since === null || since < Math.floor(Date.now() / 1000) - RECENT_S)) return false;
+  if (recent && await hasPasskey(q, id) && !freshPasskey(by)) return false;
   const rows = way.kind === "passkey"
     ? await q("select 1 from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [way.credential, id])
     : way.kind === "provider"
@@ -299,7 +310,7 @@ export function authCore(cfg: AuthCoreConfig) {
   // account (a guest's ways are signing in), and for a change one signed in
   // within RECENT_S, so a session left open is no way to add a way in.
 
-  type Owner = { user: User; way: Way; since: number | null };
+  type Owner = { user: User; way: Way; since: number | null; binding: string; proof: Proof };
   async function owner(req: Request, recent: boolean): Promise<Owner | Response> {
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
@@ -308,6 +319,9 @@ export function authCore(cfg: AuthCoreConfig) {
     if (own.way.kind === "guest") return jsonError(403, "a guest's ways in are signing in");
     if (recent && (own.since === null || own.since < now() - RECENT_S)) {
       return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
+    }
+    if (recent && await hasPasskey(db.query, own.user.id) && !freshPasskey(own)) {
+      return json(401, { error: "insufficient_user_authentication", acr_values: "phr", max_age: RECENT_S });
     }
     return own;
   }
@@ -356,7 +370,7 @@ export function authCore(cfg: AuthCoreConfig) {
     );
     return json(200, {
       ways: listed.map((w) => ({ ...w, current: isWay(w, own.way) })),
-      recent: own.since !== null && own.since >= now() - RECENT_S,
+      recent: own.since !== null && own.since >= now() - RECENT_S && (!listed.some((w) => w.kind === "passkey") || freshPasskey(own)),
       recovery: usable.length < 2 && own.since !== null && r?.ask === true,
     });
   }
@@ -422,7 +436,7 @@ export function authCore(cfg: AuthCoreConfig) {
       userDisplayName: nameOf(own.user.handle),
       userID: enc.encode(own.user.id),
       excludeCredentials: held.map((r) => ({ id: r.id as string })),
-      authenticatorSelection: { residentKey: "required", userVerification: "preferred" },
+      authenticatorSelection: { residentKey: "required", userVerification: "required" },
     });
     const state = await sign({ purpose: "add-passkey", userId: own.user.id, challenge: options.challenge, exp: now() + STATE_TTL_S });
     return json(200, { ...options, state });
@@ -444,7 +458,7 @@ export function authCore(cfg: AuthCoreConfig) {
         expectedChallenge: st.challenge as string,
         expectedOrigin: cfg.ceremonyOrigins(req),
         expectedRPID: cfg.rpId(req),
-        requireUserVerification: false,
+        requireUserVerification: true,
       });
     } catch {
       return jsonError(401, "registration verification failed");
@@ -469,7 +483,7 @@ export function authCore(cfg: AuthCoreConfig) {
    * it (oidc.ts). */
   async function adding(req: Request): Promise<{ owner: string } & Authority | Response> {
     const own = await owner(req, true);
-    return own instanceof Response ? own : { owner: own.user.id, way: own.way, since: own.since };
+    return own instanceof Response ? own : { owner: own.user.id, way: own.way, since: own.since, proof: own.proof };
   }
 
   // --- Refresh tokens: a native host's renewal ----------------------------
@@ -662,7 +676,39 @@ export function authCore(cfg: AuthCoreConfig) {
     return json(200, { ...options, state });
   }
 
-  async function loginVerify(req: Request): Promise<Response> {
+  async function stepUpCheck(req: Request): Promise<Response> {
+    const own = await owner(req, false);
+    if (own instanceof Response) return own;
+    const body = await readBody(req);
+    if (body && body.maxAge === undefined) body.maxAge = "10m";
+    if (!body || !["recent", "strong"].includes(body.level as string) ||
+      typeof body.maxAge !== "string" || !/^[1-9][0-9]*(s|m)$/.test(body.maxAge)) return jsonError(400, "invalid step-up policy");
+    const age = Number(body.maxAge.slice(0, -1)) * (body.maxAge.endsWith("m") ? 60 : 1);
+    if (!Number.isSafeInteger(age)) return jsonError(400, "invalid step-up policy");
+    const proof = own.proof;
+    if (proof.acr === GUEST_ACR || !proof.amr?.includes("mfa") ||
+      (body.level === "strong" && proof.acr !== "phr") || typeof proof.auth_time !== "number" ||
+      proof.auth_time > now() || proof.auth_time < now() - age) {
+      return json(401, { error: "insufficient_user_authentication", level: body.level, maxAge: body.maxAge });
+    }
+    return json(200, { token: await issueUserToken(own.user, proof), user: own.user });
+  }
+
+  async function stepUpStart(req: Request): Promise<Response> {
+    const own = await owner(req, false);
+    if (own instanceof Response) return own;
+    const keys = await db.query("select id from mecha_auth.webauthn_credential where user_id = $1::uuid order by id", [own.user.id]);
+    if (keys.length === 0) return jsonError(409, "no passkey enrolled");
+    const options = await generateAuthenticationOptions({
+      rpID: cfg.rpId(req),
+      allowCredentials: keys.map((key) => ({ id: key.id as string })),
+      userVerification: "required",
+    });
+    const state = await sign({ purpose: "step-up", userId: own.user.id, session: own.binding, challenge: options.challenge, exp: now() + STATE_TTL_S });
+    return json(200, { ...options, state });
+  }
+
+  async function loginVerify(req: Request, stepUp = false): Promise<Response> {
     // A guest signs in with its token, so a passkey that is another account's
     // is OpenID Connect's `login_required` rather than a silent switch.
     const subject = await subjectOf(req);
@@ -670,8 +716,11 @@ export function authCore(cfg: AuthCoreConfig) {
     const hinted = subject.claims !== null && isGuest(subject.claims) ? subject.claims.sub as string : null;
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
-    const st = await readState(body, "login");
+    const st = await readState(body, stepUp ? "step-up" : "login");
     if (!st) return jsonError(401, "invalid state");
+    const own = stepUp ? await owner(req, false) : null;
+    if (own instanceof Response) return own;
+    if (own && (st.userId !== own.user.id || st.session !== own.binding)) return jsonError(401, "another session");
     const response = body.response as { id?: string } | undefined;
     if (!response || typeof response.id !== "string") return jsonError(401, "authentication verification failed");
     // The credential identifies the user (resident key).
@@ -680,7 +729,7 @@ export function authCore(cfg: AuthCoreConfig) {
          from mecha_auth.webauthn_credential c join app_user u on u.id = c.user_id where c.id = $1`,
       [response.id],
     );
-    if (!cred) return json(401, { error: "authentication verification failed", unknownCredential: true });
+    if (!cred || (own && cred.user_id !== own.user.id)) return json(401, { error: "authentication verification failed", unknownCredential: true });
     let verification;
     try {
       verification = await verifyAuthenticationResponse({
@@ -689,7 +738,7 @@ export function authCore(cfg: AuthCoreConfig) {
         expectedChallenge: st.challenge as string,
         expectedOrigin: cfg.ceremonyOrigins(req),
         expectedRPID: cfg.rpId(req),
-        requireUserVerification: false,
+        requireUserVerification: stepUp,
         authenticator: {
           credentialID: cred.id as string,
           credentialPublicKey: new Uint8Array(cred.public_key as Uint8Array),
@@ -705,6 +754,7 @@ export function authCore(cfg: AuthCoreConfig) {
     // or a cloned authenticator's behind the original, signs nobody in. A
     // synced passkey's counter stays 0, and 0 never follows a count.
     const spent = await db.tx(async (q) => {
+      if (own && !(await authorizedBy(q, own.user.id, own, false))) return false;
       if (!(await spend(q, st.challenge as string, st.exp as number))) return false;
       const counted = await q(
         `update mecha_auth.webauthn_credential set counter = $1
@@ -901,6 +951,9 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/register/verify": registerVerify,
     "POST /auth/login/start": loginStart,
     "POST /auth/login/verify": loginVerify,
+    "POST /auth/step-up/start": stepUpStart,
+    "POST /auth/step-up/check": stepUpCheck,
+    "POST /auth/step-up/verify": (req) => loginVerify(req, true),
     "POST /auth/guest": guest,
     "POST /auth/rename": rename,
     "POST /auth/refresh": refresh,

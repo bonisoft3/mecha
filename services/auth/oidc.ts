@@ -251,7 +251,7 @@ export interface Tickets {
 
 /** What authorizes a change to an account's ways: the way this device
  * signed in by, and when. */
-export type Authority = { way: Way; since: number | null };
+export type Authority = { way: Way; since: number | null; proof?: Proof };
 
 export interface Links {
   /** The user linked to this subject, the link's name and picture refreshed.

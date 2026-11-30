@@ -427,7 +427,9 @@ export function createRestHandler(
       // those a Response carries; one that takes no body gets none.
       const raised = /^PT[2-5]\d\d$/.test(code) ? Number(code.slice(2)) : undefined
       if (raised === 204 || raised === 205 || raised === 304) return new Response(null, { status: raised })
-      return new Response(JSON.stringify({ error: message }), {
+      return new Response(JSON.stringify({ error: message, ...(raised === undefined ? {} : {
+        code, message, details: (err as { detail?: string }).detail ?? null,
+      }) }), {
         // A null or check violation and a malformed value are the client's, as PostgREST answers them.
         status: raised ?? (code === '42501' ? 403 : isValidationError || ['23502', '23514', '22P02'].includes(code) ? 400 : 500),
         headers: { 'Content-Type': 'application/json' },

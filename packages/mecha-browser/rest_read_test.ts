@@ -368,3 +368,22 @@ Deno.test('RealWorld reverse inner embeds and plain full-text search honor RLS',
     assert.deepEqual(await request('select=id&search=plfts(simple).' + encodeURIComponent("river' OR true --")), [])
   } finally { await db.close() }
 })
+
+Deno.test('a raised authentication refusal retains the policy for browser step-up', async () => {
+  const db = new PGlite();
+  try {
+    await db.exec(`CREATE TABLE protected (id int PRIMARY KEY);
+      CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN
+        RAISE EXCEPTION 'insufficient_user_authentication' USING ERRCODE='PT401', DETAIL='{"level":"strong","maxAge":"5m"}';
+      END $$;
+      CREATE TRIGGER guarded BEFORE INSERT ON protected FOR EACH ROW EXECUTE FUNCTION refuse();`);
+    const rest = createRestHandler(db);
+    const result = await rest(new Request('http://local/protected', { method: 'POST', headers: { 'content-type': 'application/json' }, body: '{"id":1}' }));
+    assert.equal(result.status, 401);
+    const body = await result.json();
+    assert.equal(body.code, 'PT401');
+    assert.equal(body.message, 'insufficient_user_authentication');
+    assert.deepEqual(JSON.parse(body.details), {level:'strong', maxAge:'5m'});
+    assert.deepEqual((await db.query('SELECT * FROM protected')).rows, []);
+  } finally { await db.close(); }
+});

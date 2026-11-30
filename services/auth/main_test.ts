@@ -890,13 +890,13 @@ async function passkey() {
   };
   return {
     id: b64(id),
-    register(challenge: string, origin: string) {
+    register(challenge: string, origin: string, verified = false) {
       const key = isoCBOR.encode(
         new Map<number, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, raw.slice(1, 33)], [-3, raw.slice(33)]]),
       );
       const authData = isoUint8Array.concat([
         rpIdHash,
-        new Uint8Array([0x41, 0, 0, 0, 0]),
+        new Uint8Array([verified ? 0x45 : 0x41, 0, 0, 0, 0]),
         new Uint8Array(16),
         new Uint8Array([0, id.length]),
         id,
@@ -2026,7 +2026,7 @@ Deno.test({
 async function account() {
   const key = await passkey();
   const start = await (await handler(atDoor("/auth/register/start", {}, door))).json();
-  const res = await handler(atDoor("/auth/register/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`) }, door));
+  const res = await handler(atDoor("/auth/register/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`, true) }, door));
   assertEquals(res.status, 200, await res.clone().text());
   return { user: (await res.json()).user as { id: string; handle: string }, jar: cookies(res), key };
 }
@@ -2036,7 +2036,7 @@ const atWays = (path: string, body: unknown, jar: Record<string, string>) => han
 async function addPasskey(jar: Record<string, string>) {
   const key = await passkey();
   const start = await (await atWays("/passkey", {}, jar)).json();
-  const res = await atWays("/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`) }, jar);
+  const res = await atWays("/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`, true) }, jar);
   return { key, start, res };
 }
 
@@ -2059,7 +2059,7 @@ Deno.test({
     const removed = await atWays("/remove", { kind: "passkey", id: second.key.id }, a.jar);
     assertEquals(removed.status, 200);
     const login = await (await handler(atDoor("/auth/login/start", {}, door))).json();
-    const gone = await handler(atDoor("/auth/login/verify", { state: login.state, response: await second.key.login(login.challenge, `https://${door}`, { counter: 2 }) }, door));
+    const gone = await handler(atDoor("/auth/login/verify", { state: login.state, response: await second.key.login(login.challenge, `https://${door}`, { counter: 2, flags: 0x05 }) }, door));
     assertEquals([gone.status, (await gone.json()).unknownCredential], [401, true]);
     // Another account's way is none of this one's.
     const b = await account();
@@ -2097,10 +2097,10 @@ Deno.test({
     const a = await account();
     const b = await account();
     const carol: Profile = { ...alice, sub: `g-carol-${crypto.randomUUID()}`, name: "Carol", email: "carol@example.test" };
-    const byA = { way: { kind: "passkey" as const, credential: a.key.id }, since: Math.floor(Date.now() / 1000) };
+    const byA = { proof: { acr: "phr", amr: ["pop", "mfa"], auth_time: Math.floor(Date.now() / 1000) }, way: { kind: "passkey" as const, credential: a.key.id }, since: Math.floor(Date.now() / 1000) };
     assertEquals(await links.addTo(carol, a.user.id, byA), "added");
     assertEquals(await links.addTo(carol, a.user.id, byA), "added");
-    assertEquals(await links.addTo(carol, b.user.id, { way: { kind: "passkey", credential: b.key.id }, since: Math.floor(Date.now() / 1000) }), "taken");
+    assertEquals(await links.addTo(carol, b.user.id, { way: { kind: "passkey", credential: b.key.id }, since: Math.floor(Date.now() / 1000), proof: byA.proof }), "taken");
     // Regression: a session's way names its provider, not the subject, so a
     // second subject of one provider would outlive the first's removal.
     assertEquals(await links.addTo({ ...carol, sub: `g-dave-${crypto.randomUUID()}` }, a.user.id, byA), "held");
@@ -2136,7 +2136,7 @@ Deno.test({
     await new Promise((r) => setTimeout(r, 1100));
     const again = await handler(atDoor("/auth/login/start", {}, door));
     const login = await again.json();
-    const res = await handler(atDoor("/auth/login/verify", { state: login.state, response: await a.key.login(login.challenge, `https://${door}`, { counter: 2 }) }, door));
+    const res = await handler(atDoor("/auth/login/verify", { state: login.state, response: await a.key.login(login.challenge, `https://${door}`, { counter: 2, flags: 0x05 }) }, door));
     const jar = cookies(res);
     assertEquals((await ways(jar)).recovery, true);
     const b = await account();
@@ -2163,7 +2163,7 @@ Deno.test({
     assertEquals(second.res.status, 200);
     // Signed in by the second passkey, which the first then removes.
     const login = await (await handler(atDoor("/auth/login/start", {}, door))).json();
-    const bySecond = cookies(await handler(atDoor("/auth/login/verify", { state: login.state, response: await second.key.login(login.challenge, `https://${door}`, { counter: 2 }) }, door)));
+    const bySecond = cookies(await handler(atDoor("/auth/login/verify", { state: login.state, response: await second.key.login(login.challenge, `https://${door}`, { counter: 2, flags: 0x05 }) }, door)));
     const start = await (await atWays("/passkey", {}, bySecond)).json();
     assertEquals((await atWays("/remove", { kind: "passkey", id: second.key.id }, a.jar)).status, 200);
     const third = await passkey();
@@ -2189,6 +2189,86 @@ Deno.test({
     assertEquals((await atWays("/later", {}, a.jar)).status, 200);
     const [r] = await sql`select ask_after - now() < interval '65 days' as capped from mecha_auth.account_recovery where user_id = ${a.user.id}`;
     assertEquals(r.capped, true);
+  },
+});
+
+Deno.test({
+  name: "step-up binds a fresh user-verified proof to this device's account and resumes a stale credential change",
+  ...opts,
+  async fn() {
+    const a = await account();
+    const time = Math.floor(Date.now() / 1000);
+    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: a.user.id, way: { kind: "passkey", credential: a.key.id }, since: time - 601, exp: time + 3600 }) };
+    const at = (path: string, body: unknown, session: Record<string, string> = jar) => handler(atDoor(`/auth/step-up/${path}`, body, door, undefined, session, `https://${door}`));
+    assertEquals((await atWays("/passkey", {}, jar)).status, 401);
+    const begun = await at("start", {});
+    assertEquals(begun.status, 200);
+    const start = await begun.json();
+    assertEquals(start.userVerification, "required");
+    assertEquals(start.allowCredentials.map((c: { id: string }) => c.id), [a.key.id]);
+    const foreign = await account();
+    const wrong = { state: start.state, response: await foreign.key.login(start.challenge, `https://${door}`, { flags: 0x05 }) };
+    assertEquals((await at("verify", wrong)).status, 401);
+    assertEquals((await at("verify", { state: start.state, response: await a.key.login(start.challenge, `https://${door}`) })).status, 401);
+    const body = { state: start.state, response: await a.key.login(start.challenge, `https://${door}`, { flags: 0x05 }) };
+    assertEquals((await at("verify", body, foreign.jar)).status, 401);
+    assertEquals((await at("verify", body, a.jar)).status, 401);
+    const verified = await at("verify", body);
+    assertEquals(verified.status, 200, await verified.clone().text());
+    const session = await verified.json();
+    assertEquals(session.user.id, a.user.id);
+    const proof = await verifyJwt(session.token);
+    assertEquals(proof?.acr, "phr");
+    assertEquals(proof?.amr, ["pop", "mfa"]);
+    assert(Number(proof?.auth_time) >= time);
+    assertEquals((await atWays("/passkey", {}, cookies(verified))).status, 200);
+    const checked = await at("check", { level: "strong", maxAge: "5m" }, cookies(verified));
+    assertEquals(checked.status, 200);
+    assertEquals((await at("check", { level: "recent" }, cookies(verified))).status, 200);
+    assertEquals((await verifyJwt((await checked.json()).token))?.auth_time, proof?.auth_time);
+    assertEquals((await at("check", { level: "strong", maxAge: "5m" })).status, 401);
+    assertEquals((await at("check", { level: "transaction", maxAge: "5m" }, cookies(verified))).status, 400);
+    assertEquals((await at("check", { level: "strong", maxAge: "0m" }, cookies(verified))).status, 400);
+    assertEquals((await at("verify", body)).status, 401);
+    const renewed = await handler(atDoor("/auth/session", {}, door, undefined, cookies(verified)));
+    const renewedProof = await verifyJwt((await renewed.json()).token);
+    assertEquals(renewedProof?.auth_time, proof?.auth_time);
+    assertEquals((await handler(atDoor("/auth/step-up/start", {}, door))).status, 401);
+    assertEquals((await handler(atDoor("/auth/step-up/start", {}, door, undefined, jar, "https://elsewhere.test"))).status, 403);
+    const guest = cookies(await handler(atDoor("/auth/guest", {}, door)));
+    assertEquals((await at("start", {}, guest)).status, 403);
+  },
+});
+
+Deno.test({
+  name: "first passkey enrollment requires verification and cannot be repeated through a weaker provider session",
+  ...opts,
+  async fn() {
+    const profile = { ...alice, sub: `first-passkey-${crypto.randomUUID()}` };
+    const user = await links.userFor(profile, null);
+    assert(!("taken" in user));
+    const time = Math.floor(Date.now() / 1000);
+    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+      way: { kind: "provider", provider: "google", issuer: profile.issuer, sub: profile.sub },
+      since: time, exp: time + 3600 }) };
+    const serve = createHandler({ rpId: "localhost", origin: `https://${door}`,
+      providers: providersFrom((k) => ({ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin" }[k])) });
+    const at = (path: string, body: unknown) => serve(atDoor(`/auth/${path}`, body, door, undefined, jar, `https://${door}`));
+    const first = await at("ways/passkey", {});
+    assertEquals(first.status, 200);
+    const start = await first.json();
+    const concurrent = await (await at("ways/passkey", {})).json();
+    const key = await passkey();
+    assertEquals((await at("ways/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`) })).status, 401);
+    assertEquals((await at("ways/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`, true) })).status, 200);
+    const other = await passkey();
+    assertEquals((await at("ways/passkey/verify", { state: concurrent.state, response: other.register(concurrent.challenge, `https://${door}`, true) })).status, 401);
+    assertEquals((await at("ways/passkey", {})).status, 401);
+    assertEquals((await at("ways/remove", { kind: "passkey", id: key.id })).status, 401);
+    const challenge = await (await at("step-up/start", {})).json();
+    const stepped = await at("step-up/verify", { state: challenge.state, response: await key.login(challenge.challenge, `https://${door}`, { flags: 0x05 }) });
+    assertEquals(stepped.status, 200);
+    assertEquals((await serve(atDoor("/auth/ways/passkey", {}, door, undefined, cookies(stepped), `https://${door}`))).status, 200);
   },
 });
 

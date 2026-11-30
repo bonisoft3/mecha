@@ -27,3 +27,9 @@ services:
       service: libraries_mecha_packages_pglite-workerd-package
     profiles:
     - package
+  pull:
+    extends:
+      file: ./compose.pull.yaml
+      service: libraries_mecha_packages_pglite-workerd-pull
+    profiles:
+    - pull

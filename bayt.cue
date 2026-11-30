@@ -537,5 +537,5 @@ _mecha: bayt.#project & _where & {
 
 project: _mecha
 
-// cluster.#Sourced names exactly the images whose targets copy sources.
-_sourced: [for s in cluster.#Images if len(_mecha.targets["\(s)-image"].srcs.globs) > 0 {s}] & cluster.#Sourced
+// cluster.#Sourced names exactly the images in this file whose targets copy sources.
+_sourced: [for s in cluster.#Images if cluster.#PackageImages[s] == _|_ if len(_mecha.targets["\(s)-image"].srcs.globs) > 0 {s}] & cluster.#Sourced

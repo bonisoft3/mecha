@@ -8,3 +8,5 @@ include:
   required: false
 - path: ./compose.package.yaml
   required: false
+- path: ./compose.pull.yaml
+  required: false

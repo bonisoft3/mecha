@@ -776,15 +776,24 @@ Deno.test("the blob store runs rclone's own image", async () => {
   assert.match(got.value.entrypoint.join(" "), /mkdir -p .*RCLONE_LOCAL_BUCKET.* && exec rclone serve s3/);
 });
 
-Deno.test("a cluster requires the core published images; Activepieces is selected by its container recipe", async () => {
+Deno.test("a cluster requires the core published images; Activepieces and pglite-workerd stay outside #Cluster.meta.images", async () => {
   const out = await new Deno.Command("cue", {
     args: ["export", ".:cluster", "-e", "{images: [for k, _ in #Cluster.meta.images {k}], published: #Images}"],
     cwd: MECHA, stdout: "piped", stderr: "piped",
   }).output();
   assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
   const { images, published } = JSON.parse(new TextDecoder().decode(out.stdout));
-  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "activepieces").sort());
-  assert.deepEqual([...published].sort(), ["activepieces", "airlock", "auth", "clock", "compute", "conduit", "database", "extensions", "mesh", "ticker"]);
+  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "activepieces" && s !== "pglite-workerd").sort());
+  assert.deepEqual([...published].sort(), ["activepieces", "airlock", "auth", "clock", "compute", "conduit", "database", "extensions", "mesh", "pglite-workerd", "ticker"]);
+});
+
+Deno.test("#PgliteWorkerd is a valid pinned release image", async () => {
+  const out = await new Deno.Command("cue", {
+    args: ["export", ".:cluster", "-e", "#PgliteWorkerd", "--out", "text"],
+    cwd: MECHA, stdout: "piped", stderr: "piped",
+  }).output();
+  assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+  assert.match(new TextDecoder().decode(out.stdout).trim(), /^bonitao\/mecha-pglite-workerd:[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?@sha256:[0-9a-f]{64}$/);
 });
 
 // A provider's settings are the deployment's, over defaults the program may

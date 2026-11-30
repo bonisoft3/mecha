@@ -38,23 +38,31 @@ stats and startup-progress timeouts (`-Wl,--wrap`);
 | `wasm` | pglite-builder 6.0.13-1 | `release/`: `pglite.{js,wasm,data}`, `initdb.{js,wasm}` |
 | `dist` | node 22.23.3, pnpm 9.7.0 | `dist/`: pglite's package over `wasm`'s release |
 | `icu` | node 22.23.3 | `icu-root.tgz`: the five ICU 76 files a collation over the root locale (`und-u-…`) opens, out of 4,136 |
-| `package` | scratch | both at the image root, for a local export |
+| `package` | scratch | both at the image root, for a local export and the published `bonitao/mecha-pglite-workerd` release image |
+| `pull` | `bonitao/mecha-pglite-workerd` (`#PgliteWorkerd`) | the digest-pinned package image, pulled for export to `dist/` |
 
-`just build` (sayt's build verb, [`.say.yaml`](.say.yaml)) bakes `package` and
-exports it to `dist/`, which a Worker imports and its wrangler config aliases
-`@electric-sql/pglite` and `@electric-sql/pglite/basefs` to
-([`test/wrangler.jsonc`](test/wrangler.jsonc)). `package` exists because a
+`just build` (`sayt build`, [`.say.yaml`](.say.yaml)) pulls the digest-pinned
+`bonitao/mecha-pglite-workerd` image (`#PgliteWorkerd` in
+[`published.cue`](../../published.cue), also pinned in pronto's `clusters/mecha.cue`)
+via `pull`, exports it to `dist/` — which a Worker imports and its wrangler config
+aliases `@electric-sql/pglite` and `@electric-sql/pglite/basefs` to
+([`test/wrangler.jsonc`](test/wrangler.jsonc)) — and removes `.bayt/`.
+`sayt build@source` runs the four-stage source bake (`wasm` → `dist` + `icu` →
+`package`), which the mirror release workflow runs after checking two clean
+`wasm` builds match and which CI runs whenever `packages/pglite-workerd/` or
+`published.cue` changes to fail on pin drift. `package` exists because a
 target's `:outs` view keeps the `/monorepo/<dir>/` prefix, which a local export
-would write under the destination; its image also carries bayt's `.bayt/`
-scaffolding, so `dist/` holds a `.bayt/` that nothing reads.
+would write under the destination.
 
 The ICU archive is the root locale's because an isolate holds its data
 modules in its 128 MB, and the full set is 12.8 MB. A collation over another
 locale opens that locale's `coll/*.res` too, and fails without it.
 
 `wasm.nu` builds at a fixed path, `/work/postgres-pglite`. Two clean builds
-(`--no-cache`) gave byte-identical trees, `pglite.wasm` and `initdb.wasm`
-included.
+(`--no-cache`) give byte-identical `wasm` outputs (`pglite.{js,wasm,data}`,
+`initdb.{js,wasm}`) and `icu-root.tgz`; upstream `@electric-sql/pglite`'s
+`tsup` bundler can reorder leading chunk `import` statements in `index.js` while
+leaving all chunk modules and exports identical.
 
 [`modules/`](modules) holds this package's own PostgreSQL modules, placed
 beside contrib's and linked into the backend by `wasm.nu`'s module table, never
@@ -237,7 +245,10 @@ Free runtime quotas or its per-object size limit.
 
 ## Test
 
-`just test` runs codec corruption checks and [`test/validate_test.ts`](test/validate_test.ts) against
+`just test` runs codec corruption checks, [`test/dist-parity_test.ts`](test/dist-parity_test.ts)
+(checking `dist/`'s layout without `.bayt/`, and comparing against
+`PGLITE_WORKERD_SOURCE_DIST` when `build@source` has also run), and
+[`test/validate_test.ts`](test/validate_test.ts) against
 [`test/worker.ts`](test/worker.ts) under `wrangler dev` at the `mise.toml` pin
 ([`wrangler-dev.ts`](wrangler-dev.ts), which mecha-edge's test runs too), for both
 raw 8 KiB and compressed 128 KiB storage: two

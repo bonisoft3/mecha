@@ -6,7 +6,7 @@ import "strings"
 // each (cd.yml's matrix lists the same) and prints each one's pin. A consumer
 // pins what it builds on: pronto holds the pins (clusters/mecha.cue), checked
 // against #Published.
-#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces"]
+#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite-workerd"]
 
 // The images only a cluster that keeps events runs (#Cluster.state.events),
 // built from mecha's sources; a consumer names them for such a cluster alone,
@@ -22,6 +22,17 @@ import "strings"
 // a consumer that builds the image there declares these too.
 #Builds: {extensions: ["extensions-build"]}
 
+// Images built by a package's own bayt.cue rather than libraries/mecha/bayt.cue's
+// `*-image` targets. They join #Images, #Published and the release matrix,
+// while a cluster's Docker Compose closure skips them.
+#PackageImages: {
+	"pglite-workerd": {
+		dir:    "packages/pglite-workerd"
+		target: "package"
+		builds: ["wasm", "dist", "icu"]
+	}
+}
+
 // A pin is an image a release pushed to Docker Hub, by version and digest. The
 // compose service and fragment an app builds from in the monorepo follow from
 // the key (libraries_mecha-<service>-image).
@@ -30,3 +41,7 @@ import "strings"
 	[!~"^(\(strings.Join(#Images, "|")))$"]~(K,_): error("\(K): field not allowed")
 	for s in #Images {(s)?: #Pin & strings.HasPrefix("bonitao/mecha-\(s):")}
 }
+
+// The published pglite-workerd image that packages/pglite-workerd's `build`
+// verb and pronto's edge release pull by digest.
+#PgliteWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-pglite-workerd:") & "bonitao/mecha-pglite-workerd:0.37.0@sha256:d95c804a3894ebf73a241738b32076bd6d71dc78fe3ebbaf5b4fff8244dc400a"

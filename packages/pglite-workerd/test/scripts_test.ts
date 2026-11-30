@@ -70,6 +70,23 @@ Deno.test('a seed is a script named so, not one that mentions the word', () => {
   assert.deepEqual(['900_seed.sql', '801_schedule_seed.sql', '20261102_seed_pictures_are_objects.sql'].map(isSeedScript), [true, true, false])
 })
 
+// A migration a release carried and then dropped, before it reached main, stays
+// in the directories that applied it; it never reaches a fresh directory, so a
+// later release's migration sorting before it is in the same order on both.
+Deno.test('a recorded migration the release no longer carries does not order the owed ones', async () => {
+  const db = await PGlite.create()
+  try {
+    await db.exec('CREATE TABLE a (id int PRIMARY KEY)')
+    await recordScripts(db, [{ name: '001_a.sql', sql: 'CREATE TABLE a (id int PRIMARY KEY)' }, { name: '009_dropped', sql: 'ALTER TABLE a ADD COLUMN d int' }])
+    assert.deepEqual(await applyScripts(db, [
+      { name: '001_a.sql', sql: 'CREATE TABLE a (id int PRIMARY KEY)' },
+      { name: '002_widen', sql: 'ALTER TABLE a ADD COLUMN w int' },
+    ], () => {}), ['002_widen'])
+  } finally {
+    await db.close()
+  }
+})
+
 // The carry once ran the pgroll set from the archive's pgroll ledger, which
 // refused a migration sorting before the latest applied as migrate.sh does;
 // the one ledger lost that, so with 002 applied a release adding 001 ran it

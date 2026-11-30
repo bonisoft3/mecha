@@ -141,7 +141,7 @@ export function edgeObject({ assets, tables, schema, storageFormat, machines = {
         // role: between requests the session holds the service's claims, as
         // the drains state theirs.
         await db.exec(`SELECT set_config('request.jwt.claims', '{"role":"service"}', false)`)
-        await installEngines(db, Object.keys(machines), Object.keys(functions))
+        await installEngines(db, machines, Object.keys(functions))
         const ticks = clockMode === 'ticker' && await hasSchedules(db)
         const env = (name: string) => {
           const v = (this.env as unknown as Record<string, unknown>)[name]

@@ -71,7 +71,12 @@ fi
 # into the schema initdb builds leaves it. Each is checked against the ledger
 # after pgroll returns, because pgroll exits 0 having applied nothing when it
 # finds a schema without a baseline.
-latest=$(ask <<< "SELECT coalesce(max(name COLLATE \"C\"), '') FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'pgroll';")
+# The latest applied migration the set still carries: one the set has dropped
+# never reaches a fresh volume, so it orders nothing.
+latest=""
+for name in $(ask <<< "SELECT name FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'pgroll' AND done ORDER BY name COLLATE \"C\";"); do
+	[ -f "$dir/$name.json" ] && latest=$name
+done
 for file in "$dir"/*.json; do
 	name=$(basename "$file" .json)
 	if [ "$(applied "$name")" = 1 ]; then

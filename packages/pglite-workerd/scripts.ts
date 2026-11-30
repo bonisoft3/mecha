@@ -151,7 +151,10 @@ export async function applyScripts(db: PGlite, scripts: Script[], log: (line: st
     if (recorded.has(script.name) && recorded.get(script.name) !== await digest(script.sql)) throw new ChangedScript(script.name)
   }
   // Byte order, as migrate.sh's LC_ALL=C glob: the pgroll stream stays linear.
-  const latest = [...recorded.keys()].filter((n) => !isFileScript(n)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).at(-1)
+  // A recorded migration the release no longer carries never reaches a fresh
+  // directory, so it orders nothing.
+  const carried = new Set(owed.map((s) => s.name))
+  const latest = [...recorded.keys()].filter((n) => !isFileScript(n) && carried.has(n)).sort((a, b) => (a < b ? -1 : a > b ? 1 : 0)).at(-1)
   if (latest !== undefined) {
     for (const script of owed) {
       if (!recorded.has(script.name) && !isFileScript(script.name) && script.name < latest) throw new OutOfOrderScript(script.name, latest)

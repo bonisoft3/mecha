@@ -11,6 +11,10 @@ export interface EdgeMachine {
   /** The step: mecha-runtime.js over the machine's rules. A throw is a
    * failed step, which becomes the error the step's transaction aborts on. */
   execute(input: unknown): unknown
+  /** The protocol the release compiled the machine under, as its migration
+   * comments the schema: an engine installs over instances of that protocol
+   * alone, as PostgreSQL's does; carrying them to another is a migration's. */
+  protocol?: string
 }
 export type EdgeMachines = Record<string, EdgeMachine>
 /** A database function (pronto's database-functions.ts): its migration declares
@@ -41,11 +45,30 @@ export function installHostStep(machines: EdgeMachines, functions: EdgeFunctions
 
 const NAME = /^[a-z][a-z0-9_]{0,30}$/
 
+export class ProtocolMismatch extends Error {
+  constructor(readonly machine: string, readonly held: string, readonly release: string) {
+    super(`hybrid_${machine} holds instances of another protocol than the release's: the schema says "${held}", the release "${release}"; a migration carries them forward`)
+    this.name = 'ProtocolMismatch'
+  }
+}
+
 /** The engines the migrations left to this tier, created the first time the
  * data directory opens here: pgl_step itself, and each machine's engine over
- * it. A machine the migrations do not declare has no schema to hold one. */
-export async function installEngines(db: PGlite, machines: string[], functions: string[] = []): Promise<void> {
-  if (machines.length === 0 && functions.length === 0) return
+ * it. A machine the migrations do not declare has no schema to hold one. A
+ * machine that declares its protocol is held to the one its schema was built
+ * under before anything is created, so a refusal moves nothing. */
+export async function installEngines(db: PGlite, machines: Record<string, Pick<EdgeMachine, 'protocol'>>, functions: string[] = []): Promise<void> {
+  const declared = Object.entries(machines)
+  if (declared.length === 0 && functions.length === 0) return
+  for (const [name, { protocol }] of declared) {
+    if (!NAME.test(name)) throw new Error(`invalid machine name ${name}`)
+    if (protocol === undefined) continue
+    const held = (await db.query<{ held: string | null; present: boolean }>(
+      `SELECT obj_description(to_regnamespace($1), 'pg_namespace') AS held, to_regnamespace($1) IS NOT NULL AS present`,
+      [`hybrid_${name}`],
+    )).rows[0]
+    if (held.present && held.held !== protocol) throw new ProtocolMismatch(name, held.held ?? '', protocol)
+  }
   const statements: string[] = []
   const present = async (signature: string) =>
     (await db.query<{ present: boolean }>(`SELECT to_regprocedure($1) IS NOT NULL AS present`, [signature])).rows[0].present
@@ -55,8 +78,7 @@ export async function installEngines(db: PGlite, machines: string[], functions: 
       `REVOKE ALL ON FUNCTION public.pgl_step(text, jsonb) FROM PUBLIC;`,
     )
   }
-  for (const name of machines) {
-    if (!NAME.test(name)) throw new Error(`invalid machine name ${name}`)
+  for (const [name] of declared) {
     if (await present(`hybrid_${name}.engine(jsonb)`)) continue
     statements.push(
       `CREATE FUNCTION hybrid_${name}.engine(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $engine$ SELECT public.pgl_step('${name}', input) $engine$;`,

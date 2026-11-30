@@ -244,6 +244,19 @@ Deno.test("the migrate target carries every volume forward, and a failure keeps 
       assert.match(await must(compose(["logs", svc("migrate")]), "compose logs"), /015_late sorts before 02_hello_tone/);
     });
 
+    // A migration a branch carried and then dropped before it reached main stays
+    // in the ledgers that applied it and never reaches a fresh volume, so it must
+    // not order what comes after.
+    await t.step("an applied migration the set has dropped does not order the set", async () => {
+      await offer({ "02_hello_tone": addColumn("Hello", "tone"), "09_dropped": addColumn("Hello", "dropped") });
+      await must(boot([mounted]), "boot with the migration to drop");
+      assert.equal((await states())[svc("migrate")].ExitCode, 0);
+      await offer({ "02_hello_tone": addColumn("Hello", "tone"), "03_after_drop": addColumn("Hello", "after_drop") });
+      await must(boot([mounted]), "boot without it");
+      assert.equal((await states())[svc("migrate")].ExitCode, 0);
+      assert.deepEqual(await ledger(), ["00_initdb baseline true", "01_hello_mood pgroll true", "02_hello_tone pgroll true", "09_dropped pgroll true", "03_after_drop pgroll true"]);
+    });
+
     await t.step("a fresh volume gets initdb, the baseline and every migration", async () => {
       await must(compose(["down", "-t", "0"]), "compose down");
       await offer({ "02_hello_tone": addColumn("Hello", "tone") });

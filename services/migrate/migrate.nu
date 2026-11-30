@@ -57,8 +57,11 @@ def main [dir: string, baseline: string] {
 			}
 			rm -rf $scratch
 		}
-		mut latest = (ask "SELECT coalesce(max(name COLLATE \"C\"), '') FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'pgroll';")
 		let files = (if ($dir | path exists) { glob ($dir | path join "*.json" | str replace -a (char -u 5c) "/") | sort } else { [] })
+		# The latest applied migration the set still carries: one the set has
+		# dropped never reaches a fresh volume, so it orders nothing.
+		let carried = ($files | each {|f| $f | path parse | get stem })
+		mut latest = (ask "SELECT name FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'pgroll' AND done ORDER BY name COLLATE \"C\";" | lines | where {|n| $n in $carried } | last | default "")
 		for file in $files {
 			let name = ($file | path parse | get stem)
 			if (applied $name) { continue }

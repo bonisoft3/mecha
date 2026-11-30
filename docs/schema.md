@@ -179,8 +179,10 @@ whether the volume is fresh or predates the runner, then runs
 and checks the ledger after each. It ends with `NOTIFY pgrst, 'reload schema'`,
 so a PostgREST already running serves the new columns without a restart. It
 exits non-zero on anything short of that, including a migration that sorts
-before one the database already applied: a fresh volume would apply it first,
-and two databases built from one set would differ.
+before one the database already applied and the set still carries: a fresh
+volume would apply it first, and two databases built from one set would differ.
+An applied migration the set has since dropped orders nothing, since no fresh
+volume will ever run it.
 
 pgroll keeps a ledger, so a migration runs once and a boot over an applied set
 changes nothing. The initdb set stays the record of how a fresh volume was

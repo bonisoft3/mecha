@@ -45,7 +45,14 @@ def main [dir: string, baseline: string] {
 		}
 	}
 	with-env {PGROLL_PG_URL: $env.DATABASE_URL, LC_ALL: "C"} {
-		^pgroll init
+		# Explicit init rewrites pgroll 0.16.3's history; status retains its version checks.
+		if (ask "SELECT to_regclass('pgroll.migrations') IS NOT NULL;") == "t" {
+			ask "" --file=($env.FILE_PWD | path join pgroll-history.sql) | ignore
+			^pgroll status
+		} else {
+			^pgroll init
+		}
+		ask "" --file=($env.FILE_PWD | path join pgroll-history.sql) | ignore
 		if (ask "SELECT count(*) FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'baseline';") == "0" {
 			let scratch = ($nu.temp-dir | path join $"pgroll-baseline-($nu.pid)-(random int 100000..999999)")
 			mkdir $scratch

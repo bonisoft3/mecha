@@ -71,6 +71,7 @@ export class NativeRuntime {
     })));
   }
 
+  initialization: { mode: "attached" | "rebuilt"; reason?: string; object?: string } | undefined;
   readonly engine: NativeRisingWave;
   readonly spec: BatchSpec;
   onReady: (() => void) | undefined;
@@ -957,6 +958,7 @@ export class NativeRuntime {
     }
   }
   async initialize() {
+    this.initialization = undefined;
     if (this.steps) await collectBoundedFiles(this.steps.directory, []);
     await this.db.query(
       "UPDATE compute.stream_partition SET dirty=true WHERE name=$1 AND input_version<>$2",
@@ -973,12 +975,17 @@ export class NativeRuntime {
     const lastCaptureId = state?.version === this.version
       ? (state.last_capture_id ?? "")
       : "";
-    if (
-      state?.version === this.version &&
-      await this.engine.tryAttach(this.db, lastCaptureId)
-    ) {
+    const attachment = state?.version === this.version
+      ? await this.engine.tryAttach(this.db, lastCaptureId)
+      : { attached: false as const, reason: state ? "computation_version_changed" : "stream_state_missing" };
+    console.log(JSON.stringify({ event: "native_attachment", computation: this.computation.name, ...attachment }));
+    if (attachment.attached) {
+      this.initialization = { mode: "attached" };
       this.ready.resolve();
       return;
+    }
+    if (attachment.reason === "ddl_in_progress") {
+      throw new Error(`native pipeline ${this.computation.name} has unfinished DDL; refusing to discard reconstruction in progress`);
     }
     const rows = await this.loadPartitions(this.db, undefined, this.version);
     const baseline = Object.fromEntries(
@@ -993,6 +1000,8 @@ export class NativeRuntime {
       rows.map((r) => r.capture_id),
       lastCaptureId,
     );
+    this.initialization = { mode: "rebuilt", reason: attachment.reason, ...("object" in attachment ? { object: attachment.object } : {}) };
+    console.log(JSON.stringify({ event: "native_initialized", computation: this.computation.name, ...this.initialization }));
     this.ready.resolve();
   }
   async close() { await this.engine.close(); }

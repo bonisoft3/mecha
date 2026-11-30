@@ -183,16 +183,21 @@ commits each step's checkpoint as Cloudflare does, but discards an interrupted
 output file and replays its steps from the retained capture. Worker SQL cannot access
 host files or the network through DuckDB.
 
-`COMPUTE_STATE_DIR` follows the same persistence boundary as `PGDATA`: neither
-Compose (`COMPUTE_STATE_DIR=/state`) nor local host execution mounts a host
-volume by default, so container replacement starts clean alongside an
-ephemeral database. Only `release@docker` (`/var/lib/duckstream`) allows an
-opt-in user-mounted named volume alongside `PGDATA`, and RisingWave does not
-require one because its streaming state reconstructs from PostgreSQL on startup.
-For bounded DuckDB snapshots, successful or superseded work releases its files
-after commit; startup collects abandoned files under the coordinator singleton,
-preserving all manifests referenced by the ledger. A missing retained file is an
-error.
+`COMPUTE_STATE_DIR` must survive process and container replacement alongside the
+PostgreSQL batch ledger. The Docker appliance uses `/var/lib/duckstream`: mount
+and reuse a named volume there. Native execution defaults to a fresh directory under `BAYT_LOCAL_WORK_DIR`
+(or the system temporary directory); set `COMPUTE_STATE_DIR` to retain it explicitly.
+Compose defaults to an unnamed Docker-managed volume at `/state`, reused when its service
+is recreated. Removing the container with `compose down` does not automatically
+reattach its anonymous volume on a later `up`; use `compose down -v` when
+resetting the development database to remove its captures too.
+`COMPUTE_STATE_DIR` continues to name a path inside the process, not a mount
+source. Development assets use Compose file synchronization, not host bind mounts.
+Native and container executions do not implicitly share retained state.
+Do not delete retained captures to
+recover space. Successful or superseded work releases its files after commit;
+startup collects abandoned files under the coordinator singleton, preserving
+all manifests referenced by the ledger. A missing retained file is an error.
 
 Startup reconciliation runs before workers begin capturing. Statement triggers on
 physical `public` source and sink tables advance `compute.source` revisions,
@@ -531,7 +536,37 @@ Unchanged subsequent starts reuse the same pipeline. Warm attach also verifies
 the subscription exists; a missing subscription requires reconstruction. This is a Mecha runtime
 change, independent of the renderer and its release targets.
 
+Startup emits one `native_attachment` decision per pipeline, with `attached`
+or a specific rejection reason. Reasons distinguish computation/source versions,
+endpoint and SQL changes, missing ownership resources, lost or unflushed WAL slots,
+unfinished DDL, missing relations/subscription and capture acknowledgment mismatch.
+Diagnostics do not include connection URLs, SQL text or capture contents. Catalog
+errors fail startup rather than being interpreted as permission to reconstruct.
+DDL belonging to another schema does not invalidate attachment; a DDL job whose
+owning relation cannot be identified still blocks it conservatively. Outstanding
+DDL fails initialization without dropping the pipeline: a restart must not discard
+an ongoing reconstruction merely because it has not finished yet.
+
+The compute HTTP listener opens only after every pipeline finishes initialization.
+`GET /ready`, using the same bearer authorization as `/invalidate`, returns a
+non-cacheable report of pipeline initialization modes (`attached` or `rebuilt`,
+with the rejection reason) and outstanding compute batches. It returns 503 while
+any batch is requested but incomplete or claimed, and 200 once those batches settle.
+This is a startup/publication observation, not an atomic CDC freshness fence or a
+promise of zero background compaction. A successful page response or an empty
+`SHOW JOBS` sampled before compute initialization is not this boundary. Release
+measurements must establish this boundary before sampling steady-state CPU or
+restarting the appliance again.
+
 RisingWave's metadata and state store must survive process restarts. Persistence
+also requires retaining recoverable construction progress: native deployments set
+`clean_all_foreground_jobs_on_recovery = false`, the pinned engine's default.
+Enabling legacy cleanup discards unfinished foreground jobs even when their
+creation progress can be recovered. This does not guarantee recovery of every
+partial pipeline; the runtime still verifies its complete relation and capture
+contract before attachment.
+
+Persistence
 does not replace its SST garbage-collection safety window: a compaction can write
 files long before it commits them. The generated cluster and Docker appliance
 retain the pinned engine's default `min_sst_retention_time_sec` (six hours).

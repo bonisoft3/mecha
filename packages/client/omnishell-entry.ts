@@ -18,6 +18,7 @@ export {
 	gte,
 	inArray,
 	isNull,
+	isUndefined,
 	liveQueryCollectionOptions,
 	localOnlyCollectionOptions,
 	localStorageCollectionOptions,
@@ -26,3 +27,6 @@ export {
 	not,
 	or,
 } from "./src/index.ts"
+
+export { stepWave } from './src/acquisition-driver.js'
+export { default as acquisitionReducer } from './src/acquisition-reducer.js'

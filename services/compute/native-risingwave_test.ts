@@ -740,6 +740,8 @@ Deno.test({
       await batches.close();
       batches = undefined;
       await full.close();
+      await compose("restart", "risingwave");
+      await compose("up", "-d", "--wait");
 
       // Persisted COMPUTE_STATE_DIR across restarts reattaches without dropping
       // the replication slot or recomputing unchanged partitions, while still
@@ -755,6 +757,7 @@ Deno.test({
       );
       batches = await openBatches(connectionString, [reattached.spec], options);
       await reattached.initialize();
+      assertEquals(reattached.initialization, { mode: "attached" });
       const { rows: [reattachedEpoch] } = await db.query(
         "SELECT slots, publications FROM compute.native_epoch WHERE name=$1",
         [computation.name],

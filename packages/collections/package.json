@@ -19,7 +19,7 @@
     "test:watch": "vitest"
   },
   "dependencies": {
-    "@tanstack/db": "0.8.0"
+    "@tanstack/db": "1.0.0-rc.1.4"
   },
   "devDependencies": {
     "typescript": "^5.8.0",

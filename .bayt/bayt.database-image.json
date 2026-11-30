@@ -102,6 +102,16 @@
         "link": true,
         "parents": false,
         "exclude": []
+      },
+      {
+        "from": null,
+        "srcs": [
+          "services/migrate/pgroll-history.sql"
+        ],
+        "dst": "/pgroll-history.sql",
+        "link": true,
+        "parents": false,
+        "exclude": []
       }
     ],
     "epilogue": [
@@ -153,7 +163,8 @@
       "services/durex/graphile.sql",
       "services/airlock/airlock.sql",
       "services/airlock/job_key.sql",
-      "services/migrate/migrate.sh"
+      "services/migrate/migrate.sh",
+      "services/migrate/pgroll-history.sql"
     ],
     "exclude": []
   },
@@ -246,7 +257,8 @@
           "services/durex/graphile.sql",
           "services/airlock/airlock.sql",
           "services/airlock/job_key.sql",
-          "services/migrate/migrate.sh"
+          "services/migrate/migrate.sh",
+          "services/migrate/pgroll-history.sql"
         ],
         "exclude": []
       },

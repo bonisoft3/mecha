@@ -647,15 +647,25 @@ export class Database {
 const isRow = (row: unknown): row is Row =>
   typeof row === "object" && row !== null && Object.getPrototypeOf(row) === Object.prototype;
 
+type ComputeService = {
+  refresh(tables?: string[]): Promise<boolean>;
+  readiness?(): Promise<{ ready: boolean; [key: string]: unknown }>;
+};
+
 /** Acknowledgment follows the receiver's durable acceptance boundary. */
-export function handler(service: { refresh(tables?: string[]): Promise<boolean> }, jwt: string | undefined) {
+export function handler(service: ComputeService, jwt: string | undefined) {
   return async (req: Request): Promise<Response> => {
-    if (req.method !== "POST" || new URL(req.url).pathname !== "/invalidate") {
+    const readyRequest = req.method === "GET" && new URL(req.url).pathname === "/ready" && service.readiness;
+    if (!readyRequest && (req.method !== "POST" || new URL(req.url).pathname !== "/invalidate")) {
       return new Response(null, { status: 404 });
     }
     if (
       jwt !== undefined && req.headers.get("authorization") !== `Bearer ${jwt}`
     ) return new Response(null, { status: 401 });
+    if (readyRequest) {
+      const status = await readyRequest();
+      return Response.json(status, { status: status.ready ? 200 : 503, headers: { "cache-control": "no-store" } });
+    }
     const body = await req.json();
     let tables: string[] | undefined;
     if (isRow(body) && body.tables === null) {
@@ -888,6 +898,13 @@ async function main() {
     },
   });
   const service = {
+    async readiness() {
+      const pipelines = native.map((runtime) => ({ name: runtime.spec.name, ...runtime.initialization }));
+      const { rows: pending } = await nativeDb.query<{ name: string }>(
+        "SELECT name FROM compute.batch WHERE requested<>completed OR claimed IS NOT NULL ORDER BY name",
+      );
+      return { ready: native.every((runtime) => runtime.initialization !== undefined) && pending.length === 0, pipelines, pending };
+    },
     async refresh(tables?: string[]) {
       if (native.length) throw new Error("native CDC owns computation invalidation");
       await coordinator.invalidate(tables);
@@ -924,7 +941,7 @@ function said(error: unknown): string {
 /** The delivery server; a failed delivery is logged and answered 500 with its
  * message, which Connect's crash quotes once the retries run out. */
 export function serve(
-  service: { refresh(tables?: string[]): Promise<boolean> },
+  service: ComputeService,
   jwt: string | undefined,
   port: number,
 ) {

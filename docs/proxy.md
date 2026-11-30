@@ -214,3 +214,32 @@ also works where the browser reaches it some other way.
   test, opaque to tracing, Last-Event-ID replay kept by hand, no Windows. The
   door is Caddy without scripting; handlers are pipelines
   ([change capture](change-capture.md)).
+
+## Bounded acquisition waves
+
+The Mecha client combines compatible on-demand reads admitted in the same event
+loop turn, within one authorized shape. A wave carries at most 64 predicates;
+limited waves request at most 4,096 rows and no more than the sum of the original
+windows. Cursor, offset, unfiltered and oversized demands retain their original
+reads. Unlimited and limited demands do not share a wave.
+
+For limited waves, `OR` plus a summed limit is an acquisition budget, not a
+per-region top-k query. Only a successful snapshot returning strictly fewer rows
+than that budget proves every participating predicate exhausted. Each local
+TanStack query then applies its own order and limit. A full budget, or a missing
+row-count receipt, requires the original bounded reads before callers settle;
+this can cost more than reading the windows individually on dense data.
+
+The exhaustion proof comes from the transport response, never cached or
+optimistic collection cardinality. Cursor/refill demands triggered while the
+snapshot installs wait for its receipt and recheck coverage. The existing
+Electric stream maintains acquired data. Coverage belongs to that shape's
+lifecycle, clears on reset/cleanup and does not suppress explicit revalidation.
+Canceling one participant settles that participant without aborting shared work.
+
+This uses the existing subset endpoint and authorization grammar. It neither
+batches independently limited SQL statements into one HTTP request nor combines
+different tables. A guaranteed small number of requests for dense windows needs
+an adapter/SDK snapshot batch protocol that preserves stream offsets and each
+window's bound; a fetch-only envelope cannot bypass the adapter's snapshot
+serialization.

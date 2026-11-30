@@ -9,6 +9,8 @@
 
 # Subsystems
 
+* [[acquisition|On-demand acquisition]] - reference: Wave lifecycle, native receipt coverage and persistence-owned retention.
+
 * [[compute|Durable computations and portable values]] - reference: Cortex microbatching, explicit SQL stages and lossless native query/publication boundaries.
 * [Change capture and delivery](change-capture.md) - concept: How a committed row reaches the pipelines through Conduit, Dapr, the bus and rpk, what each hop retries, and what absorbs a duplicate.
 * [Streaming joins](streaming-joins.md) - concept: The stream tier — Arroyo over the change feed, writing a derived table back through CRUD — what runs, and what a join across entities needs.

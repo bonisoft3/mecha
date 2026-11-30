@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest"
 import { createCollection, createTransaction, localOnlyCollectionOptions } from "@tanstack/db"
-import { createMechaClient } from "./mecha-client.js"
+import { createMechaClient } from '../test/client.js'
 import { fakeElectric } from "./fake-electric.js"
 import { unionCollectionOptions } from "./union.js"
 

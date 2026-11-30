@@ -1,8 +1,9 @@
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
-import { and, createCollection, createLiveQueryCollection, eq, or } from "@tanstack/db"
+import { and, BTreeIndex, createCollection, createLiveQueryCollection, eq, or } from "@tanstack/db"
 import { electricCollectionOptions } from "@tanstack/electric-db-collection"
 import { WebLocksLeader } from "@tanstack/offline-transactions"
-import { createMechaClient, type MechaClient, pageLeader, runsAlone, soleLeader } from "./mecha-client.js"
+import { createMechaClient } from '../test/client.js'
+import { type MechaClient, pageLeader, runsAlone, soleLeader } from './mecha-client.js'
 import { fakeElectric } from "./fake-electric.js"
 import { PUBLIC_WHERE } from "./public-where.js"
 
@@ -22,6 +23,27 @@ describe("createMechaClient", () => {
     electricUrl: "http://localhost:0/electric",
     crudUrl: "http://localhost:0/crud",
     authUrl: "http://localhost:0/auth",
+  })
+
+  it("delegates standalone shapes without handing local or grant-family ownership away", async () => {
+    const ids: string[] = []
+    const owned = createMechaClient({
+      tables: [
+        { id: "plain", table: "plain" },
+        { id: "local", table: "local", durability: "tab" },
+        { id: "note", table: "note", access: { scope: "private", owner: "owner", shared: { via: "grant", on: "note_id", user: "user_id" } } },
+        { id: "grant", table: "grant" },
+      ],
+      authUrl: "http://localhost:0/auth",
+      createShapeCollection: ((options: any) => {
+        ids.push(options.id)
+        return createCollection(options)
+      }) as typeof createCollection,
+    })
+    expect(ids).toEqual(["mecha:plain"])
+    expect(Object.keys(owned.collections)).toEqual(["plain", "local", "note", "grant"])
+    await owned.ready
+    await Promise.all(Object.values(owned.collections).map(c => c.cleanup()))
   })
 
   it("creates one collection per table", () => {
@@ -440,7 +462,7 @@ describe("a device tier under a live query", () => {
 
 // The device tier was TanStack's localStorage collection, which never cleared the
 // optimistic row of a write it confirmed itself: every device row stayed
-// `$synced: false`, so a region bound to one was pending forever and its screen
+// `$hasPendingWrites: true`, so a region bound to one was pending forever and its screen
 // never settled.
 describe("a device row", () => {
   it("is confirmed once written and outlives its client", async () => {
@@ -466,11 +488,11 @@ describe("a device row", () => {
       first.collections.form.subscribeChanges(() => {}, { includeInitialState: true })
       await first.insert("form", [{ id: "draft", topic: "Moedas" }])
       await first.update("form", [{ key: "draft", changes: { topic: "Selos" } }])
-      expect((first.collections.form.get("draft") as any).$synced).toBe(true)
+      expect((first.collections.form.get("draft") as any).$hasPendingWrites).toBe(false)
       const second = open()
       second.collections.form.subscribeChanges(() => {}, { includeInitialState: true })
       await new Promise((r) => setTimeout(r, 0))
-      expect(second.collections.form.get("draft")).toMatchObject({ id: "draft", topic: "Selos", $synced: true })
+      expect(second.collections.form.get("draft")).toMatchObject({ id: "draft", topic: "Selos", $hasPendingWrites: false })
       // TanStack's own format and key, so rows stored before this client stay.
       expect(JSON.parse(kv.get("mecha:form")!)).toEqual({ "s:draft": { versionKey: "mecha", data: { id: "draft", topic: "Selos" } } })
     } finally {
@@ -789,16 +811,13 @@ describe("a table synced on demand", () => {
     throw new Error(`never ${what}`)
   }
   const settledLoad = async (view: any) => {
-    view.startSyncImmediate()
+    view.subscribeChanges(() => {}, { includeInitialState: false })
     await until(() => view.isReady() && !view.isLoadingSubset, "settled")
   }
   const viewOf = (c: MechaClient, game: string) =>
     createLiveQueryCollection({ query: (q) => q.from({ row: c.collections.player_game }).where(({ row }) => eq(row.game_id, game)) })
 
-  // electric-db-collection 0.4.0 compiles a two-argument `or` under an `and`
-  // with no parentheses. This pins that upstream bug, so the day an upgrade
-  // parenthesizes it fails, and parenthesizeOr can go.
-  it("is sent unparenthesized by electric-db-collection itself", async () => {
+  it("preserves OR precedence through the upstream adapter", async () => {
     const electric = fakeElectric({ schema: { player_game: schema } })
     const collection = createCollection(electricCollectionOptions({
       id: "pinned", getKey: (r: any) => r.id, syncMode: "on-demand",
@@ -806,7 +825,7 @@ describe("a table synced on demand", () => {
     }) as any)
     const view = createLiveQueryCollection({ query: (q) => q.from({ row: collection }).where(({ row }) => where(row)) })
     await settledLoad(view)
-    expect(new Set(electric.subsets.map((s) => s.where))).toEqual(new Set([`"game_id" = $1 AND "a" = $2 OR "b" = $3`]))
+    expect(new Set(electric.subsets.map((s) => s.where))).toEqual(new Set([`"game_id" = $1 AND ("a" = $2 OR "b" = $3)`]))
     await view.cleanup()
     await collection.cleanup()
   })
@@ -825,7 +844,7 @@ describe("a table synced on demand", () => {
     const view = createLiveQueryCollection({ query: (q) => q.from({ row: c.collections.player_game }).where(({ row }) => where(row)) })
     await settledLoad(view)
     const [subset] = electric.subsets
-    expect(subset.where).toBe(`"game_id" = $1 AND NOT (NOT ("a" = $2 OR "b" = $3))`)
+    expect(subset.where).toBe(`"game_id" = $1 AND ("a" = $2 OR "b" = $3)`)
     expect(subset.url.searchParams.get("replica")).toBe("full")
     expect(subset.url.searchParams.get("log")).toBe("changes_only")
     await view.cleanup()
@@ -844,7 +863,7 @@ describe("a table synced on demand", () => {
     const views = rows.map((r) => createLiveQueryCollection({
       query: (q) => q.from({ row: c.collections.player_game }).where(({ row }) => eq(row.game_id, r.game_id)).orderBy(({ row }) => row.a),
     }))
-    for (const view of views) view.startSyncImmediate()
+    for (const view of views) view.subscribeChanges(() => {}, { includeInitialState: false })
     for (const view of views) await until(() => view.isReady() && !view.isLoadingSubset, "settled")
     // One snapshot of all twenty, whatever the stream asks of it beside.
     expect(new Set(electric.subsets.map((x) => x.where)).size).toBe(1)
@@ -853,9 +872,43 @@ describe("a table synced on demand", () => {
     for (const view of views) await view.cleanup()
   })
 
+  it("shares bounded acquisition while each view keeps its own ordered cap", async () => {
+    const rows = Array.from({ length: 32 }, (_, game) =>
+      Array.from({ length: game === 0 ? 55 : game === 1 ? 0 : 2 }, (_, n) => ({
+        id: `g${game}-p${n}`, game_id: `g${game}`, a: String(n), b: "1", txid: "5",
+      }))).flat()
+    const electric = fakeElectric({ schema: { player_game: schema }, rows: { player_game: rows }, xmin: 1 })
+    const c = client(electric)
+    c.collections.player_game.createIndex((row: any) => row.a, { indexType: BTreeIndex })
+    const views = Array.from({ length: 32 }, (_, game) => createLiveQueryCollection({
+      query: q => q.from({ row: c.collections.player_game })
+        .where(({ row }) => and(eq(row.game_id, `g${game}`), eq(row.b, 1)))
+        .orderBy(({ row }) => row.a).limit(40),
+    }))
+    try {
+      for (const view of views) view.subscribeChanges(() => {}, { includeInitialState: false })
+      for (const view of views) await until(() => view.isReady() && !view.isLoadingSubset, "settled nested cap")
+      expect(electric.subsets.length).toBeGreaterThan(0)
+      expect(electric.subsets.length).toBeLessThanOrEqual(2)
+      expect(new Set(electric.subsets.map(s => JSON.stringify([s.where, s.params]))).size).toBe(1)
+      expect(Number(electric.subsets[0].url.searchParams.get("subset__limit"))).toBe(32 * 40)
+      expect(views.map(view => view.toArray.map((row: any) => row.id))).toEqual(Array.from({ length: 32 }, (_, game) => rows.filter(row => row.game_id === `g${game}`).slice(0, 40).map(row => row.id)))
+      electric.push("player_game", { operation: "delete", value: rows[0], txid: 10 },
+        { operation: "insert", value: { id: "new", game_id: "g1", a: "0", b: "1", txid: "10" }, txid: 10 })
+      await until(() => views[0].toArray.some((row: any) => row.id === "g0-p40") && views[1].toArray.length === 1, "live top-k replacement and empty region insert")
+      expect(views[0].toArray).toHaveLength(40)
+      expect(views[0].toArray[0].id).toBe("g0-p1")
+      expect(views[1].toArray[0].id).toBe("new")
+    } finally {
+      for (const view of views) await view.cleanup()
+      await c.collections.player_game.cleanup()
+    }
+  })
+
   it("limits simultaneous ordered, limited subsets and retains their rows", async () => {
     const rows = Array.from({ length: 12 }, (_, i) => ({ id: `p${i}`, game_id: `g${i}`, a: "0", b: "0", txid: "5" }))
-    const electric = fakeElectric({ schema: { player_game: schema, other: schema }, rows: { player_game: rows }, xmin: 1 })
+    const tables = rows.map((_, i) => `player_game_${i}`)
+    const electric = fakeElectric({ schema: { ...Object.fromEntries(tables.map(t => [t, schema])), other: schema }, rows: Object.fromEntries(tables.map((t, i) => [t, [rows[i]]])), xmin: 1 })
     const pending: (() => void)[] = []
     let active = 0, maximum = 0, started = 0, longPolls = 0
     const priorities: { subset: boolean; live: boolean; priority?: RequestPriority }[] = []
@@ -873,14 +926,15 @@ describe("a table synced on demand", () => {
       }
       return await electric.fetcher(input, init)
     }
-    const c = createMechaClient({ types: TYPES, tables: [{ id: 'player_game', table: 'player_game', sync: 'on-demand', fields: [] }, { id: 'other', table: 'other', fields: [] }],
+    const c = createMechaClient({ types: TYPES, tables: [...tables.map(t => ({ id: t, table: t, sync: 'on-demand' as const, fields: [] })), { id: 'other', table: 'other', fields: [] }],
       electricUrl: 'http://fake/electric', authUrl: 'http://fake/auth', fetcher })
+    for (const t of tables) c.collections[t].createIndex((row: any) => row.a, { indexType: BTreeIndex })
     const subscription = c.collections.other.subscribeChanges(() => {})
     await until(() => longPolls > 0, 'active long poll')
-    const views = rows.map(row => createLiveQueryCollection({ query: q => q.from({ row: c.collections.player_game })
+    const views = rows.map((row, i) => createLiveQueryCollection({ query: q => q.from({ row: c.collections[tables[i]] })
       .where(({ row: player }) => eq(player.game_id, row.game_id)).orderBy(({ row: player }) => player.a).limit(1) }))
     try {
-      for (const view of views) view.startSyncImmediate()
+      for (const view of views) view.subscribeChanges(() => {}, { includeInitialState: false })
       await until(() => pending.length === 4, 'four active subsets')
       expect(started).toBe(4)
       expect(longPolls).toBeGreaterThan(0)
@@ -892,19 +946,22 @@ describe("a table synced on demand", () => {
       }
       expect(started).toBeGreaterThanOrEqual(rows.length)
       for (const view of views) await until(() => view.isReady() && !view.isLoadingSubset, 'settled limited subset')
+      // The adapter may serialize a shape; the client bounds work across shapes.
+      expect(maximum).toBeGreaterThan(0)
       expect(maximum).toBe(4)
       expect(views.map(view => view.toArray.map((row: any) => row.id))).toEqual(rows.map(row => [row.id]))
     } finally {
       pending.forEach(resolve => resolve())
       for (const view of views) await view.cleanup()
-      await c.collections.player_game.cleanup()
+      await Promise.all(tables.map(t => c.collections[t].cleanup()))
       subscription.unsubscribe()
       await c.collections.other.cleanup()
     }
   })
 
   it("cancels queued and in-flight subsets when their shape is cleaned up", async () => {
-    const electric = fakeElectric({ schema: { player_game: schema } })
+    const tables = Array.from({ length: 12 }, (_, i) => `player_game_${i}`)
+    const electric = fakeElectric({ schema: Object.fromEntries(tables.map(t => [t, schema])) })
     let started = 0, canceled = 0
     const fetcher: typeof fetch = (input, init) => {
       const url = new URL(String(input instanceof Request ? input.url : input))
@@ -918,17 +975,25 @@ describe("a table synced on demand", () => {
         else signal.addEventListener('abort', cancel, { once: true })
       })
     }
-    const c = createMechaClient({ types: TYPES, tables: [{ id: 'player_game', table: 'player_game', sync: 'on-demand', fields: [] }],
+    const c = createMechaClient({ types: TYPES, tables: tables.map(t => ({ id: t, table: t, sync: 'on-demand' as const, fields: [] })),
       electricUrl: 'http://fake/electric', authUrl: 'http://fake/auth', fetcher })
-    const views = Array.from({ length: 12 }, (_, i) => createLiveQueryCollection({ query: q => q.from({ row: c.collections.player_game })
+    const failures: unknown[] = []
+    for (const t of tables) {
+      c.collections[t].createIndex((row: any) => row.a, { indexType: BTreeIndex })
+      ;(c.collections[t].utils as any).onSubsetFailure((error: unknown) => failures.push(error))
+    }
+    const views = Array.from({ length: 12 }, (_, i) => createLiveQueryCollection({ query: q => q.from({ row: c.collections[tables[i]] })
       .where(({ row }) => eq(row.game_id, `g${i}`)).orderBy(({ row }) => row.a).limit(1) }))
-    for (const view of views) view.startSyncImmediate()
+    for (const view of views) view.subscribeChanges(() => {}, { includeInitialState: false })
     await until(() => started === 4, 'four active subsets')
+    const inFlight = started
+    expect(inFlight).toBe(4)
     for (const view of views) await view.cleanup()
-    await c.collections.player_game.cleanup()
-    await until(() => canceled === 4, 'active subsets canceled')
+    await Promise.all(tables.map(t => c.collections[t].cleanup()))
+    await until(() => canceled === inFlight, 'active subsets canceled')
     await new Promise(resolve => setTimeout(resolve, 20))
-    expect(started).toBe(4)
+    expect(started).toBe(inFlight)
+    expect(failures).toEqual([])
   })
 
   // A subset is a snapshot of the shape at one moment, and the live stream
@@ -998,7 +1063,7 @@ describe("a table synced on demand", () => {
     const failures: unknown[] = []
     ;(c.collections.player_game.utils as any).onSubsetFailure((e: unknown) => failures.push(e))
     const refused = viewOf(c, "g1")
-    refused.startSyncImmediate()
+    refused.subscribeChanges(() => {}, { includeInitialState: false })
     await until(() => failures.length > 0, "told the refusal")
     expect(failures.map(String)).toEqual([expect.stringMatching(/400/)])
     const other = viewOf(c, "g2")
@@ -1035,7 +1100,7 @@ describe("a table synced on demand", () => {
     const failures: unknown[] = []
     ;(c.collections.player_game.utils as any).onSubsetFailure((e: unknown) => failures.push(e))
     const first = viewOf(c, "g1")
-    first.startSyncImmediate()
+    first.subscribeChanges(() => {}, { includeInitialState: false })
     await until(() => failures.length > 0, "told the refused token")
     const second = viewOf(c, "g2")
     await settledLoad(second)

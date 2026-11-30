@@ -1,0 +1,352 @@
+diff --git a/dist/cjs/electric.cjs b/dist/cjs/electric.cjs
+index 1586934014cf7348c03b4af2322937b7545dc4f9..ac23b13f710e2c2d818e58b8b21556eadabbb0ad 100644
+--- a/dist/cjs/electric.cjs
++++ b/dist/cjs/electric.cjs
+@@ -188,7 +188,8 @@ function createLoadSubsetDedupe({
+   encodeColumnName,
+   signal,
+   isCleanupAbort,
+-  beforeSnapshot
++  beforeSnapshot,
++  getSnapshotGeneration
+ }) {
+   if (syncMode === `eager`) {
+     return null;
+@@ -215,10 +216,11 @@ function createLoadSubsetDedupe({
+       if (!isCleanupAbort()) throw abortReason(signal);
+       return true;
+     };
+-    const requestSnapshotInOrder = (params) => {
++    const snapshotGeneration = getSnapshotGeneration();
++    const requestSnapshotInOrder = (params, part = `single`) => {
+       const invoke = () => {
+         throwIfAborted();
+-        return stream.requestSnapshot(params);
++        return stream.requestSnapshot(params, { context: { demand: db.getLoadSubsetDemandKey(opts), query: { where: opts.where, limit: opts.limit, offset: opts.offset }, branches: opts.where ? db.getLoadSubsetPredicateBranches(opts.where) : [], part, generation: snapshotGeneration }, signal: AbortSignal.any([signal, ...(opts.signal ? [opts.signal] : [])]) });
+       };
+       const request = snapshotTail ? snapshotTail.then(invoke) : invoke();
+       snapshotTail = request.then(
+@@ -302,8 +304,8 @@ function createLoadSubsetDedupe({
+         debug(
+           `${logPrefix}Requesting cursor.whereFrom snapshot (with limit ${limit})`
+         );
+-        await requestSnapshotInOrder(whereCurrentParams);
+-        await requestSnapshotInOrder(whereFromParams);
++        await requestSnapshotInOrder(whereCurrentParams, `current`);
++        await requestSnapshotInOrder(whereFromParams, `from`);
+       } else {
+         const snapshotParams = sqlCompiler.compileSQL(opts, compileOptions);
+         await requestSnapshotInOrder(snapshotParams);
+@@ -1103,7 +1105,9 @@ function createElectricSync(shapeOptions, options) {
+     let hasReceivedUpToDate = syncMode === `progressive` && requiresCompleteResume;
+     if (hasReceivedUpToDate) resolveFullSnapshot(true);
+     let isResettingSnapshot = false;
+-    let resetGeneration = 0;
++    const persistedGeneration = metadata?.collection.get(`electric:subset-generation`) ?? 0;
++    if (typeof persistedGeneration !== `number` || !Number.isSafeInteger(persistedGeneration) || persistedGeneration < 0) throw new Error(`Invalid persisted subset generation`);
++    let resetGeneration = persistedGeneration;
+     const isBufferingInitialSync = () => syncMode === `progressive` && !hasReceivedUpToDate && !isResettingSnapshot;
+     const bufferedMessages = [];
+     const progressiveSnapshotRows = /* @__PURE__ */ new Map();
+@@ -1243,6 +1247,7 @@ function createElectricSync(shapeOptions, options) {
+       commit,
+       getCommitCursor: () => commitSequence,
+       waitForCommitsAfter,
++      getSnapshotGeneration: () => resetGeneration,
+       recordSnapshotRow: (row, message) => {
+         recordPendingPresence(collection.getKeyFromItem(row), true);
+         progressiveSnapshotRows.set(collection.getKeyFromItem(row), message);
+@@ -1299,6 +1304,8 @@ function createElectricSync(shapeOptions, options) {
+       if (freshSnapshotPending) {
+         freshSnapshotPending = false;
+         beginSourceTransaction();
++        metadata?.collection.delete(`electric:subset-receipts`);
++        metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+         truncate();
+         recordPendingTruncate();
+         syncedKeys.clear();
+@@ -1379,6 +1386,18 @@ function createElectricSync(shapeOptions, options) {
+         } else if (isUpToDateMessage(message)) {
+           commitPoint = `up-to-date`;
+         } else if (isSubsetEndMessage(message)) {
++          const receipt = message.snapshotReceipt;
++          const context = receipt?.context;
++          if (receipt && context?.generation === resetGeneration && !isResettingSnapshot && !isBufferingInitialSync()) {
++            if (!transactionStarted) beginSourceTransaction();
++            if (metadata) {
++              const previous = metadata.collection.get(`electric:subset-receipts`) ?? [];
++              metadata.collection.set(`electric:subset-receipts`, [...previous.slice(-255), {
++                id: receipt.id, rowCount: receipt.rowCount, demand: context.demand,
++                branches: context.branches, query: context.query, part: context.part, generation: context.generation, params: { ...message.headers },
++              }]);
++            }
++          }
+           if (commitPoint !== `up-to-date`) {
+             commitPoint = `subset-end`;
+           }
+@@ -1412,6 +1431,8 @@ function createElectricSync(shapeOptions, options) {
+           if (!transactionStarted) {
+             beginSourceTransaction();
+           }
++          metadata?.collection.delete(`electric:subset-receipts`);
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+           truncate();
+           clearTagTrackingState();
+           syncedKeys.clear();
+@@ -1437,6 +1458,8 @@ function createElectricSync(shapeOptions, options) {
+             `${collectionId ? `[${collectionId}] ` : ``}Progressive mode: Performing atomic swap with ${bufferedMessages.length} buffered messages`
+           );
+           beginSourceTransaction();
++          metadata?.collection.delete(`electric:subset-receipts`);
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+           truncate();
+           clearTagTrackingState();
+           syncedKeys.clear();
+diff --git a/dist/esm/electric.js b/dist/esm/electric.js
+index 824aa6f3af5dd365e63a68e2e83aa73421a47b58..180c4ae3e0da2dd27da0021ece87338befa886de 100644
+--- a/dist/esm/electric.js
++++ b/dist/esm/electric.js
+@@ -1,7 +1,7 @@
+ import { isChangeMessage, isVisibleInSnapshot, isControlMessage, ShapeStream, FetchError } from "@electric-sql/client";
+ import { isChangeMessage as isChangeMessage2, isControlMessage as isControlMessage2 } from "@electric-sql/client";
+ import DebugModule from "debug";
+-import { withCollectionSyncConfigFactory, withCollectionConfigFactory, withCollectionSyncConfigCleanup, SyncTransactionAbortedError, LoadSubsetOperationAbortedError, validateSyncPersistenceCapability, DeduplicatedLoadSubset, whenSyncAccepted, and } from "@tanstack/db";
++import { withCollectionSyncConfigFactory, withCollectionConfigFactory, withCollectionSyncConfigCleanup, SyncTransactionAbortedError, LoadSubsetOperationAbortedError, validateSyncPersistenceCapability, DeduplicatedLoadSubset, getLoadSubsetDemandKey, getLoadSubsetPredicateBranches, whenSyncAccepted, and } from "@tanstack/db";
+ import { StreamAbortedError, ExpectedNumberInAwaitTxIdError, TimeoutWaitingForTxIdError, TimeoutWaitingForMatchError } from "./errors.js";
+ import { compileSQL } from "./sql-compiler.js";
+ import { isMoveOutMessage, isMoveInMessage, deriveDisjunctPositions, getTagLength, addTagToIndex, parseTag, removeTagFromIndex, findRowsMatchingPattern, rowVisible, tagMatchesPattern } from "./tag-index.js";
+@@ -187,7 +187,8 @@ function createLoadSubsetDedupe({
+   encodeColumnName,
+   signal,
+   isCleanupAbort,
+-  beforeSnapshot
++  beforeSnapshot,
++  getSnapshotGeneration
+ }) {
+   if (syncMode === `eager`) {
+     return null;
+@@ -214,10 +215,11 @@ function createLoadSubsetDedupe({
+       if (!isCleanupAbort()) throw abortReason(signal);
+       return true;
+     };
+-    const requestSnapshotInOrder = (params) => {
++    const snapshotGeneration = getSnapshotGeneration();
++    const requestSnapshotInOrder = (params, part = `single`) => {
+       const invoke = () => {
+         throwIfAborted();
+-        return stream.requestSnapshot(params);
++        return stream.requestSnapshot(params, { context: { demand: getLoadSubsetDemandKey(opts), query: { where: opts.where, limit: opts.limit, offset: opts.offset }, branches: opts.where ? getLoadSubsetPredicateBranches(opts.where) : [], part, generation: snapshotGeneration }, signal: AbortSignal.any([signal, ...(opts.signal ? [opts.signal] : [])]) });
+       };
+       const request = snapshotTail ? snapshotTail.then(invoke) : invoke();
+       snapshotTail = request.then(
+@@ -301,8 +303,8 @@ function createLoadSubsetDedupe({
+         debug(
+           `${logPrefix}Requesting cursor.whereFrom snapshot (with limit ${limit})`
+         );
+-        await requestSnapshotInOrder(whereCurrentParams);
+-        await requestSnapshotInOrder(whereFromParams);
++        await requestSnapshotInOrder(whereCurrentParams, `current`);
++        await requestSnapshotInOrder(whereFromParams, `from`);
+       } else {
+         const snapshotParams = compileSQL(opts, compileOptions);
+         await requestSnapshotInOrder(snapshotParams);
+@@ -1102,7 +1104,9 @@ function createElectricSync(shapeOptions, options) {
+     let hasReceivedUpToDate = syncMode === `progressive` && requiresCompleteResume;
+     if (hasReceivedUpToDate) resolveFullSnapshot(true);
+     let isResettingSnapshot = false;
+-    let resetGeneration = 0;
++    const persistedGeneration = metadata?.collection.get(`electric:subset-generation`) ?? 0;
++    if (typeof persistedGeneration !== `number` || !Number.isSafeInteger(persistedGeneration) || persistedGeneration < 0) throw new Error(`Invalid persisted subset generation`);
++    let resetGeneration = persistedGeneration;
+     const isBufferingInitialSync = () => syncMode === `progressive` && !hasReceivedUpToDate && !isResettingSnapshot;
+     const bufferedMessages = [];
+     const progressiveSnapshotRows = /* @__PURE__ */ new Map();
+@@ -1242,6 +1246,7 @@ function createElectricSync(shapeOptions, options) {
+       commit,
+       getCommitCursor: () => commitSequence,
+       waitForCommitsAfter,
++      getSnapshotGeneration: () => resetGeneration,
+       recordSnapshotRow: (row, message) => {
+         recordPendingPresence(collection.getKeyFromItem(row), true);
+         progressiveSnapshotRows.set(collection.getKeyFromItem(row), message);
+@@ -1298,6 +1303,8 @@ function createElectricSync(shapeOptions, options) {
+       if (freshSnapshotPending) {
+         freshSnapshotPending = false;
+         beginSourceTransaction();
++        metadata?.collection.delete(`electric:subset-receipts`);
++        metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+         truncate();
+         recordPendingTruncate();
+         syncedKeys.clear();
+@@ -1378,6 +1385,18 @@ function createElectricSync(shapeOptions, options) {
+         } else if (isUpToDateMessage(message)) {
+           commitPoint = `up-to-date`;
+         } else if (isSubsetEndMessage(message)) {
++          const receipt = message.snapshotReceipt;
++          const context = receipt?.context;
++          if (receipt && context?.generation === resetGeneration && !isResettingSnapshot && !isBufferingInitialSync()) {
++            if (!transactionStarted) beginSourceTransaction();
++            if (metadata) {
++              const previous = metadata.collection.get(`electric:subset-receipts`) ?? [];
++              metadata.collection.set(`electric:subset-receipts`, [...previous.slice(-255), {
++                id: receipt.id, rowCount: receipt.rowCount, demand: context.demand,
++                branches: context.branches, query: context.query, part: context.part, generation: context.generation, params: { ...message.headers },
++              }]);
++            }
++          }
+           if (commitPoint !== `up-to-date`) {
+             commitPoint = `subset-end`;
+           }
+@@ -1411,6 +1430,8 @@ function createElectricSync(shapeOptions, options) {
+           if (!transactionStarted) {
+             beginSourceTransaction();
+           }
++          metadata?.collection.delete(`electric:subset-receipts`);
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+           truncate();
+           clearTagTrackingState();
+           syncedKeys.clear();
+@@ -1436,6 +1457,8 @@ function createElectricSync(shapeOptions, options) {
+             `${collectionId ? `[${collectionId}] ` : ``}Progressive mode: Performing atomic swap with ${bufferedMessages.length} buffered messages`
+           );
+           beginSourceTransaction();
++          metadata?.collection.delete(`electric:subset-receipts`);
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1);
+           truncate();
+           clearTagTrackingState();
+           syncedKeys.clear();
+diff --git a/src/electric.ts b/src/electric.ts
+index e91a7674483579c0ad26a01a3503d0bfac9cacea..78ae811ce9bb2aff12e88ed44c0760a954cb235c 100644
+--- a/src/electric.ts
++++ b/src/electric.ts
+@@ -8,6 +8,7 @@ import {
+ import DebugModule from 'debug'
+ import {
+   DeduplicatedLoadSubset,
++  getLoadSubsetDemandKey, getLoadSubsetPredicateBranches,
+   LoadSubsetOperationAbortedError,
+   SyncTransactionAbortedError,
+   and,
+@@ -675,6 +676,7 @@ function createLoadSubsetDedupe<T extends Row<unknown>>({
+   signal,
+   isCleanupAbort,
+   beforeSnapshot,
++  getSnapshotGeneration,
+ }: {
+   stream: ShapeStream<T>
+   syncMode: ElectricSyncMode
+@@ -704,6 +706,7 @@ function createLoadSubsetDedupe<T extends Row<unknown>>({
+   signal: AbortSignal
+   isCleanupAbort: () => boolean
+   beforeSnapshot?: () => Promise<void>
++  getSnapshotGeneration: () => number
+ }): DeduplicatedLoadSubset | null {
+   if (syncMode === `eager`) {
+     return null
+@@ -739,12 +742,14 @@ function createLoadSubsetDedupe<T extends Row<unknown>>({
+       if (!isCleanupAbort()) throw abortReason(signal)
+       return true
+     }
++    const snapshotGeneration = getSnapshotGeneration()
+     const requestSnapshotInOrder = (
+       params: Parameters<typeof stream.requestSnapshot>[0],
++      part: `single` | `current` | `from` = `single`,
+     ) => {
+       const invoke = () => {
+         throwIfAborted()
+-        return stream.requestSnapshot(params)
++        return stream.requestSnapshot(params, { context: { demand: getLoadSubsetDemandKey(opts), query: { where: opts.where, limit: opts.limit, offset: opts.offset }, branches: opts.where ? getLoadSubsetPredicateBranches(opts.where) : [], part, generation: snapshotGeneration }, signal: AbortSignal.any([signal, ...(opts.signal ? [opts.signal] : [])]) })
+       }
+       const request = snapshotTail ? snapshotTail.then(invoke) : invoke()
+       snapshotTail = request.then(
+@@ -827,12 +832,7 @@ function createLoadSubsetDedupe<T extends Row<unknown>>({
+ 
+     throwIfAborted()
+ 
+-    // Upstream limitation: ShapeStream.requestSnapshot() publishes its rows
+-    // through the stream callback before its Promise resolves. It accepts no
+-    // request signal and exposes no request identity on those messages, so an
+-    // aborted request can already have installed rows before the check below.
+-    // Full request-scoped cancellation requires support in the Electric client;
+-    // matching snapshots by parameters is unsafe for overlapping equal requests.
++    // Physical snapshots carry independent identity; cursor parts are not whole-demand receipts.
+     try {
+       if (cursor) {
+         const whereCurrentOpts: LoadSubsetOptions = {
+@@ -856,8 +856,8 @@ function createLoadSubsetDedupe<T extends Row<unknown>>({
+           `${logPrefix}Requesting cursor.whereFrom snapshot (with limit ${limit})`,
+         )
+ 
+-        await requestSnapshotInOrder(whereCurrentParams)
+-        await requestSnapshotInOrder(whereFromParams)
++        await requestSnapshotInOrder(whereCurrentParams, `current`)
++        await requestSnapshotInOrder(whereFromParams, `from`)
+       } else {
+         const snapshotParams = compileSQL<T>(opts, compileOptions)
+         await requestSnapshotInOrder(snapshotParams)
+@@ -2141,7 +2141,9 @@ function createElectricSync<T extends Row<unknown>>(
+     // commit is applied, old Collection keys cannot make an update valid and
+     // the durable resume marker must remain reset.
+     let isResettingSnapshot = false
+-    let resetGeneration = 0
++    const persistedGeneration = metadata?.collection.get(`electric:subset-generation`) ?? 0
++    if (typeof persistedGeneration !== `number` || !Number.isSafeInteger(persistedGeneration) || persistedGeneration < 0) throw new Error(`Invalid persisted subset generation`)
++    let resetGeneration = persistedGeneration
+ 
+     // Progressive mode state
+     // Helper to determine if we're buffering the initial sync
+@@ -2371,6 +2373,7 @@ function createElectricSync<T extends Row<unknown>>(
+       commit,
+       getCommitCursor: () => commitSequence,
+       waitForCommitsAfter,
++      getSnapshotGeneration: () => resetGeneration,
+       recordSnapshotRow: (row, message) => {
+         recordPendingPresence(collection.getKeyFromItem(row), true)
+         progressiveSnapshotRows.set(collection.getKeyFromItem(row), message)
+@@ -2444,6 +2447,8 @@ function createElectricSync<T extends Row<unknown>>(
+       if (freshSnapshotPending) {
+         freshSnapshotPending = false
+         beginSourceTransaction()
++        metadata?.collection.delete(`electric:subset-receipts`)
++        metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1)
+         truncate()
+         recordPendingTruncate()
+         syncedKeys.clear()
+@@ -2564,6 +2569,19 @@ function createElectricSync<T extends Row<unknown>>(
+           // up-to-date takes precedence - also triggers progressive mode atomic swap
+           commitPoint = `up-to-date`
+         } else if (isSubsetEndMessage(message)) {
++          const receipt = message.snapshotReceipt
++          const context = receipt?.context as { demand?: string; branches?: Array<Array<string>>; query?: Pick<LoadSubsetOptions, `where` | `limit` | `offset`>; part?: string; generation?: number } | undefined
++          if (receipt && context?.generation === resetGeneration && !isResettingSnapshot && !isBufferingInitialSync()) {
++            if (!transactionStarted) beginSourceTransaction()
++            if (metadata) {
++              const previous = (metadata.collection.get(`electric:subset-receipts`) ?? []) as Array<unknown>
++              metadata.collection.set(`electric:subset-receipts`, [...previous.slice(-255), {
++                id: receipt.id, rowCount: receipt.rowCount, demand: context.demand,
++                branches: context.branches, query: context.query, part: context.part, generation: context.generation,
++                params: { ...message.headers },
++              }])
++            }
++          }
+           // subset-end triggers commit but not progressive mode atomic swap
+           if (commitPoint !== `up-to-date`) {
+             commitPoint = `subset-end`
+@@ -2608,6 +2626,8 @@ function createElectricSync<T extends Row<unknown>>(
+             beginSourceTransaction()
+           }
+ 
++          metadata?.collection.delete(`electric:subset-receipts`)
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1)
+           truncate()
+ 
+           // Clear tag tracking state
+@@ -2662,6 +2682,8 @@ function createElectricSync<T extends Row<unknown>>(
+           beginSourceTransaction()
+ 
+           // Truncate to clear all snapshot data
++          metadata?.collection.delete(`electric:subset-receipts`)
++          metadata?.collection.set(`electric:subset-generation`, resetGeneration + 1)
+           truncate()
+ 
+           // Clear tag tracking state for atomic swap

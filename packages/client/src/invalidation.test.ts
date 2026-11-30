@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest"
-import { createMechaClient } from "./mecha-client.js"
+import { createMechaClient } from '../test/client.js'
 
 let protocolId = 0
 function protocol() {

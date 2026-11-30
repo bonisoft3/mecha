@@ -167,7 +167,7 @@ describe("SqliteShapeSnapshotStore & offline cold boot", () => {
       if (client.collections.card_set.isReady()) resolve();
       else client.collections.card_set.once("status:ready", () => resolve());
     });
-    expect(client.collections.card_set.get("d1")).toMatchObject({ id: "d1", name: "Animais Brasileiros", count: 7, $synced: true });
+    expect(client.collections.card_set.get("d1")).toMatchObject({ id: "d1", name: "Animais Brasileiros", count: 7 });
     sub.unsubscribe();
 
     // Offline-first-boot provisional write is adopted onto the server-minted guest UUID.

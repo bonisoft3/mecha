@@ -336,7 +336,8 @@
           "services/durex/graphile.sql",
           "services/airlock/airlock.sql",
           "services/airlock/job_key.sql",
-          "services/migrate/migrate.sh"
+          "services/migrate/migrate.sh",
+          "services/migrate/pgroll-history.sql"
         ],
         "exclude": []
       },
@@ -359,7 +360,8 @@
               "services/durex/graphile.sql",
               "services/airlock/airlock.sql",
               "services/airlock/job_key.sql",
-              "services/migrate/migrate.sh"
+              "services/migrate/migrate.sh",
+              "services/migrate/pgroll-history.sql"
             ],
             "exclude": []
           }

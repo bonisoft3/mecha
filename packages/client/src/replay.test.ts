@@ -1,7 +1,7 @@
 import "fake-indexeddb/auto"
 import { afterEach, beforeEach, expect, it, vi } from "vitest"
 import { createLiveQueryCollection, eq } from "@tanstack/db"
-import { createMechaClient } from "./mecha-client.js"
+import { createMechaClient } from '../test/client.js'
 import { fakeElectric } from "./fake-electric.js"
 
 // Its own file: fake-indexeddb is the outbox two clients share, as a page and

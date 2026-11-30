@@ -20,14 +20,36 @@ export interface FakeElectricOptions {
   xmin?: number
 }
 
+function compare(type: string | undefined, left: string, right: string): number {
+  let a: string | number | bigint = left, b: string | number | bigint = right
+  if (/^int[248]$/.test(type ?? "")) {
+    if (!/^[+-]?\d+$/.test(left) || !/^[+-]?\d+$/.test(right)) throw new Error("unsupported fake integer")
+    a = BigInt(left); b = BigInt(right)
+  } else if (type === "numeric") {
+    const decimal = (value: string) => {
+      if (!/^[+-]?\d+(\.\d+)?$/.test(value)) throw new Error(`unsupported fake numeric ${value}`)
+      const [integer, fraction = ""] = value.split(".")
+      return { coefficient: BigInt(integer + fraction), scale: fraction.length }
+    }
+    const x = decimal(left), y = decimal(right)
+    const scale = Math.max(x.scale, y.scale)
+    a = x.coefficient * 10n ** BigInt(scale - x.scale)
+    b = y.coefficient * 10n ** BigInt(scale - y.scale)
+  } else if (/^float[48]$/.test(type ?? "")) {
+    a = Number(left); b = Number(right)
+    if (!Number.isFinite(a) || !Number.isFinite(b)) throw new Error("unsupported fake float")
+  }
+  return a < b ? -1 : a > b ? 1 : 0
+}
+
 /**
  * A subset's predicate as the client compiles a view's: quoted columns
  * compared with `$n` or `= ANY($n)`, `IS [NOT] NULL`, AND, OR, NOT and
  * parentheses. Anything else is a predicate this fake cannot answer, and
  * throws.
  */
-function predicate(where: string, params: Record<string, string>): (row: FakeRow) => boolean {
-  const tokens = where.match(/"[^"]+"|\$\d+|[()=]|[A-Za-z]+/g) ?? []
+function predicate(where: string, params: Record<string, string>, schema: Record<string, { type: string }>): (row: FakeRow) => boolean {
+  const tokens = where.match(/"[^"]+"|\$\d+|>=|<=|<>|[()=<>]|[A-Za-z]+/g) ?? []
   let at = 0
   const take = (want?: string) => {
     const token = tokens[at++]
@@ -75,16 +97,27 @@ function predicate(where: string, params: Record<string, string>): (row: FakeRow
       take("NULL")
       return (row) => (row[col] == null) !== negated
     }
-    take("=")
+    const op = take()
     if (peek() === "ANY") {
+      if (op !== "=") throw new Error(`unsupported fake ANY comparison ${op}`)
       take()
       take("(")
       const values = param().slice(1, -1).split(",").map((v) => v.replace(/^"|"$/g, ""))
       take(")")
-      return (row) => values.includes(String(row[col]))
+      return (row) => row[col] != null && values.some(value => compare(schema[col]?.type, row[col]!, value) === 0)
     }
     const value = param()
-    return (row) => String(row[col]) === value
+    return (row) => {
+      if (row[col] == null) return false
+      const cmp = compare(schema[col]?.type, row[col]!, value)
+      if (op === "=") return cmp === 0
+      if (op === ">") return cmp > 0
+      if (op === "<") return cmp < 0
+      if (op === ">=") return cmp >= 0
+      if (op === "<=") return cmp <= 0
+      if (op === "<>") return cmp !== 0
+      throw new Error(`unsupported fake comparison ${op}`)
+    }
   }
   const test = or()
   if (at !== tokens.length) throw new Error(`the fake Electric cannot read: ${where}`)
@@ -141,10 +174,35 @@ export function fakeElectric(options: FakeElectricOptions) {
       subsets.push({ table, where, params, url })
       const failure = failing.get(table)?.shift()
       if (failure !== undefined) return json(table, failure.body, failure.status)
+      const order = p.get("subset__order_by")
+      if ((p.has("subset__limit") || p.has("subset__offset")) && !order?.trim()) {
+        return json(table, { message: "Invalid request", errors: { subset: { order_by: ["order_by is required when limit or offset is present"] } } }, 400)
+      }
+      let rows = (server[table] ?? []).filter(predicate(where, params, options.schema[table]))
+      if (order) {
+        const keys = order.split(",").map(term => {
+          const match = /^\s*"(\w+)"(?: (ASC|DESC))?(?: NULLS (FIRST|LAST))?\s*$/i.exec(term)
+          if (!match) throw new Error(`unsupported fake order ${order}`)
+          return match
+        })
+        rows.sort((a, b) => {
+          for (const [, col, dir, nulls] of keys) {
+            let cmp
+            if (a[col] == null || b[col] == null) cmp = a[col] === b[col] ? 0 : (a[col] == null ? -1 : 1) * ((nulls ?? (dir === "DESC" ? "FIRST" : "LAST")) === "FIRST" ? 1 : -1)
+            else {
+              cmp = compare(options.schema[table][col].type, a[col]!, b[col]!) * (dir === "DESC" ? -1 : 1)
+            }
+            if (cmp) return cmp
+          }
+          return 0
+        })
+      }
+      const offset = Number(p.get("subset__offset") ?? 0)
+      rows = rows.slice(offset, p.has("subset__limit") ? offset + Number(p.get("subset__limit")) : undefined)
       const xmin = String(options.xmin ?? 1)
       return json(table, {
         metadata: { xmin, xmax: xmin, xip_list: [], snapshot_mark: subsets.length, database_lsn: String(stream(table).offset) },
-        data: (server[table] ?? []).filter(predicate(where, params)).map((row) => message(table, "insert", row)),
+        data: rows.map((row) => message(table, "insert", row)),
       })
     }
     if (p.get("live") !== "true") {

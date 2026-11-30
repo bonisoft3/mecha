@@ -1,0 +1,60 @@
+diff --git a/dist/cjs/persisted.cjs b/dist/cjs/persisted.cjs
+index f64409b7f81f295114046d5f29c02ef07e5efbaf..d4416bd29ff9f98b5983585b7d2570b2647c7856 100644
+--- a/dist/cjs/persisted.cjs
++++ b/dist/cjs/persisted.cjs
+@@ -4252,6 +4252,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime, persistedReadiness)
+             }
+           },
+           collection: {
++            getApplied: (key) => startupState.cleanedUp ? undefined : params.metadata.collection.getApplied(key),
+             get: (key) => readStagedMetadata(
+               key,
+               (transaction) => transaction.collectionMetadataWrites,
+@@ -4475,6 +4476,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime, persistedReadiness)
+               }
+             },
+             collection: {
++              getApplied: (key) => active() ? metadata.collection.getApplied(key) : undefined,
+               get: (key) => active() ? metadata.collection.get(key) : void 0,
+               set: (key, value) => {
+                 if (active()) metadata.collection.set(key, value);
+diff --git a/dist/esm/persisted.js b/dist/esm/persisted.js
+index cd726f6313245d73e74782f3b8d7d5706f7324c5..907563e718fd042efa66f81c232f4392ac75fa46 100644
+--- a/dist/esm/persisted.js
++++ b/dist/esm/persisted.js
+@@ -4250,6 +4250,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime, persistedReadiness)
+             }
+           },
+           collection: {
++            getApplied: (key) => startupState.cleanedUp ? undefined : params.metadata.collection.getApplied(key),
+             get: (key) => readStagedMetadata(
+               key,
+               (transaction) => transaction.collectionMetadataWrites,
+@@ -4473,6 +4474,7 @@ function createWrappedSyncConfig(sourceSyncConfig, runtime, persistedReadiness)
+               }
+             },
+             collection: {
++              getApplied: (key) => active() ? metadata.collection.getApplied(key) : undefined,
+               get: (key) => active() ? metadata.collection.get(key) : void 0,
+               set: (key, value) => {
+                 if (active()) metadata.collection.set(key, value);
+diff --git a/src/persisted.ts b/src/persisted.ts
+index 14c902414e525aa29e8c2ffa1cdfb0e88c657402..577c34e52d27a2d9000e5b9a067bcf09ca0c80c0 100644
+--- a/src/persisted.ts
++++ b/src/persisted.ts
+@@ -6986,6 +6986,7 @@ function createWrappedSyncConfig<
+                 },
+               },
+               collection: {
++                getApplied: (key: string) => startupState.cleanedUp ? undefined : params.metadata!.collection.getApplied(key),
+                 get: (key: string) =>
+                   readStagedMetadata(
+                     key,
+@@ -7254,6 +7255,7 @@ function createWrappedSyncConfig<
+               },
+             },
+             collection: {
++              getApplied: (key: string) => active() ? metadata.collection.getApplied(key) : undefined,
+               get: (key: string) =>
+                 active() ? metadata.collection.get(key) : undefined,
+               set: (key: string, value: unknown) => {

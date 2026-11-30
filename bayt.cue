@@ -182,7 +182,7 @@ _mecha: bayt.#project & _where & {
 			}
 		}
 		"database-image": _image & {
-			srcs: globs: ["services/database/rls/rls.sql", "services/database/role_passwords.sh", "services/ticker/schedule.sql", "services/durex/graphile.sql", "services/airlock/airlock.sql", "services/airlock/job_key.sql", "services/migrate/migrate.sh"]
+			srcs: globs: ["services/database/rls/rls.sql", "services/database/role_passwords.sh", "services/ticker/schedule.sql", "services/durex/graphile.sql", "services/airlock/airlock.sql", "services/airlock/job_key.sql", "services/migrate/migrate.sh", "services/migrate/pgroll-history.sql"]
 			dockerfile: {
 				from: name: _postgres
 				// QuickJS's pljs hosts the database's Jessie as the `plv8` language
@@ -212,6 +212,7 @@ _mecha: bayt.#project & _where & {
 					{srcs: ["services/database/role_passwords.sh"], dst: "\(cluster.#StagedDir)/\(cluster.#RolePasswordsStep)"},
 					{from: {name: _pgroll}, srcs: ["/usr/bin/pgroll"], dst: "/usr/local/bin/pgroll"},
 					{srcs: ["services/migrate/migrate.sh"], dst: "/migrate.sh", chmod: "755"},
+					{srcs: ["services/migrate/pgroll-history.sql"], dst: "/pgroll-history.sql"},
 				]
 				// The airlock's step carries the ticker's schedule table ahead of
 				// its own, so a guard that re-arms the wake finds it before any

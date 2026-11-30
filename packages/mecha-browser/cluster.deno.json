@@ -2,8 +2,8 @@
   "nodeModulesDir": "none",
   "imports": {
     "@bonisoft3/mecha/": "../../",
-    "@tanstack/db": "npm:@tanstack/db@0.8.0",
-    "@tanstack/electric-db-collection": "npm:@tanstack/electric-db-collection@0.4.0",
+    "@tanstack/db": "npm:@tanstack/db@1.0.0-rc.1.4",
+    "@tanstack/electric-db-collection": "npm:@tanstack/electric-db-collection@1.0.0-rc.1.4",
     "@electric-sql/client": "npm:@electric-sql/client@1.5.27",
     "@electric-sql/pglite": "npm:@electric-sql/pglite@0.5.17",
     "@electric-sql/pglite/": "npm:/@electric-sql/pglite@0.5.17/",

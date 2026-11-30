@@ -144,9 +144,11 @@ Deno.test("the migrate target carries every volume forward, and a failure keeps 
 
     await t.step("a boot over an applied set changes nothing", async () => {
       const before = await sql("SELECT json_agg(m ORDER BY created_at) FROM pgroll.migrations m");
+      const fileBefore = await sql("SELECT pg_relation_filenode('pgroll.migrations')");
       await must(compose(["stop"]), "compose stop");
       await must(boot(), "boot");
       assert.equal(await sql("SELECT json_agg(m ORDER BY created_at) FROM pgroll.migrations m"), before);
+      assert.equal(await sql("SELECT pg_relation_filenode('pgroll.migrations')"), fileBefore);
       assert.equal((await states())[svc("migrate")].ExitCode, 0);
     });
 

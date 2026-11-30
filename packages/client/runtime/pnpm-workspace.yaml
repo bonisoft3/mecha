@@ -1,0 +1,5 @@
+packages: []
+patchedDependencies:
+  "@tanstack/db@1.0.0-rc.1.4": tanstack-db.patch
+  '@tanstack/electric-db-collection@1.0.0-rc.1.4': electric-collection.patch
+  '@electric-sql/client@1.5.27': electric-client.patch

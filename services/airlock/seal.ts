@@ -149,4 +149,3 @@ export async function generateSealKey(): Promise<string> {
   for (let i = 0; i < pkcs8.length; i += 0x8000) text += String.fromCharCode(...pkcs8.subarray(i, i + 0x8000));
   return btoa(text);
 }
-

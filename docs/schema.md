@@ -94,6 +94,16 @@ under the same lock and statement bounds set for the session. A
 cluster that keeps events places `databases` itself (`#LakeDatabaseSql`). This is native release
 reconciliation, not an exception to the edge tier's immutable script ledger.
 
+Both migration runners preserve warm pgroll history and let `pgroll status`
+check metadata compatibility. Before status and after initialization or upgrade,
+they apply the shared `services/migrate/pgroll-history.sql` compatibility patch:
+the recursive version lookup evaluates its latest-migration anchor once through
+a scalar subquery. This avoids repeated history scans without deleting ledger
+rows or changing which version schemas are visible. The patch accepts the pinned
+pgroll function body or its already-patched form and rejects an unknown body;
+upgrading pgroll therefore requires checking this contract. Native PostgreSQL
+tests count lookup calls across a deep history for both shell runners.
+
 ## mecha's own tables, from protobuf
 
 ```

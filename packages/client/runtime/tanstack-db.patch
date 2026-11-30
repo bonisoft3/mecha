@@ -1,0 +1,262 @@
+diff --git a/dist/cjs/collection/sync.cjs b/dist/cjs/collection/sync.cjs
+index 6286c1ca07cf639e989d2013c13f5705488c54ee..054a7188212edcd86d4856725084bbca85bb7e36 100644
+--- a/dist/cjs/collection/sync.cjs
++++ b/dist/cjs/collection/sync.cjs
+@@ -393,6 +394,7 @@ class CollectionSyncManager {
+         }
+       },
+       collection: {
++        getApplied: (key) => isCurrentSync() ? this.state.syncedCollectionMetadata.get(key) : undefined,
+         get: (key) => {
+           if (!isCurrentSync()) return void 0;
+           const pending = this.state.pendingSyncedTransactions;
+diff --git a/dist/cjs/index.cjs b/dist/cjs/index.cjs
+index d5e7356f31902acf93f35f5e59268478656ef895..8ac49e7d539c1ff6df69114b7c23e9a66f264a17 100644
+--- a/dist/cjs/index.cjs
++++ b/dist/cjs/index.cjs
+@@ -273,6 +273,7 @@ exports.bindLiveQueryWindow = liveQueryWindowBinding.bindLiveQueryWindow;
+ exports.readLiveQueryWindowPageShape = liveQueryWindowBinding.readLiveQueryWindowPageShape;
+ exports.canonicalizeQueryIR = irStableIdentity.canonicalizeQueryIR;
+ exports.getLoadSubsetDemandKey = irStableIdentity.getLoadSubsetDemandKey;
++exports.getLoadSubsetPredicateBranches = irStableIdentity.getLoadSubsetPredicateBranches;
+ exports.getQueryIdentity = irStableIdentity.getQueryIdentity;
+ exports.getStableQueryBuilderHash = irStableIdentity.getStableQueryBuilderHash;
+ exports.getStableQueryIRHash = irStableIdentity.getStableQueryIRHash;
+diff --git a/dist/cjs/query/index.d.cts b/dist/cjs/query/index.d.cts
+index 657e125975ae415c133ac0dd210d1ac1d17af0a1..81caf0c3a82dab9b685a6c7fdf7ff548094b781b 100644
+--- a/dist/cjs/query/index.d.cts
++++ b/dist/cjs/query/index.d.cts
+@@ -13,5 +13,5 @@ export { createLiveQueryCollection, liveQueryCollectionOptions, } from "./live-q
+ export { queryOnce, type QueryOnceConfig } from "./query-once.cjs";
+ export { type LiveQueryCollectionConfig, type LiveQueryHookConfig, } from "./live/types.cjs";
+ export { type LiveQueryCollectionUtils } from "./live/collection-config-builder.cjs";
+-export { UnhashableQueryIRError, canonicalizeQueryIR, getLoadSubsetDemandKey, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash, type DemandKey, type QueryIdentity, } from "./ir-stable-identity.cjs";
++export { UnhashableQueryIRError, canonicalizeQueryIR, getLoadSubsetDemandKey, getLoadSubsetPredicateBranches, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash, type DemandKey, type QueryIdentity, } from "./ir-stable-identity.cjs";
+ export { DeduplicatedLoadSubset } from "./subset-dedupe.cjs";
+diff --git a/dist/cjs/query/ir-stable-identity.cjs b/dist/cjs/query/ir-stable-identity.cjs
+index a0c9cde2f1b9aa7c1e02810b2e61e9fbd2c48c74..042c9c63cfdf6cc4ac3e98d43c0e45ee44a05729 100644
+--- a/dist/cjs/query/ir-stable-identity.cjs
++++ b/dist/cjs/query/ir-stable-identity.cjs
+@@ -808,3 +808,11 @@ exports.getStableQueryBuilderHash = getStableQueryBuilderHash;
+ exports.getStableQueryIRHash = getStableQueryIRHash;
+ exports.getStableValueHash = getStableValueHash;
+ //# sourceMappingURL=ir-stable-identity.cjs.map
++
++function getLoadSubsetPredicateBranches(where) {
++  const terms = expr => expr.type === `func` && expr.name === `and`
++    ? expr.args.flatMap(terms) : [getLoadSubsetDemandKey({ where: expr })];
++  return where.type === `func` && where.name === `or`
++    ? where.args.flatMap(getLoadSubsetPredicateBranches) : [terms(where)];
++}
++exports.getLoadSubsetPredicateBranches = getLoadSubsetPredicateBranches;
+diff --git a/dist/cjs/query/ir-stable-identity.d.cts b/dist/cjs/query/ir-stable-identity.d.cts
+index e6ab1273fc0ca31e30b859665572d9dec472942a..d7e0b19e1cc92a72f302d07619a5ac0b0d08d8e5 100644
+--- a/dist/cjs/query/ir-stable-identity.d.cts
++++ b/dist/cjs/query/ir-stable-identity.d.cts
+@@ -1,5 +1,5 @@
+ import { UnhashableQueryIRError } from "../errors.cjs";
+-import { QueryIR } from "./ir.cjs";
++import { QueryIR, BasicExpression } from "./ir.cjs";
+ import { InitialQueryBuilder, QueryBuilder } from "./builder/index.cjs";
+ import { LoadSubsetOptions } from "../types.cjs";
+ type StableIdentityValue = null | boolean | number | string | Array<StableIdentityValue> | {
+@@ -41,3 +41,5 @@ export declare function getQueryIdentity(query: QueryIR): QueryIdentity;
+  */
+ export declare function getLoadSubsetDemandKey(options: LoadSubsetOptions): DemandKey | undefined;
+ export declare function canonicalizeQueryIR(query: QueryIR): StableIdentityValue;
++
++export declare function getLoadSubsetPredicateBranches(where: BasicExpression<boolean>): Array<Array<string>>;
+diff --git a/dist/cjs/query/live/collection-config-builder.cjs b/dist/cjs/query/live/collection-config-builder.cjs
+index 0e465c59f3396edabb5545bd1d4192e9b9854ee3..7dcbdb206a3d304490be307ae2a7248aca2b5a74 100644
+--- a/dist/cjs/query/live/collection-config-builder.cjs
++++ b/dist/cjs/query/live/collection-config-builder.cjs
+@@ -298,7 +298,7 @@ class CollectionConfigBuilder {
+     if (participant) {
+       void participant.promise.catch(() => {
+       });
+-      this.trackSubsetLoadOperationPromise(participant.promise);
++      this.trackSubsetLoadPromise(participant.promise);
+     }
+     this.aQ.set(planId, {
+       generation,
+diff --git a/dist/cjs/types.d.cts b/dist/cjs/types.d.cts
+index c015a28632609ef577f63c19bbad124d27f9bb30..90b1f7cb73c4da7b547a7706d3732921deaff4d0 100644
+--- a/dist/cjs/types.d.cts
++++ b/dist/cjs/types.d.cts
+@@ -463,6 +481,7 @@ export interface SyncMetadataApi<TKey extends string | number = string | number>
+         delete: (key: TKey) => void;
+     };
+     collection: {
++    getApplied: (key: string) => unknown | undefined;
+         get: (key: string) => unknown | undefined;
+         set: (key: string, value: unknown) => void;
+         delete: (key: string) => void;
+diff --git a/dist/esm/collection/sync.js b/dist/esm/collection/sync.js
+index a108dd3143be3f85472d1350413f1d12a83fca25..f666804c7b7d3fd4d500b0eaf91e1a23bca92b88 100644
+--- a/dist/esm/collection/sync.js
++++ b/dist/esm/collection/sync.js
+@@ -391,6 +392,7 @@ class CollectionSyncManager {
+         }
+       },
+       collection: {
++        getApplied: (key) => isCurrentSync() ? this.state.syncedCollectionMetadata.get(key) : undefined,
+         get: (key) => {
+           if (!isCurrentSync()) return void 0;
+           const pending = this.state.pendingSyncedTransactions;
+diff --git a/dist/esm/index.js b/dist/esm/index.js
+index 7605453f4d30928ecb4117b0fd6a91954bf0f909..25fdd7b53decb6c44ef781712499102e58abe737 100644
+--- a/dist/esm/index.js
++++ b/dist/esm/index.js
+@@ -32,7 +32,7 @@ import { compareTemporalValues, makeComparator } from "./utils/comparison.js";
+ import { BaseQueryBuilder, Query } from "./query/builder/index.js";
+ import { DeduplicatedLoadSubset } from "./query/subset-dedupe.js";
+ import { bindLiveQueryWindow, readLiveQueryWindowPageShape } from "./live-query-window-binding.js";
+-import { canonicalizeQueryIR, getLoadSubsetDemandKey, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash } from "./query/ir-stable-identity.js";
++import { canonicalizeQueryIR, getLoadSubsetDemandKey, getLoadSubsetPredicateBranches, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash } from "./query/ir-stable-identity.js";
+ import { compileExpression, compileSingleRowExpression, toBooleanPredicate } from "./query/compiler/evaluators.js";
+ import { compileQuery } from "./query/compiler/index.js";
+ import { configPool, getLiveQueryHash, getPreparedLiveQueryIdentity, getPreparedLiveQuerySources, prepareLiveQueryValue, rejectLiveQueryInput, releaseDeferredOnReclaim, resolveLiveQueryValue, resumeDeferredLiveQueryCollections } from "./live-query-options.js";
+@@ -232,7 +232,7 @@ export {
+   getLiveQueryHash,
+   getLiveQueryKey,
+   getLiveQueryStatusFlags,
+-  getLoadSubsetDemandKey,
++  getLoadSubsetDemandKey, getLoadSubsetPredicateBranches,
+   getPreparedLiveQueryIdentity,
+   getPreparedLiveQuerySources,
+   getPublicCollection,
+diff --git a/dist/esm/query/index.d.ts b/dist/esm/query/index.d.ts
+index e53d8bb4cc9363ac3e271f77836223fa80723700..368cf39d903b2f6ea885d85c57499cba4178b385 100644
+--- a/dist/esm/query/index.d.ts
++++ b/dist/esm/query/index.d.ts
+@@ -13,5 +13,5 @@ export { createLiveQueryCollection, liveQueryCollectionOptions, } from './live-q
+ export { queryOnce, type QueryOnceConfig } from './query-once.js';
+ export { type LiveQueryCollectionConfig, type LiveQueryHookConfig, } from './live/types.js';
+ export { type LiveQueryCollectionUtils } from './live/collection-config-builder.js';
+-export { UnhashableQueryIRError, canonicalizeQueryIR, getLoadSubsetDemandKey, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash, type DemandKey, type QueryIdentity, } from './ir-stable-identity.js';
++export { UnhashableQueryIRError, canonicalizeQueryIR, getLoadSubsetDemandKey, getLoadSubsetPredicateBranches, getQueryIdentity, getStableQueryBuilderHash, getStableQueryIRHash, getStableValueHash, type DemandKey, type QueryIdentity, } from './ir-stable-identity.js';
+ export { DeduplicatedLoadSubset } from './subset-dedupe.js';
+diff --git a/dist/esm/query/ir-stable-identity.d.ts b/dist/esm/query/ir-stable-identity.d.ts
+index 7aa5409d2c41432880a06c25a21b49182ebde53d..03b1cdc0fcc3e6ecb3a65a976855aae0ad8129ac 100644
+--- a/dist/esm/query/ir-stable-identity.d.ts
++++ b/dist/esm/query/ir-stable-identity.d.ts
+@@ -1,5 +1,5 @@
+ import { UnhashableQueryIRError } from '../errors.js';
+-import { QueryIR } from './ir.js';
++import { QueryIR, BasicExpression } from './ir.js';
+ import { InitialQueryBuilder, QueryBuilder } from './builder/index.js';
+ import { LoadSubsetOptions } from '../types.js';
+ type StableIdentityValue = null | boolean | number | string | Array<StableIdentityValue> | {
+@@ -41,3 +41,5 @@ export declare function getQueryIdentity(query: QueryIR): QueryIdentity;
+  */
+ export declare function getLoadSubsetDemandKey(options: LoadSubsetOptions): DemandKey | undefined;
+ export declare function canonicalizeQueryIR(query: QueryIR): StableIdentityValue;
++
++export declare function getLoadSubsetPredicateBranches(where: BasicExpression<boolean>): Array<Array<string>>;
+diff --git a/dist/esm/query/ir-stable-identity.js b/dist/esm/query/ir-stable-identity.js
+index 2e15f22d35f954aaa1ca4f2a33db465ac6253f0b..6648c9b27059bcf57573a2d2f0bce527c23e5134 100644
+--- a/dist/esm/query/ir-stable-identity.js
++++ b/dist/esm/query/ir-stable-identity.js
+@@ -808,3 +808,11 @@ export {
+   getStableValueHash
+ };
+ //# sourceMappingURL=ir-stable-identity.js.map
++
++function getLoadSubsetPredicateBranches(where) {
++  const terms = expr => expr.type === `func` && expr.name === `and`
++    ? expr.args.flatMap(terms) : [getLoadSubsetDemandKey({ where: expr })];
++  return where.type === `func` && where.name === `or`
++    ? where.args.flatMap(getLoadSubsetPredicateBranches) : [terms(where)];
++}
++export { getLoadSubsetPredicateBranches };
+diff --git a/dist/esm/query/live/collection-config-builder.js b/dist/esm/query/live/collection-config-builder.js
+index 1e7f15b571f63d41312d0901ba2f6fe6efd9ae2d..d2733be10c7166c1296679224c11a1510c2197e9 100644
+--- a/dist/esm/query/live/collection-config-builder.js
++++ b/dist/esm/query/live/collection-config-builder.js
+@@ -296,7 +296,7 @@ class CollectionConfigBuilder {
+     if (participant) {
+       void participant.promise.catch(() => {
+       });
+-      this.trackSubsetLoadOperationPromise(participant.promise);
++      this.trackSubsetLoadPromise(participant.promise);
+     }
+     this.aQ.set(planId, {
+       generation,
+diff --git a/dist/esm/types.d.ts b/dist/esm/types.d.ts
+index 734ebd81f8aadd42a5872f759c7a42a2b830f620..d029d00e23bc5353e8785f8e8b982c4abb6482f1 100644
+--- a/dist/esm/types.d.ts
++++ b/dist/esm/types.d.ts
+@@ -460,6 +478,7 @@ export interface SyncMetadataApi<TKey extends string | number = string | number>
+         delete: (key: TKey) => void;
+     };
+     collection: {
++    getApplied: (key: string) => unknown | undefined;
+         get: (key: string) => unknown | undefined;
+         set: (key: string, value: unknown) => void;
+         delete: (key: string) => void;
+diff --git a/src/collection/sync.ts b/src/collection/sync.ts
+index 46aaf0486535dc05b8dfa9ad0c389115cd930bb5..647ebe4fa45457e702ceda17367308af382c54a8 100644
+--- a/src/collection/sync.ts
++++ b/src/collection/sync.ts
+@@ -649,6 +650,7 @@ export class CollectionSyncManager<
+         },
+       },
+       collection: {
++        getApplied: (key) => isCurrentSync() ? this.state.syncedCollectionMetadata.get(key) : undefined,
+         get: (key) => {
+           if (!isCurrentSync()) return undefined
+           // Newest first, like row metadata. A truncate keeps collection
+diff --git a/src/query/index.ts b/src/query/index.ts
+index 5e7e0a1f2b0830b7bfa47d142593d34a0a3cb85e..3a74fa63e76929d18b3a859e09647a8ee59d3b78 100644
+--- a/src/query/index.ts
++++ b/src/query/index.ts
+@@ -120,7 +120,7 @@ export { type LiveQueryCollectionUtils } from './live/collection-config-builder.
+ export {
+   UnhashableQueryIRError,
+   canonicalizeQueryIR,
+-  getLoadSubsetDemandKey,
++  getLoadSubsetDemandKey, getLoadSubsetPredicateBranches,
+   getQueryIdentity,
+   getStableQueryBuilderHash,
+   getStableQueryIRHash,
+diff --git a/src/query/ir-stable-identity.ts b/src/query/ir-stable-identity.ts
+index 94c2f05dcadd7a9b6b6e65ae78cba53e03a85804..6097050f2db5970ef2adf5ca64402b0c3fb600a9 100644
+--- a/src/query/ir-stable-identity.ts
++++ b/src/query/ir-stable-identity.ts
+@@ -1202,3 +1202,11 @@ function isExpression(
+     expressionType === `includesSubquery`
+   )
+ }
++
++/** Canonical atoms per top-level disjunct; nested OR inside AND remains an atom. */
++export function getLoadSubsetPredicateBranches(where: BasicExpression<boolean>): Array<Array<string>> {
++  const terms = (expr: BasicExpression<boolean>): Array<string> => expr.type === `func` && expr.name === `and`
++    ? expr.args.flatMap(arg => terms(arg as BasicExpression<boolean>)) : [getLoadSubsetDemandKey({ where: expr })!]
++  return where.type === `func` && where.name === `or`
++    ? where.args.flatMap(arg => getLoadSubsetPredicateBranches(arg as BasicExpression<boolean>)) : [terms(where)]
++}
+diff --git a/src/query/live/collection-config-builder.ts b/src/query/live/collection-config-builder.ts
+index d9fc4f62f356608987f97f6c465f62028d3a909e..ab93428a2ad1b3e88b229f1a9d0837b3d41f44ee 100644
+--- a/src/query/live/collection-config-builder.ts
++++ b/src/query/live/collection-config-builder.ts
+@@ -549,7 +549,7 @@ export class CollectionConfigBuilder<
+     const participant = pending ? createDeferred<void>() : undefined
+     if (participant) {
+       void participant.promise.catch(() => {})
+-      this.trackSubsetLoadOperationPromise(participant.promise)
++      this.trackSubsetLoadPromise(participant.promise)
+     }
+     this.activeDemands.set(planId, {
+       generation,
+diff --git a/src/types.ts b/src/types.ts
+index 8d17b2ae8ee9ce8b1f7ae46991578ddbc49f1fac..8eb488362ac663c8ebc2d0cdcbc6fb3ba182c425 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -560,6 +580,7 @@ export interface SyncMetadataApi<
+     delete: (key: TKey) => void
+   }
+   collection: {
++    getApplied: (key: string) => unknown | undefined;
+     get: (key: string) => unknown | undefined
+     set: (key: string, value: unknown) => void
+     delete: (key: string) => void

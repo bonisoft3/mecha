@@ -1,0 +1,246 @@
+diff --git a/dist/chunk-H6CRSJ5O.mjs b/dist/chunk-H6CRSJ5O.mjs
+index 9e21e74f788d3fc11e89253df02264e4e9b5d760..fe2e00263066de6093125f639e218cc215e9364f 100644
+--- a/dist/chunk-H6CRSJ5O.mjs
++++ b/dist/chunk-H6CRSJ5O.mjs
+@@ -2284,7 +2284,7 @@ var ShapeStream = class {
+    * @param opts - The options for the snapshot request.
+    * @returns The metadata and the data for the snapshot.
+    */
+-  async requestSnapshot(opts) {
++  async requestSnapshot(opts, request) {
+     if (__privateGet(this, _mode) === `full`) {
+       throw new Error(
+         `Snapshot requests are not supported in ${__privateGet(this, _mode)} mode, as the consumer is guaranteed to observe all data`
+@@ -2294,6 +2294,7 @@ var ShapeStream = class {
+       __privateMethod(this, _ShapeStream_instances, start_fn).call(this).catch(() => {
+       });
+     }
++    request?.signal?.throwIfAborted();
+     const snapshotReason = `snapshot-${++__privateWrapper(this, _snapshotCounter)._}`;
+     __privateGet(this, _pauseLock).acquire(snapshotReason);
+     const snapshotWarnTimer = setTimeout(() => {
+@@ -2304,9 +2305,10 @@ var ShapeStream = class {
+     }, 3e4);
+     try {
+       const { metadata, data, responseOffset, responseHandle } = await this.fetchSnapshot(opts);
++      request?.signal?.throwIfAborted();
+       const dataWithEndBoundary = data.concat([
+         { headers: __spreadValues({ control: `snapshot-end` }, metadata) },
+-        { headers: __spreadValues({ control: `subset-end` }, opts) }
++        { headers: __spreadValues({ control: `subset-end` }, opts), snapshotReceipt: Object.freeze({ id: crypto.randomUUID(), rowCount: data.length, context: request?.context }) }
+       ]);
+       __privateGet(this, _snapshotTracker).addSnapshot(
+         metadata,
+diff --git a/dist/cjs/index.cjs b/dist/cjs/index.cjs
+index 063e7b4d802d771a9fc3214cfc1001d9219d5c87..e59bd03bb2feb2153b45bfba6c6add9ce21e061d 100644
+--- a/dist/cjs/index.cjs
++++ b/dist/cjs/index.cjs
+@@ -2322,7 +2322,7 @@ var ShapeStream = class {
+    * @param opts - The options for the snapshot request.
+    * @returns The metadata and the data for the snapshot.
+    */
+-  async requestSnapshot(opts) {
++  async requestSnapshot(opts, request) {
+     if (__privateGet(this, _mode) === `full`) {
+       throw new Error(
+         `Snapshot requests are not supported in ${__privateGet(this, _mode)} mode, as the consumer is guaranteed to observe all data`
+@@ -2332,6 +2332,7 @@ var ShapeStream = class {
+       __privateMethod(this, _ShapeStream_instances, start_fn).call(this).catch(() => {
+       });
+     }
++    request?.signal?.throwIfAborted();
+     const snapshotReason = `snapshot-${++__privateWrapper(this, _snapshotCounter)._}`;
+     __privateGet(this, _pauseLock).acquire(snapshotReason);
+     const snapshotWarnTimer = setTimeout(() => {
+@@ -2342,9 +2343,10 @@ var ShapeStream = class {
+     }, 3e4);
+     try {
+       const { metadata, data, responseOffset, responseHandle } = await this.fetchSnapshot(opts);
++      request?.signal?.throwIfAborted();
+       const dataWithEndBoundary = data.concat([
+         { headers: __spreadValues({ control: `snapshot-end` }, metadata) },
+-        { headers: __spreadValues({ control: `subset-end` }, opts) }
++        { headers: __spreadValues({ control: `subset-end` }, opts), snapshotReceipt: Object.freeze({ id: crypto.randomUUID(), rowCount: data.length, context: request?.context }) }
+       ]);
+       __privateGet(this, _snapshotTracker).addSnapshot(
+         metadata,
+diff --git a/dist/cjs/index.d.cts b/dist/cjs/index.d.cts
+index 4de1557e0976f9872240cfffc7b97100f3139d3e..e65ed1156a2f70d25dd5b261337eef8eb72b3334 100644
+--- a/dist/cjs/index.d.cts
++++ b/dist/cjs/index.d.cts
+@@ -98,6 +98,7 @@ type SubsetParams = {
+     method?: `GET` | `POST`;
+ };
+ type ControlMessage = {
++    snapshotReceipt?: { readonly id: string; readonly rowCount: number; readonly context?: unknown };
+     headers: (Header & {
+         control: `up-to-date` | `must-refetch`;
+         global_last_seen_lsn?: string;
+@@ -731,7 +732,7 @@ interface ShapeStreamInterface<T extends Row<unknown> = Row> {
+     error?: unknown;
+     mode: LogMode;
+     forceDisconnectAndRefresh(): Promise<void>;
+-    requestSnapshot(params: SubsetParams): Promise<{
++    requestSnapshot(params: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+         metadata: SnapshotMetadata;
+         data: Array<Message<T>>;
+     }>;
+@@ -829,7 +830,7 @@ declare class ShapeStream<T extends Row<unknown> = Row> implements ShapeStreamIn
+      * @param opts - The options for the snapshot request.
+      * @returns The metadata and the data for the snapshot.
+      */
+-    requestSnapshot(opts: SubsetParams): Promise<{
++    requestSnapshot(opts: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+         metadata: SnapshotMetadata;
+         data: Array<ChangeMessage<T>>;
+     }>;
+diff --git a/dist/cjs/index.react-native.cjs b/dist/cjs/index.react-native.cjs
+index 0549622eb5b5dd246dd6ad04a44a4385d0d63281..9d958d7e1917829277215340ebe025346e5d1d95 100644
+--- a/dist/cjs/index.react-native.cjs
++++ b/dist/cjs/index.react-native.cjs
+@@ -2326,7 +2326,7 @@ var ShapeStream = class {
+    * @param opts - The options for the snapshot request.
+    * @returns The metadata and the data for the snapshot.
+    */
+-  async requestSnapshot(opts) {
++  async requestSnapshot(opts, request) {
+     if (__privateGet(this, _mode) === `full`) {
+       throw new Error(
+         `Snapshot requests are not supported in ${__privateGet(this, _mode)} mode, as the consumer is guaranteed to observe all data`
+@@ -2336,6 +2336,7 @@ var ShapeStream = class {
+       __privateMethod(this, _ShapeStream_instances, start_fn).call(this).catch(() => {
+       });
+     }
++    request?.signal?.throwIfAborted();
+     const snapshotReason = `snapshot-${++__privateWrapper(this, _snapshotCounter)._}`;
+     __privateGet(this, _pauseLock).acquire(snapshotReason);
+     const snapshotWarnTimer = setTimeout(() => {
+@@ -2346,9 +2347,10 @@ var ShapeStream = class {
+     }, 3e4);
+     try {
+       const { metadata, data, responseOffset, responseHandle } = await this.fetchSnapshot(opts);
++      request?.signal?.throwIfAborted();
+       const dataWithEndBoundary = data.concat([
+         { headers: __spreadValues({ control: `snapshot-end` }, metadata) },
+-        { headers: __spreadValues({ control: `subset-end` }, opts) }
++        { headers: __spreadValues({ control: `subset-end` }, opts), snapshotReceipt: Object.freeze({ id: crypto.randomUUID(), rowCount: data.length, context: request?.context }) }
+       ]);
+       __privateGet(this, _snapshotTracker).addSnapshot(
+         metadata,
+diff --git a/dist/index.d.ts b/dist/index.d.ts
+index 4de1557e0976f9872240cfffc7b97100f3139d3e..e65ed1156a2f70d25dd5b261337eef8eb72b3334 100644
+--- a/dist/index.d.ts
++++ b/dist/index.d.ts
+@@ -98,6 +98,7 @@ type SubsetParams = {
+     method?: `GET` | `POST`;
+ };
+ type ControlMessage = {
++    snapshotReceipt?: { readonly id: string; readonly rowCount: number; readonly context?: unknown };
+     headers: (Header & {
+         control: `up-to-date` | `must-refetch`;
+         global_last_seen_lsn?: string;
+@@ -731,7 +732,7 @@ interface ShapeStreamInterface<T extends Row<unknown> = Row> {
+     error?: unknown;
+     mode: LogMode;
+     forceDisconnectAndRefresh(): Promise<void>;
+-    requestSnapshot(params: SubsetParams): Promise<{
++    requestSnapshot(params: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+         metadata: SnapshotMetadata;
+         data: Array<Message<T>>;
+     }>;
+@@ -829,7 +830,7 @@ declare class ShapeStream<T extends Row<unknown> = Row> implements ShapeStreamIn
+      * @param opts - The options for the snapshot request.
+      * @returns The metadata and the data for the snapshot.
+      */
+-    requestSnapshot(opts: SubsetParams): Promise<{
++    requestSnapshot(opts: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+         metadata: SnapshotMetadata;
+         data: Array<ChangeMessage<T>>;
+     }>;
+diff --git a/dist/index.legacy-esm.js b/dist/index.legacy-esm.js
+index db1c9452f1af30da5d4adf9f7827e285b622777c..b8a46edc89c8280820bfb98e56c3d7223d3ffd2f 100644
+--- a/dist/index.legacy-esm.js
++++ b/dist/index.legacy-esm.js
+@@ -2281,7 +2281,7 @@ var ShapeStream = class {
+    * @param opts - The options for the snapshot request.
+    * @returns The metadata and the data for the snapshot.
+    */
+-  async requestSnapshot(opts) {
++  async requestSnapshot(opts, request) {
+     if (__privateGet(this, _mode) === `full`) {
+       throw new Error(
+         `Snapshot requests are not supported in ${__privateGet(this, _mode)} mode, as the consumer is guaranteed to observe all data`
+@@ -2291,6 +2291,7 @@ var ShapeStream = class {
+       __privateMethod(this, _ShapeStream_instances, start_fn).call(this).catch(() => {
+       });
+     }
++    request?.signal?.throwIfAborted();
+     const snapshotReason = `snapshot-${++__privateWrapper(this, _snapshotCounter)._}`;
+     __privateGet(this, _pauseLock).acquire(snapshotReason);
+     const snapshotWarnTimer = setTimeout(() => {
+@@ -2301,9 +2302,10 @@ var ShapeStream = class {
+     }, 3e4);
+     try {
+       const { metadata, data, responseOffset, responseHandle } = await this.fetchSnapshot(opts);
++      request?.signal?.throwIfAborted();
+       const dataWithEndBoundary = data.concat([
+         { headers: __spreadValues({ control: `snapshot-end` }, metadata) },
+-        { headers: __spreadValues({ control: `subset-end` }, opts) }
++        { headers: __spreadValues({ control: `subset-end` }, opts), snapshotReceipt: Object.freeze({ id: crypto.randomUUID(), rowCount: data.length, context: request?.context }) }
+       ]);
+       __privateGet(this, _snapshotTracker).addSnapshot(
+         metadata,
+diff --git a/src/client.ts b/src/client.ts
+index 1e8027bd41d8be0de9ebe84ef06012d3ab5a91cf..2946150cc2ef4448b367a8caa9597143d5fd9252 100644
+--- a/src/client.ts
++++ b/src/client.ts
+@@ -577,7 +577,7 @@ export interface ShapeStreamInterface<T extends Row<unknown> = Row> {
+ 
+   forceDisconnectAndRefresh(): Promise<void>
+ 
+-  requestSnapshot(params: SubsetParams): Promise<{
++  requestSnapshot(params: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+     metadata: SnapshotMetadata
+     data: Array<Message<T>>
+   }>
+@@ -2149,7 +2149,7 @@ export class ShapeStream<T extends Row<unknown> = Row>
+    * @param opts - The options for the snapshot request.
+    * @returns The metadata and the data for the snapshot.
+    */
+-  async requestSnapshot(opts: SubsetParams): Promise<{
++  async requestSnapshot(opts: SubsetParams, request?: { context?: unknown; signal?: AbortSignal }): Promise<{
+     metadata: SnapshotMetadata
+     data: Array<ChangeMessage<T>>
+   }> {
+@@ -2166,6 +2166,7 @@ export class ShapeStream<T extends Row<unknown> = Row>
+       this.#start().catch(() => {})
+     }
+ 
++    request?.signal?.throwIfAborted()
+     const snapshotReason = `snapshot-${++this.#snapshotCounter}`
+ 
+     this.#pauseLock.acquire(snapshotReason)
+@@ -2186,9 +2187,10 @@ export class ShapeStream<T extends Row<unknown> = Row>
+       const { metadata, data, responseOffset, responseHandle } =
+         await this.fetchSnapshot(opts)
+ 
++      request?.signal?.throwIfAborted()
+       const dataWithEndBoundary = (data as Array<Message<T>>).concat([
+         { headers: { control: `snapshot-end`, ...metadata } },
+-        { headers: { control: `subset-end`, ...opts } },
++        { headers: { control: `subset-end`, ...opts }, snapshotReceipt: Object.freeze({ id: crypto.randomUUID(), rowCount: data.length, context: request?.context }) },
+       ])
+ 
+       this.#snapshotTracker.addSnapshot(
+diff --git a/src/types.ts b/src/types.ts
+index a4cff5bee595ecb57a9322344b3fa9c449b734e5..5b72deef6dbd7ae80a6d9573167c34416cf546c6 100644
+--- a/src/types.ts
++++ b/src/types.ts
+@@ -118,6 +118,7 @@ export type SubsetParams = {
+ }
+ 
+ export type ControlMessage = {
++  snapshotReceipt?: { readonly id: string; readonly rowCount: number; readonly context?: unknown }
+   headers:
+     | (Header & {
+         control: `up-to-date` | `must-refetch`

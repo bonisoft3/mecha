@@ -1,0 +1,12 @@
+{
+  "name": "mecha-client-engine",
+  "version": "0.0.0",
+  "private": true,
+  "packageManager": "pnpm@10.32.1",
+  "dependencies": {
+    "@tanstack/db": "1.0.0-rc.1.4",
+    "typescript": "5.9.3",
+    "@tanstack/electric-db-collection": "1.0.0-rc.1.4",
+    "@electric-sql/client": "1.5.27"
+  }
+}

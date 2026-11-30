@@ -1,11 +1,11 @@
 const SUBSET_CONCURRENCY = 4
 
-export function subsetScheduler() {
+export function subsetScheduler(concurrency = SUBSET_CONCURRENCY) {
   type Waiting = { run: () => void }
   let active = 0
   const waiting: Waiting[] = []
   const pump = () => {
-    while (active < SUBSET_CONCURRENCY && waiting.length) {
+    while (active < concurrency && waiting.length) {
       const next = waiting.shift()!
       active++
       next.run()

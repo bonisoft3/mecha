@@ -810,3 +810,22 @@ pgTest("durable job reuse keeps full phased results after edits, deletions and w
     await Deno.remove(dir, { recursive: true });
   }
 });
+
+Deno.test("compute readiness is authenticated, uncached, and distinguishes unsettled batches", async () => {
+  let ready = false;
+  let calls = 0;
+  const handle = handler({
+    refresh: () => { throw new Error("readiness must not invalidate data"); },
+    readiness: () => { calls++; return Promise.resolve({ ready, pipelines: [{ name: "probe", mode: "attached" }] }); },
+  }, "secret");
+  assertEquals((await handle(new Request("http://compute/ready"))).status, 401);
+  assertEquals(calls, 0);
+  const request = () => new Request("http://compute/ready", { headers: { authorization: "Bearer secret" } });
+  const pending = await handle(request());
+  assertEquals(pending.status, 503);
+  assertEquals(pending.headers.get("cache-control"), "no-store");
+  ready = true;
+  const settled = await handle(request());
+  assertEquals(settled.status, 200);
+  assertEquals(await settled.json(), { ready: true, pipelines: [{ name: "probe", mode: "attached" }] });
+});

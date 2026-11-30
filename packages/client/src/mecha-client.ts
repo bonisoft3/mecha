@@ -1,5 +1,8 @@
+import { coalescedLoad, type AcquisitionEvent } from './acquisition.js'
+import { collectionCovers } from './receipt-coverage.js'
+export type { AcquisitionEvent } from './acquisition.js'
 import { subsetScheduler } from './subset-scheduler.js'
-import { createCollection, IR } from "@tanstack/db"
+import { createCollection, getLoadSubsetDemandKey } from "@tanstack/db"
 import { ShapeStream } from "@electric-sql/client"
 import type { Collection, LoadSubsetOptions } from "@tanstack/db"
 import { electricCollectionOptions } from "@tanstack/electric-db-collection"
@@ -107,6 +110,8 @@ export type TableAccess =
 
 export interface MechaClientConfig {
   tables: MechaTable[]
+  /** Owns standalone shape collections; grant-family members retain their scoped lifecycle. */
+  createShapeCollection?: typeof createCollection
   /**
    * The type table the caller was handed. It decides what a canonical value
    * is; this client converts transport spellings into it and holds no
@@ -401,71 +406,6 @@ export function pageLeader(page: EventTarget, inner: LeaderElection): LeaderElec
   return election
 }
 
-/**
- * electric-db-collection 0.4.0 compiles a two-argument `and`/`or` as `lhs OP
- * rhs` with no parentheses, so an `or` under an `and` binds wrong (`a AND b OR
- * c`). A NOT is always parenthesized, so NOT (NOT (x)) carries every `or` as
- * a group. The pinned-bug test in mecha-client.test.ts fails once an upgrade
- * parenthesizes, which is when this goes.
- */
-export function parenthesizeOr(e: IR.BasicExpression<any>): IR.BasicExpression<any> {
-  if (e.type !== "func") return e
-  const inner = new IR.Func(e.name, e.args.map(parenthesizeOr))
-  return e.name === "or" ? new IR.Func("not", [new IR.Func("not", [inner])]) : inner
-}
-
-function parenthesizedLoad(opts: LoadSubsetOptions): LoadSubsetOptions {
-  return {
-    ...opts,
-    ...(opts.where ? { where: parenthesizeOr(opts.where) } : {}),
-    ...(opts.cursor
-      ? { cursor: { ...opts.cursor, whereFrom: parenthesizeOr(opts.cursor.whereFrom), whereCurrent: parenthesizeOr(opts.cursor.whereCurrent) } }
-      : {}),
-  }
-}
-
-/** Predicates one snapshot carries at most: they travel in its URL. */
-const SUBSET_BATCH = 64
-
-/**
- * The subsets asked for in one turn of the event loop, each a bare `where`,
- * loaded as one snapshot of their union. A snapshot pauses the shape's stream
- * until its rows arrive, and a screen drawing a region per row asks for one
- * subset per row of the same shape, all at once: twenty snapshots of one shape
- * against Postgres together, and under load the last of them past 30 s
- * (Electric's "held the pause lock for 30s"). A subset with a limit or a
- * cursor is its own.
- */
-export function coalescedLoad(load: (opts: LoadSubsetOptions) => true | Promise<void>) {
-  type Waiting = { where: IR.BasicExpression<boolean>; resolve: () => void; reject: (e: unknown) => void }
-  let batch: Waiting[] | null = null
-  const flush = () => {
-    const waiting = batch!
-    batch = null
-    for (let at = 0; at < waiting.length; at += SUBSET_BATCH) {
-      const part = waiting.slice(at, at + SUBSET_BATCH)
-      const where = part.length === 1 ? part[0].where : new IR.Func("or", part.map((w) => w.where)) as IR.BasicExpression<boolean>
-      // load may answer a synchronous true, which then() cannot take as a
-      // PromiseLike<void>; awaited, the type is the same in both branches.
-      Promise.resolve()
-        .then(async () => { await load({ where }) })
-        .then(() => { for (const w of part) w.resolve() }, (e) => { for (const w of part) w.reject(e) })
-    }
-  }
-  return (opts: LoadSubsetOptions): true | Promise<void> => {
-    // Without a limit an order selects nothing: the union's rows are the same.
-    if (opts.where === undefined || opts.limit !== undefined || opts.cursor !== undefined) return load(opts)
-    const where = opts.where
-    return new Promise<void>((resolve, reject) => {
-      if (batch === null) {
-        batch = []
-        setTimeout(flush, 0)
-      }
-      batch.push({ where, resolve, reject })
-    })
-  }
-}
-
 // A device table's rows, kept across restarts in this browser's localStorage. TanStack's
 // localStorage collection (0.8.0) confirms a write inside its own onInsert and never clears
 // the optimistic row, so every device row read as an unconfirmed write forever: the table is
@@ -647,6 +587,8 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   function shape(t: Table, key?: RowKey) {
     const getKey = (item: any) => item[t.key]
     const onDemand = t.sync === "on-demand"
+    const scheduleShape = subsetScheduler(1)
+    const fetchShape = (input: RequestInfo | URL, init: RequestInit | undefined, signal: AbortSignal) => subsetFetch(input, init, signal)
     const shapeId = key ? `${t.id}@${key.column}=${key.value}` : t.id
     const shapeOptions = {
         url: `${electricUrl}/v1/shape`,
@@ -656,7 +598,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         // changed, and land in the collection as a row missing the rest.
         params: { table: t.table, where: shapes.where(t.table, key) as any, ...(onDemand ? { replica: "full" as const } : {}) },
         headers: { Authorization: shapes.authorization(t.table, key) },
-        fetchClient: (input: RequestInfo | URL, init?: RequestInit) => subsetFetch(input, init, neverAbort),
+        fetchClient: (input: RequestInfo | URL, init?: RequestInit) => fetchShape(input, init, neverAbort),
         // A refused token is re-minted, not retried: the refresh runs ahead
         // of expiry by a margin, but a machine asleep through it resumes
         // into a 401, and the retry resolves the header afresh. Anything
@@ -691,22 +633,31 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     // the load, and a collection-wide record would fail every later view of
     // the table for one load's sake.
     const failureListeners = new Set<(error: unknown) => void>()
-    const utils = options.utils as typeof options.utils & { onSubsetFailure: (fn: (error: unknown) => void) => () => void }
+    const traceListeners = new Set<(event: AcquisitionEvent) => void>()
+    let syncEpoch = 0
+    const utils = options.utils as typeof options.utils & {
+      onSubsetFailure: (fn: (error: unknown) => void) => () => void
+      onAcquisition: (fn: (event: AcquisitionEvent) => void) => () => void
+    }
+    utils.onAcquisition = (fn) => { traceListeners.add(fn); return () => void traceListeners.delete(fn) }
     utils.onSubsetFailure = (fn) => {
       failureListeners.add(fn)
       return () => void failureListeners.delete(fn)
     }
     options.sync.sync = (params) => {
+      const epoch = ++syncEpoch
       const controller = new AbortController()
-      shapeOptions.fetchClient = (input, init) => subsetFetch(input, init, controller.signal)
+      shapeOptions.fetchClient = (input, init) => fetchShape(input, init, controller.signal)
       const sink = idempotentSink(params, getKey)
       if (snapshotStore === undefined || onDemand) {
+        let resetCoverage = () => {}
         // Electric's parsers run per SQL type, while a carrier belongs to a
         // column. Normalize here, where both the message and its field list are
         // present; this is also before a synced row can become an optimistic
         // mutation original or reach the durable outbox.
         const result = inner({
           ...sink,
+          truncate: () => { resetCoverage(); sink.truncate() },
           write: (message: any) =>
             sink.write(
               message.value === undefined
@@ -716,18 +667,29 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         })
         const load = (result as any)?.loadSubset as ((opts: LoadSubsetOptions) => true | Promise<void>) | undefined
         if (!onDemand || load === undefined) return result
-        return {
-          ...(result as object),
-          cleanup: () => { controller.abort(); (result as any)?.cleanup?.() },
-          loadSubset: coalescedLoad((opts: LoadSubsetOptions) => {
-            return scheduleSubset(() => { const result = load(parenthesizedLoad(opts)); return result === true ? undefined : result }, controller.signal, () => undefined).catch((error) => {
+        const loadSubset = coalescedLoad((opts: LoadSubsetOptions) => {
+            return scheduleShape(() => scheduleSubset(async () => {
+              await load(opts)
+              const key = getLoadSubsetDemandKey(opts)
+              const receipts = params.metadata!.collection.getApplied('electric:subset-receipts') as { demand: string; rowCount: number }[] | undefined
+              for (let i = (receipts?.length ?? 0) - 1; i >= 0; i--) {
+                if (receipts![i].demand === key) return receipts![i].rowCount
+              }
+            }, controller.signal, () => undefined), controller.signal, () => undefined).catch((error) => {
+              // Released acquisitions still reject their callers, but cannot fail other views of the table.
+              if (controller.signal.aborted || opts.signal?.aborted) throw error
               // A subset's request carries the stream's header but not its
               // onError, so a refused token is forgotten here as it is there.
               if ((error as { status?: number })?.status === 401) shapes.forget(t.table, key)
               for (const fn of failureListeners) fn(error)
               throw error
             })
-          }),
+          }, event => { for (const listener of traceListeners) listener({ ...event, epoch }) }, opts => collectionCovers(opts, params.metadata!))
+        resetCoverage = loadSubset.reset
+        return {
+          ...(result as object),
+          cleanup: () => { controller.abort(); loadSubset.reset(); (result as any)?.cleanup?.() },
+          loadSubset,
         }
       }
 
@@ -743,7 +705,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         persistChain = persistChain.then(safeStep, safeStep).catch(() => {})
       }
 
-      const applyBegin = (opts?: { immediate?: boolean }) => {
+      const applyBegin = (opts?: { snapshot?: boolean }) => {
         batchOps = []
         sink.begin(opts)
       }
@@ -762,10 +724,11 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const applyCommit = () => {
         const ops = batchOps
         batchOps = []
-        sink.commit()
+        const applied = sink.commit()
         if (ops.length > 0) {
           enqueuePersist(() => snapshotStore.applyBatch(shapeId, activeSubject, ops, false))
         }
+        return applied
       }
       const applyMarkReady = () => {
         liveReady = true
@@ -802,17 +765,26 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         queueMicrotask(() => { throw err })
       })
 
-      const runOrQueue = (fn: () => void) => {
-        if (disposed || controller.signal.aborted) return
-        if (hydrating) queuedCalls.push(fn)
-        else fn()
+      const runOrQueue = (fn: () => void | true | Promise<void>, receipt = false): true | Promise<void> => {
+        if (disposed || controller.signal.aborted) throw new DOMException("shape closed", "AbortError")
+        if (!hydrating) return fn() ?? true
+        if (!receipt) { queuedCalls.push(fn); return true }
+        return new Promise<void>((resolve, reject) => {
+          const abort = () => reject(new DOMException("shape closed", "AbortError"))
+          controller.signal.addEventListener("abort", abort, { once: true })
+          queuedCalls.push(() => {
+            controller.signal.removeEventListener("abort", abort)
+            try { Promise.resolve(fn()).then(() => resolve(), reject) }
+            catch (error) { reject(error) }
+          })
+        })
       }
 
       const result = inner({
         ...sink,
-        begin: (opts?: { immediate?: boolean }) => runOrQueue(() => applyBegin(opts)),
+        begin: (opts?: { snapshot?: boolean }) => runOrQueue(() => applyBegin(opts)),
         write: (message: any) => runOrQueue(() => applyWrite(message)),
-        commit: () => runOrQueue(() => applyCommit()),
+        commit: () => runOrQueue(() => applyCommit(), true),
         markReady: () => runOrQueue(() => applyMarkReady()),
         truncate: () => runOrQueue(() => applyTruncate()),
       })
@@ -831,11 +803,13 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         },
       }
     }
-    return createCollection({
+    const create = key || reachable.has(t.id) ? createCollection : config.createShapeCollection ?? createCollection
+    return create({
       // Never startSync: true. Sync begins on the first subscriber, so a
       // screen opens only the shapes its regions actually read.
       gcTime,
       ...options,
+      utils,
     } as any)
   }
 

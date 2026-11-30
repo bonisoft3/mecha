@@ -33,6 +33,12 @@ async function sha256Hex(text: string): Promise<string> {
     .join("");
 }
 
+export type NativeAttachment = { attached: true } | { attached: false; reason: string; object?: string };
+
+function rejectAttachment(reason: string, object?: string): NativeAttachment {
+  return { attached: false, reason, ...(object === undefined ? {} : { object }) };
+}
+
 /** A RisingWave streaming pipeline backed by a shared transactional PostgreSQL CDC source. */
 export class NativeRisingWave {
   private readonly endpoint: string;
@@ -73,7 +79,7 @@ export class NativeRisingWave {
   async tryAttach(
     db: pg.Pool,
     expectedCaptureId: string,
-  ): Promise<boolean> {
+  ): Promise<NativeAttachment> {
     if (this.session) {
       await this.session.end();
       this.session = undefined;
@@ -83,7 +89,7 @@ export class NativeRisingWave {
     const { rows: [epochTbl] } = await db.query<{ present: boolean }>(
       "SELECT to_regclass('compute.native_epoch') IS NOT NULL AS present",
     );
-    if (!epochTbl?.present) return false;
+    if (!epochTbl?.present) return rejectAttachment("epoch_table_missing");
     await db.query(
       "ALTER TABLE compute.native_epoch ADD COLUMN IF NOT EXISTS source_schema text, ADD COLUMN IF NOT EXISTS pipeline_url text, ADD COLUMN IF NOT EXISTS sql_hash text",
     );
@@ -97,20 +103,16 @@ export class NativeRisingWave {
       "SELECT publications, slots, source_schema, pipeline_url, sql_hash FROM compute.native_epoch WHERE name=$1",
       [this.name],
     );
-    if (
-      !epoch ||
-      epoch.source_schema !== schema ||
-      epoch.pipeline_url !== this.pipelineUrl ||
-      !epoch.sql_hash
-    ) {
-      return false;
-    }
+    if (!epoch) return rejectAttachment("epoch_missing");
+    if (epoch.source_schema !== schema) return rejectAttachment("source_version_changed");
+    if (epoch.pipeline_url !== this.pipelineUrl) return rejectAttachment("pipeline_endpoint_changed");
+    if (!epoch.sql_hash) return rejectAttachment("sql_hash_missing");
     const expectedCount = inputNames.length > 0 ? 1 : 0;
     if (
       epoch.publications.length !== expectedCount ||
       epoch.slots.length !== expectedCount
     ) {
-      return false;
+      return rejectAttachment("cdc_ownership_mismatch");
     }
     const sharedPublication = epoch.publications[0];
     const sharedSlot = epoch.slots[0];
@@ -130,22 +132,26 @@ export class NativeRisingWave {
         : undefined,
     );
     if (epoch.sql_hash !== await sha256Hex(candidateSql)) {
-      return false;
+      return rejectAttachment("sql_changed");
     }
     if (inputNames.length > 0) {
-      const { rows: [pgOk] } = await db.query<{ ok: boolean }>(
-        `SELECT
-          to_regnamespace($1) IS NOT NULL
-          AND EXISTS(SELECT 1 FROM pg_publication WHERE pubname=$2)
-          AND EXISTS(
-            SELECT 1 FROM pg_replication_slots
-            WHERE slot_name=$3
-              AND confirmed_flush_lsn IS NOT NULL
-              AND coalesce(wal_status, 'reserved') <> 'lost'
-          ) AS ok`,
+      const { rows: [resources] } = await db.query<{
+        schema_present: boolean; publication_present: boolean;
+        slot_present: boolean; slot_flushed: boolean; slot_lost: boolean;
+      }>(
+        `SELECT to_regnamespace($1) IS NOT NULL AS schema_present,
+          EXISTS(SELECT 1 FROM pg_publication WHERE pubname=$2) AS publication_present,
+          EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=$3) AS slot_present,
+          EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=$3 AND confirmed_flush_lsn IS NOT NULL) AS slot_flushed,
+          EXISTS(SELECT 1 FROM pg_replication_slots WHERE slot_name=$3 AND wal_status='lost') AS slot_lost`,
         [schema, sharedPublication, sharedSlot],
       );
-      if (!pgOk?.ok) return false;
+      if (!resources) throw new Error("native resource inspection returned no row");
+      if (!resources.schema_present) return rejectAttachment("source_schema_missing");
+      if (!resources.publication_present) return rejectAttachment("publication_missing");
+      if (!resources.slot_present) return rejectAttachment("slot_missing");
+      if (resources.slot_lost) return rejectAttachment("slot_wal_lost");
+      if (!resources.slot_flushed) return rejectAttachment("slot_not_flushed");
     }
 
     const session = await this.connect(this.endpoint);
@@ -158,39 +164,41 @@ export class NativeRisingWave {
           sqlLiteral(this.rwSchema, "VARCHAR")
         }`,
       );
-      if (!rwSchemaRow) return false;
+      if (!rwSchemaRow) return rejectAttachment("risingwave_schema_missing");
       const schemaId = Number(rwSchemaRow.id);
       const { rows: ddlInProgress } = await session.query(
-        "SELECT 1 FROM rw_catalog.rw_ddl_progress LIMIT 1",
+        `SELECT d.ddl_id FROM rw_catalog.rw_ddl_progress d
+         LEFT JOIN rw_catalog.rw_relations r ON r.id=d.ddl_id
+         WHERE r.schema_id=${schemaId} OR r.id IS NULL LIMIT 1`,
       );
-      if (ddlInProgress.length > 0) return false;
+      if (ddlInProgress.length > 0) return rejectAttachment("ddl_in_progress");
 
       const { rows: rwTables } = await session.query<{ name: string }>(
         `SELECT name FROM rw_catalog.rw_tables WHERE schema_id = ${schemaId}`,
       );
       const tableSet = new Set(rwTables.map((r) => r.name));
-      if (!tableSet.has("__ack_state")) return false;
+      if (!tableSet.has("__ack_state")) return rejectAttachment("table_missing", "__ack_state");
       for (const out of Object.keys(this.program.outputs)) {
-        if (!tableSet.has(`captured_${out}`)) return false;
+        if (!tableSet.has(`captured_${out}`)) return rejectAttachment("table_missing", `captured_${out}`);
       }
       for (const inp of inputNames) {
-        if (!tableSet.has(`cdc_${inp}`)) return false;
+        if (!tableSet.has(`cdc_${inp}`)) return rejectAttachment("table_missing", `cdc_${inp}`);
       }
 
       const { rows: rwMvs } = await session.query<{ name: string }>(
         `SELECT name FROM rw_catalog.rw_materialized_views WHERE schema_id = ${schemaId}`,
       );
       const mvSet = new Set(rwMvs.map((r) => r.name));
-      if (!mvSet.has("__pending")) return false;
+      if (!mvSet.has("__pending")) return rejectAttachment("view_missing", "__pending");
       const { rows: subscriptions } = await session.query(
         `SELECT name FROM rw_catalog.rw_subscriptions WHERE schema_id = ${schemaId} AND name = '__readiness'`,
       );
-      if (subscriptions.length !== 1) return false;
+      if (subscriptions.length !== 1) return rejectAttachment("subscription_missing", "__readiness");
       for (const out of Object.keys(this.program.outputs)) {
-        if (!mvSet.has(`pending_${out}`)) return false;
+        if (!mvSet.has(`pending_${out}`)) return rejectAttachment("view_missing", `pending_${out}`);
       }
       for (const chk of Object.keys(this.program.incremental.checks ?? {})) {
-        if (!mvSet.has(`invalid_${chk}`)) return false;
+        if (!mvSet.has(`invalid_${chk}`)) return rejectAttachment("view_missing", `invalid_${chk}`);
       }
 
       await configureRisingWaveStorage(session);
@@ -203,7 +211,7 @@ export class NativeRisingWave {
         "SELECT capture_id FROM __ack_state WHERE id = 1",
       );
       if (!ackRow || ackRow.capture_id !== expectedCaptureId) {
-        return false;
+        return rejectAttachment("capture_ack_mismatch");
       }
 
       this.capturedNonEmpty.clear();
@@ -218,7 +226,7 @@ export class NativeRisingWave {
       this.sql = candidateSql;
       this.acknowledged = new Set(expectedCaptureId ? [expectedCaptureId] : []);
       attached = true;
-      return true;
+      return { attached: true };
     } finally {
       if (!attached) {
         await session.end();

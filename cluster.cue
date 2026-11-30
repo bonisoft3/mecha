@@ -1857,7 +1857,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						dockerfile: {
 							from: name: "risingwavelabs/risingwave:v3.1.1@sha256:b869358fa704250d25045d3575145ca59cfb67a558a08fa4f8fd375874c24d63"
 							epilogue: [
-								"COPY <<'RWCONFIG' /etc/risingwave/risingwave.toml\n[meta]\nfull_gc_interval_sec = 60\nvacuum_interval_sec = 15\ngc_history_retention_time_sec = 0\nclean_all_foreground_jobs_on_recovery = true\n\n[meta.developer]\nactor_cnt_per_worker_parallelism_soft_limit = 1000\nactor_cnt_per_worker_parallelism_hard_limit = 4000\n\n[streaming]\nin_flight_barrier_nums = 256\n\n[streaming.developer]\nenable_snapshot_backfill = false\n\n[storage]\nshared_buffer_min_batch_flush_size_mb = 32\nRWCONFIG",
+								"COPY <<'RWCONFIG' /etc/risingwave/risingwave.toml\n[meta]\nfull_gc_interval_sec = 60\nvacuum_interval_sec = 15\ngc_history_retention_time_sec = 0\nclean_all_foreground_jobs_on_recovery = false\n\n[meta.developer]\nactor_cnt_per_worker_parallelism_soft_limit = 1000\nactor_cnt_per_worker_parallelism_hard_limit = 4000\n\n[streaming]\nin_flight_barrier_nums = 256\n\n[streaming.developer]\nenable_snapshot_backfill = false\n\n[storage]\nshared_buffer_min_batch_flush_size_mb = 32\nRWCONFIG",
 								"ENV RW_SINGLE_NODE_CONFIG_PATH=/etc/risingwave/risingwave.toml",
 							]
 							cmd: ["single_node"]
@@ -1932,6 +1932,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						])
 					}
 					compose: {
+						volumes: ["/state"]
 						if X.state.duckstreamEngine == "risingwave" {depends_on: risingwave: _healthy}
 						environment: {
 							COMPUTE_STATE_DIR: "/state"
@@ -2661,6 +2662,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 			ref:     string
 			tree:    string
 			scripts: string
+			inputs: [...#Static]
+			attributes: [...{name: string, value: string, hatch: string}]
+			frames: *[] | [...string]
 		}
 		// The workspace root and the runtime's directory, as paths from the
 		// app dir: the monorepo's unless the app states its own layout.

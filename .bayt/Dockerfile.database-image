@@ -12,7 +12,8 @@ COPY services/airlock/job_key.sql /usr/share/mecha/initdb/013_airlock_job_key.sq
 COPY services/database/role_passwords.sh /usr/share/mecha/initdb/899_role_passwords.sh
 COPY --from=ghcr.io/xataio/pgroll:v0.16.3@sha256:aca5425285691ed78079196c1629de039e7d7b795773b1ff63e1419d79dbd830 /usr/bin/pgroll /usr/local/bin/pgroll
 COPY --chmod=755 services/migrate/migrate.sh /migrate.sh
-COPY --parents services/database/rls/rls.sql services/database/role_passwords.sh services/ticker/schedule.sql services/durex/graphile.sql services/airlock/airlock.sql services/airlock/job_key.sql services/migrate/migrate.sh ./
+COPY services/migrate/pgroll-history.sql /pgroll-history.sql
+COPY --parents services/database/rls/rls.sql services/database/role_passwords.sh services/ticker/schedule.sql services/durex/graphile.sql services/airlock/airlock.sql services/airlock/job_key.sql services/migrate/migrate.sh services/migrate/pgroll-history.sql ./
 COPY .bayt/Taskfile.yml .bayt/Taskfile.bayt.yml .bayt/bayt.database-image.json ./.bayt/
 CMD ["postgres", "-c", "session_preload_libraries=pg_ivm", "-c", "wal_level=logical", "-c", "max_replication_slots=128", "-c", "max_wal_senders=128", "-c", "max_slot_wal_keep_size=1GB", "-c", "fsync=off", "-c", "synchronous_commit=off", "-c", "full_page_writes=off", "-c", "shared_buffers=32MB", "-c", "max_connections=200"]
 RUN for step in /usr/share/mecha/initdb/*.sh; do bash -n "$step"; done
@@ -21,7 +22,7 @@ RUN rm /var/lib/postgresql/data && install -d -o postgres -g postgres /var/lib/p
 
 FROM busybox:musl@sha256:03db190ed4c1ceb1c55d179a0940e2d71d42130636a780272629735893292223 AS database-image_ctxs
 WORKDIR /monorepo/libraries/mecha
-COPY --parents services/database/rls/rls.sql services/database/role_passwords.sh services/ticker/schedule.sql services/durex/graphile.sql services/airlock/airlock.sql services/airlock/job_key.sql services/migrate/migrate.sh ./
+COPY --parents services/database/rls/rls.sql services/database/role_passwords.sh services/ticker/schedule.sql services/durex/graphile.sql services/airlock/airlock.sql services/airlock/job_key.sql services/migrate/migrate.sh services/migrate/pgroll-history.sql ./
 ARG SOURCE_DATE_EPOCH
 ARG BAYT_CLAMP=1
 RUN if [ "${BAYT_CLAMP:-1}" != 0 ]; then mkdir -p /.bayt-clamp && find /monorepo/libraries/mecha -exec getfattr -dh {} + > /.bayt-clamp/x && if [ ! -s /.bayt-clamp/x ]; then cd / && cp -a /monorepo/libraries/mecha /.bayt-clamp/w && rm -rf /monorepo/libraries/mecha && mv /.bayt-clamp/w /monorepo/libraries/mecha; fi && rm -rf /.bayt-clamp && find /monorepo/libraries/mecha -exec touch -hd @${SOURCE_DATE_EPOCH:-0} {} + && touch -hd @${SOURCE_DATE_EPOCH:-0} /monorepo /monorepo/libraries; fi

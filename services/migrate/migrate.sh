@@ -58,7 +58,15 @@ if [ -f "$dir/roles.sql" ]; then
 	ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$dir/roles.sql"
 fi
 
-pgroll init
+# Explicit init rewrites pgroll 0.16.3's history; normal commands upgrade only older state.
+if [ "$(ask <<< "SELECT to_regclass('pgroll.migrations') IS NOT NULL;")" = t ]; then
+	ask --file="$(dirname "$0")/pgroll-history.sql"
+	pgroll status >/dev/null
+else
+	pgroll init
+fi
+
+ask --file="$(dirname "$0")/pgroll-history.sql"
 
 if [ "$(ask <<< "SELECT count(*) FROM pgroll.migrations WHERE schema = 'public' AND migration_type = 'baseline';")" = 0 ]; then
 	scratch=$(mktemp -d)

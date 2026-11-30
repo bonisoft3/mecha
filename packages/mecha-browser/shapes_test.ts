@@ -178,6 +178,8 @@ for (const syncMode of ['on-demand', 'eager'] as const) Deno.test(`Electric ${sy
     },
   }))
   const view = createLiveQueryCollection({ query: q => q.from({ row: collection }).where(({ row }) => eq(row.id, 1)) })
+  // Keep the consumer alive while asserting recovery; unobserved live queries are collected.
+  const subscription = view.subscribeChanges(() => {})
   const until = async (condition: () => boolean) => {
     for (let i = 0; i < 1000; i++) {
       if (condition()) return
@@ -205,6 +207,7 @@ for (const syncMode of ['on-demand', 'eager'] as const) Deno.test(`Electric ${sy
     await collection.utils.awaitTxId(deleted, 10_000)
     await until(() => view.size === 0)
   } finally {
+    subscription.unsubscribe()
     await view.cleanup()
     await collection.cleanup()
     await f.close()

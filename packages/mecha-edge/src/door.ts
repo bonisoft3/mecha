@@ -11,8 +11,18 @@ export function blobKeyOf(segment: string): string | null {
   }
 }
 
-/** Auth cookies span the host; unrelated upstreams must not receive them. */
+/** The route only a mesh peer calls (services/auth/exchange.ts): never served at the door. */
+export const MESH_ONLY_PATH = '/auth/exchange'
+
+/** Auth cookies span the host; unrelated upstreams must not receive them. The mesh identity a
+ * client sent is dropped on every route: a mesh sidecar's word on who the caller is, which the
+ * door's reader may not say. */
 export function withoutAuthCookies(req: Request): Request {
+  if (req.headers.has('x-forwarded-client-cert')) {
+    const headers = new Headers(req.headers)
+    headers.delete('x-forwarded-client-cert')
+    req = new Request(req, { headers })
+  }
   if (new URL(req.url).pathname.startsWith('/auth/')) return req
   const cookie = req.headers.get('cookie')
   if (cookie === null) return req

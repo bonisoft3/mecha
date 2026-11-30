@@ -4,6 +4,9 @@
 }
 
 :{$PORT:8080} {
+	# A mesh sidecar's word on who the caller is, which no client may give: the
+	# auth service reads it to admit a token exchange.
+	request_header -X-Forwarded-Client-Cert
 	# Host-prefixed auth cookies use Path=/; only auth receives those credentials.
 	@withoutAuthCookies not path /auth/*
 	request_header @withoutAuthCookies Cookie "(^|;)[ \t]*(__Host-)?mecha_(session(_held)?|oidc_state(_[A-Za-z0-9_-]+)?)=[^;]*" ""
@@ -52,6 +55,12 @@
 				}
 			}
 		}
+	}
+
+	# The token exchange is for a mesh peer calling the auth service itself,
+	# never for a reader of the door (services/auth/README.md).
+	handle /auth/exchange {
+		respond 404
 	}
 
 	# Mounted WITH the prefix: the auth service's routes carry /auth.

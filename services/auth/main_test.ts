@@ -29,6 +29,7 @@ import {
   verifyJwt,
 } from "./main.ts";
 import { encodeBase64Url, randomToken, sha256url } from "./jwt.ts";
+import { isGuest } from "./claims.ts";
 import { PUBLIC_WHERE } from "./where.ts";
 import { HELD_COOKIE, HINT_COOKIE, SESSION_COOKIE } from "./session.ts";
 import { nameHandle } from "./handles.ts";
@@ -2189,6 +2190,60 @@ Deno.test({
     assertEquals((await atWays("/later", {}, a.jar)).status, 200);
     const [r] = await sql`select ask_after - now() < interval '65 days' as capped from mecha_auth.account_recovery where user_id = ${a.user.id}`;
     assertEquals(r.capped, true);
+  },
+});
+
+Deno.test({
+  name: "a provider's token is exchanged for the session of the account its subject signed in as, no guest's, and a subject never signed in is no user",
+  ...opts,
+  async fn() {
+    const issuer = "https://idp.example";
+    const caller = "spiffe://cluster.local/ns/front/sa/bff";
+    const keys = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
+    const jwk = { ...(await crypto.subtle.exportKey("jwk", keys.publicKey)), kid: "k1" };
+    const fetcher: typeof fetch = (input) => {
+      const url = String(input);
+      if (url === `${issuer}/.well-known/openid-configuration`) {
+        return Promise.resolve(Response.json({ issuer, authorization_endpoint: `${issuer}/authorize`, token_endpoint: `${issuer}/token`, jwks_uri: `${issuer}/jwks` }));
+      }
+      if (url === `${issuer}/jwks`) return Promise.resolve(Response.json({ keys: [jwk] }));
+      throw new Error(`unexpected fetch: ${url}`);
+    };
+    const env: Record<string, string> = {
+      OIDC_PROVIDERS: "idp",
+      OIDC_IDP_ISSUER: issuer,
+      OIDC_IDP_CLIENT_ID: "origin",
+      OIDC_IDP_EXCHANGE_CALLERS: caller,
+    };
+    const serve = createHandler({ providers: providersFrom((k) => env[k]), fetcher });
+    const token = async (sub: string) => {
+      const b64 = (v: unknown) => encodeBase64Url(new TextEncoder().encode(JSON.stringify(v)));
+      const signed = `${b64({ alg: "ES256", kid: "k1", typ: "JWT" })}.${b64({ iss: issuer, aud: "origin", sub, exp: Math.floor(Date.now() / 1000) + 600 })}`;
+      const sig = new Uint8Array(await crypto.subtle.sign({ name: "ECDSA", hash: "SHA-256" }, keys.privateKey, new TextEncoder().encode(signed)));
+      return `${signed}.${encodeBase64Url(sig)}`;
+    };
+    const exchange = async (sub: string, uri = caller) =>
+      await serve(
+        new Request("http://auth:9999/auth/exchange", {
+          method: "POST",
+          headers: { authorization: `Bearer ${await token(sub)}`, "x-forwarded-client-cert": `By=spiffe://cluster.local/ns/auth/sa/auth;URI=${uri}` },
+        }),
+      );
+    const guest = await (await handler(post("/auth/guest", {}))).json();
+    // A subject that has not signed in is no user, and nothing is made for it.
+    const before = (await sql`select count(*)::int as n from app_user`)[0].n;
+    assertEquals((await exchange("g-exchange")).status, 401);
+    assertEquals((await sql`select count(*)::int as n from app_user`)[0].n, before);
+    // Signed in, hinted at the guest, it is the guest's account, now a person's.
+    await signInAs({ ...alice, issuer, provider: "idp", sub: "g-exchange" }, guest.user.id);
+    const res = await exchange("g-exchange");
+    assertEquals(res.status, 200);
+    const claims = await verifyJwt((await res.json()).access_token);
+    assert(claims !== null);
+    assertEquals([claims.sub, claims.handle], [guest.user.id, (await sql`select handle from app_user where id = ${guest.user.id}`)[0].handle]);
+    assert(!isGuest(claims), "an exchanged session is no guest's");
+    assertEquals((await exchange("g-exchange", "spiffe://cluster.local/ns/other/sa/x")).status, 403);
+    await sql`delete from mecha_auth.identity_link where sub = 'g-exchange'`;
   },
 });
 

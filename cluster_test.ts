@@ -825,6 +825,25 @@ Deno.test("a provider's program defaults stand until the deployment sets its own
   }
 });
 
+// A program's own provider is any lowercase name that gives its issuer and
+// client, and a provider's callers are what lets the auth service exchange its
+// tokens (services/auth/exchange.ts).
+Deno.test("a provider of the program's own names its issuer and client, and its exchange callers reach the auth service as the deployment's to override", async () => {
+  const people = { issuer: "https://idp.example/realms/people", client: "origin", exchangeCallers: ["spiffe://cluster.local/ns/front/sa/bff", "spiffe://cluster.local/ns/front/sa/proxy"] };
+  const env = await exported({}, "surface.targets.auth.compose.environment", { signIn: { people } });
+  assert.equal(env.ok, true, env.stderr);
+  assert.equal(env.value.OIDC_PEOPLE_ISSUER, "${OIDC_PEOPLE_ISSUER:-https://idp.example/realms/people}");
+  assert.equal(env.value.OIDC_PEOPLE_CLIENT_ID, "${OIDC_PEOPLE_CLIENT_ID:-origin}");
+  assert.equal(env.value.OIDC_PEOPLE_EXCHANGE_CALLERS, "${OIDC_PEOPLE_EXCHANGE_CALLERS:-spiffe://cluster.local/ns/front/sa/bff,spiffe://cluster.local/ns/front/sa/proxy}");
+  // Without callers there is none to exchange for, and the deployment may still name them.
+  const none = await exported({}, "surface.targets.auth.compose.environment", { signIn: { google: {} } });
+  assert.equal(none.value.OIDC_GOOGLE_EXCHANGE_CALLERS, "${OIDC_GOOGLE_EXCHANGE_CALLERS:-}");
+  for (const bad of [{ ...people, issuer: undefined }, { ...people, client: undefined }, { ...people, exchangeCallers: [""] }, { ...people, exchangeCallers: ["a,b"] }, { ...people, exchangeCallers: ["${HOME}"] }]) {
+    assert.equal((await exported({}, "capabilities", { signIn: { people: bad } })).ok, false, JSON.stringify(bad));
+  }
+  assert.equal((await exported({}, "capabilities", { signIn: { People: people } })).ok, false);
+});
+
 Deno.test("compute readiness preserves the startup allowance for each sequential native program", async () => {
   for (const duckstreamEngine of ["duckdb-snapshot", "risingwave"] as const) {
     for (const count of [1, 2]) {

@@ -22,7 +22,7 @@ which routes these and answers 404 to anything else:
 |---|---|---|
 | `/crud/*` | PostgREST (`crud:3000`) | `Prefer: return=representation,resolution=ignore-duplicates` on every POST, so a redelivered insert is absorbed rather than answered 409 ([change capture](change-capture.md#duplicates)) |
 | `/electric/*` | ElectricSQL (`electric:3000`) | the gate, then the `secret` query parameter, below; `flush_interval -1` and a 300 s read timeout for the long-poll |
-| `/auth/*` | the auth service (`auth:9999`) | mounted with its prefix: the service's routes carry `/auth` |
+| `/auth/*` | the auth service (`auth:9999`) | mounted with its prefix: the service's routes carry `/auth`. `/auth/exchange` is never public: the route answers 404, for it is a mesh peer's call to the auth service itself ([token exchange](../services/auth/README.md#token-exchange)), and the proxy drops a client's `X-Forwarded-Client-Cert` so no reader names a caller |
 | `/img/*` | imgproxy ([the blob plane](capabilities.md#the-blob-plane)) | `flush_interval -1` |
 | `/poke` | the ticker ([its contract](../services/ticker/README.md)) | mounted with its prefix: the ticker answers `POST /poke` and 404s everything else |
 | `/health` | Caddy itself | the container's healthcheck |

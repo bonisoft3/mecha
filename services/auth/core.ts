@@ -11,9 +11,10 @@ import {
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { GUEST_ACR, guestProof, isGuest, passkeyProof, type Person, type Proof, proofOf, sessionClaims } from "./claims.ts";
+import { exchange } from "./exchange.ts";
 import { guestHandle, nameHandle, nameOf } from "./handles.ts";
 import { encodeBase64Url, randomToken, sha256url, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
-import { type Authority, type Links, oidc, type Profile, type Provider, providerStill, type Tickets } from "./oidc.ts";
+import { type Authority, discovery, keySource, type Links, oidc, type Profile, type Provider, providerStill, type Tickets } from "./oidc.ts";
 import { deviceSession, type User, type Way } from "./session.ts";
 
 export type Row = Record<string, unknown>;
@@ -247,6 +248,16 @@ export function authCore(cfg: AuthCoreConfig) {
         );
         return "added";
       });
+    },
+    async linked(provider: string, issuer: string, sub: string) {
+      const [l] = await db.query(
+        `select l.user_id, u.handle, l.name, l.email from mecha_auth.identity_link l
+           join app_user u on u.id = l.user_id
+           where l.issuer = $1 and l.sub = $2
+           order by (l.provider = $3) desc, l.created_at asc limit 1`,
+        [issuer, sub, provider],
+      );
+      return l ? { id: l.user_id as string, handle: l.handle as string, name: (l.name as string | null) ?? null, email: (l.email as string | null) ?? null } : null;
     },
     async handleOf(provider: string, issuer: string, sub: string, id: string) {
       return await db.tx(async (q) => {
@@ -883,6 +894,8 @@ export function authCore(cfg: AuthCoreConfig) {
     },
   };
 
+  const reach = discovery(cfg.fetcher);
+  const keysOf = keySource(cfg.fetcher);
   const providerSignIn = oidc({
     secret,
     origin: cfg.origin,
@@ -893,8 +906,12 @@ export function authCore(cfg: AuthCoreConfig) {
     tickets,
     nativeSchemes: cfg.nativeSchemes,
     fetcher: cfg.fetcher,
+    reach,
+    keys: keysOf,
     adding,
   });
+
+  const exchanging = Object.fromEntries(Object.entries(cfg.providers).filter(([, p]) => p.exchangeCallers.length > 0));
 
   const routes: Record<string, (req: Request) => Promise<Response>> = {
     "POST /auth/register/start": registerStart,
@@ -912,6 +929,18 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/ways/later": later,
     "POST /auth/ways/passkey": addPasskeyStart,
     "POST /auth/ways/passkey/verify": addPasskeyVerify,
+    ...(Object.keys(exchanging).length > 0
+      ? {
+        "POST /auth/exchange": (req: Request) =>
+          exchange(req, {
+            providers: exchanging,
+            keys: async (p) => keysOf((await reach(p)).jwks),
+            linked: links.linked,
+            issue: issueUserToken,
+            ttl: USER_TOKEN_TTL_S,
+          }),
+      }
+      : {}),
   };
 
   return {

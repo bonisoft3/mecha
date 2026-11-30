@@ -209,3 +209,27 @@ Deno.test('the edge door keeps auth cookies on auth routes and removes them befo
     else Reflect.deleteProperty(globalThis, 'caches')
   }
 })
+
+Deno.test('the edge door drops a client\'s mesh identity and never serves the token exchange', async () => {
+  const savedCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+  Object.defineProperty(globalThis, 'caches', { configurable: true, value: { default: {} } })
+  const echo = { fetch: async (req: Request) => Response.json({ mesh: req.headers.get('x-forwarded-client-cert') }) }
+  const env = {
+    JWT_SECRET: 'test-secret', IMPORT_TOKEN: 'import-secret', CF_VERSION_METADATA: { id: 'v1' },
+    CLUSTER: { idFromName: () => 'cluster', get: () => echo }, ASSETS: echo,
+  } as unknown as EdgeEnv
+  const headers = { 'x-forwarded-client-cert': 'URI=spiffe://cluster.local/ns/a/sa/b' }
+  const ctx = { waitUntil() {} } as unknown as ExecutionContext
+  try {
+    for (const path of ['/auth/session', '/crud/note']) {
+      const res = await edgeWorker.fetch(new Request(`https://app.example${path}`, { headers }), env, ctx)
+      assert.equal(res.status, 200)
+      assert.deepEqual(await res.json(), { mesh: null })
+    }
+    const res = await edgeWorker.fetch(new Request('https://app.example/auth/exchange', { method: 'POST', headers }), env, ctx)
+    assert.equal(res.status, 404)
+  } finally {
+    if (savedCaches) Object.defineProperty(globalThis, 'caches', savedCaches)
+    else Reflect.deleteProperty(globalThis, 'caches')
+  }
+})

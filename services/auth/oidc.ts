@@ -23,7 +23,7 @@
 //
 // Pure but for what Config hands it — the origin, the links, the tickets, the
 // network — so oidc_test.ts drives every refusal against a provider of its own.
-import { compactDecrypt, CompactEncrypt, createRemoteJWKSet, customFetch, decodeJwt, errors, jwtVerify, type JWTVerifyGetKey } from "jose";
+import { compactDecrypt, CompactEncrypt, createRemoteJWKSet, customFetch, decodeJwt, errors, type JWTPayload, jwtVerify, type JWTVerifyGetKey } from "jose";
 import { type Atproto, ATPROTO_DEFAULTS, ATPROTO_ISSUER, atprotoClient, blueskyProfile, type Carried, clientMetadata, type HostAddresses, hostAddresses, publicHttps, refusedCallback, UNAVAILABLE } from "./atproto.ts";
 import { isGuest, providerProof, type Proof } from "./claims.ts";
 import { isSession, randomToken, sha256url, signJwt, verifyJwt } from "./jwt.ts";
@@ -81,6 +81,9 @@ export type Provider = {
   credential: boolean;
   /** Signs in by AT Protocol's OAuth (atproto.ts), not OpenID Connect. */
   atproto: Atproto | null;
+  /** The callers (mesh identities, exchange.ts) that may trade this provider's
+   * tokens for a session. None, and no token of it is exchanged. */
+  exchangeCallers: string[];
 };
 
 /** The providers of AT Protocol's kind, by name. */
@@ -91,8 +94,8 @@ const RESERVED = new Set(["client_id", "redirect_uri", "response_type", "scope",
 
 /** The enabled providers from OIDC_PROVIDERS and each one's OIDC_<NAME>_*:
  * CLIENT_ID always; ISSUER where no preset names one, or in its place;
- * INTERNAL, CLIENT_SECRET, SCOPE and AUTHORIZE_PARAMS where wanted. Refused at
- * startup when a provider cannot be signed in through. */
+ * INTERNAL, CLIENT_SECRET, SCOPE, AUTHORIZE_PARAMS and EXCHANGE_CALLERS where
+ * wanted. Refused at startup when a provider cannot be signed in through. */
 export function providersFrom(env: (name: string) => string | undefined): Record<string, Provider> {
   const providers: Record<string, Provider> = {};
   for (const name of (env("OIDC_PROVIDERS") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "")) {
@@ -113,7 +116,7 @@ export function providersFrom(env: (name: string) => string | undefined): Record
       }
       providers[name] = {
         issuer: ATPROTO_ISSUER, internal: ATPROTO_ISSUER, issuers: [ATPROTO_ISSUER], client, secret: null,
-        scope: "atproto", params: {}, credential: false, atproto,
+        scope: "atproto", params: {}, credential: false, atproto, exchangeCallers: [],
       };
       continue;
     }
@@ -144,6 +147,7 @@ export function providersFrom(env: (name: string) => string | undefined): Record
       params: { ...(configured === undefined ? preset?.params : {}), ...params },
       credential: credential !== undefined,
       atproto: null,
+      exchangeCallers: (get("EXCHANGE_CALLERS") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== ""),
     };
   }
   return providers;
@@ -264,6 +268,9 @@ export interface Links {
    * another account holds it, which is never merged, and "held" where the
    * owner already has a link of the provider. */
   addTo(p: Profile, owner: string, by: Authority): Promise<"added" | "taken" | "held" | "revoked">;
+  /** The user a subject is linked to, with the link's name and email: the
+   * lookup of `userFor`, which links and creates nothing. */
+  linked(provider: string, issuer: string, sub: string): Promise<User | null>;
   /** The user, with the link's name and email, while a link of `provider`
    * still names them. */
   handleOf(provider: string, issuer: string, sub: string, id: string): Promise<Omit<User, "id"> | null>;
@@ -281,6 +288,9 @@ export type Config = {
   nativeSchemes?: readonly string[];
   tickets?: Tickets;
   fetcher?: typeof fetch;
+  /** Discovery and key sources to share, where the caller already has them. */
+  reach?: ReturnType<typeof discovery>;
+  keys?: ReturnType<typeof keySource>;
   /** How a host AT Protocol reaches is resolved, to refuse an inside one. */
   addresses?: HostAddresses;
   /** The account a way is added to, this device's own session's, signed in
@@ -332,6 +342,27 @@ async function openVerifier(secret: string, sealed: string): Promise<string | nu
   }
 }
 
+/** A provider's token's claims, or null for anything that is no live token of
+ * this provider's: signed under its keys, issued by it for this client,
+ * unexpired, with a subject. A key set that fails to serve throws. */
+export async function verifyProviderToken(
+  token: string,
+  keys: JWTVerifyGetKey,
+  p: { issuers: string[]; client: string },
+): Promise<(JWTPayload & { sub: string; exp: number }) | null> {
+  let c: JWTPayload;
+  try {
+    c = (await jwtVerify(token, keys, { algorithms: ["RS256", "ES256"], issuer: p.issuers, audience: p.client, requiredClaims: ["exp", "sub"] })).payload;
+  } catch (e) {
+    if (REFUSED.some((kind) => e instanceof kind)) return null;
+    throw e;
+  }
+  // A token for several audiences names the one it was handed to (OIDC Core 3.1.3.7).
+  if (Array.isArray(c.aud) && c.aud.length > 1 && c.azp !== p.client) return null;
+  if (typeof c.sub !== "string" || c.sub === "" || c.sub.length > 255) return null;
+  return c as JWTPayload & { sub: string; exp: number };
+}
+
 /** An ID token's subject and profile, verified by jose: signed under one of
  * the provider's keys, issued by it for this client, unexpired, and carrying
  * a nonce this browser was handed (`nonce` says which). Null on any doubt. */
@@ -341,17 +372,9 @@ export async function verifyIdToken(
   keys: JWTVerifyGetKey,
   p: { issuer: string; issuers: string[]; client: string; nonce: (claimed: string) => Promise<boolean> },
 ): Promise<Profile | null> {
-  let c: Record<string, unknown>;
-  try {
-    c = (await jwtVerify(token, keys, { algorithms: ["RS256", "ES256"], issuer: p.issuers, audience: p.client, requiredClaims: ["exp", "sub"] })).payload;
-  } catch (e) {
-    if (REFUSED.some((kind) => e instanceof kind)) return null;
-    throw e;
-  }
-  // A token for several audiences names the one it was handed to (OIDC Core 3.1.3.7).
-  if (Array.isArray(c.aud) && c.aud.length > 1 && c.azp !== p.client) return null;
+  const c = await verifyProviderToken(token, keys, p);
+  if (c === null) return null;
   if (typeof c.nonce !== "string" || c.nonce === "" || !(await p.nonce(c.nonce))) return null;
-  if (typeof c.sub !== "string" || c.sub === "" || c.sub.length > 255) return null;
   const name = typeof c.name === "string" && c.name.trim() !== "" ? c.name.trim().slice(0, 120) : null;
   const given = typeof c.given_name === "string" && c.given_name.trim() !== "" ? c.given_name.trim().slice(0, 120) : null;
   const picture = typeof c.picture === "string" && c.picture.startsWith("https://") ? c.picture : null;
@@ -385,8 +408,8 @@ const speculative = (req: Request) =>
 /** The routes under PREFIX, or null for a path that is not one of them. */
 export function oidc(cfg: Config): (req: Request) => Promise<Response> | null {
   const fetcher = cfg.fetcher ?? fetch;
-  const endpoints = discovery(fetcher);
-  const keys = keySource(fetcher);
+  const endpoints = cfg.reach ?? discovery(fetcher);
+  const keys = cfg.keys ?? keySource(fetcher);
   const now = () => Math.floor(Date.now() / 1000);
   const secure = (origin: string) => origin.startsWith("https://") ? "; Secure" : "";
   const callbackOf = (origin: string, name: string) => `${origin}${PREFIX}/${name}/callback`;

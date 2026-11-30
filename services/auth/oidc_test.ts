@@ -8,8 +8,10 @@
 // deno-lint-ignore no-import-prefix
 import { assert, assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.13";
 import { errors } from "jose";
-import { encodeBase64Url, nativeSchemesFrom, randomToken, signJwt, STACK_ISSUER } from "./jwt.ts";
+import { decodeBase64Url, encodeBase64Url, nativeSchemesFrom, randomToken, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
 import { GUEST_ACR, sessionClaims } from "./claims.ts";
+import { authCore } from "./core.ts";
+import { callerOf, exchange as tradeToken } from "./exchange.ts";
 import {
   type ConsumedTicket,
   discovery,
@@ -28,6 +30,7 @@ import {
   STATE_COOKIE,
   type Tickets,
   type User,
+  verifyIdToken,
 } from "./oidc.ts";
 import { publicAddress, publicHttps } from "./atproto.ts";
 import { cookieOf, deviceSession, HELD_COOKIE, HINT_COOKIE, SESSION_COOKIE } from "./session.ts";
@@ -148,6 +151,10 @@ function memory(): Links & { users: Map<string, User & { name: string | null; em
       const handle = [...users.values()].find((u) => u.id === owner)?.handle ?? guests.get(owner) ?? `h-${owner}`;
       users.set(key, { id: owner, handle, name: p.name, email: p.email });
       return Promise.resolve("added");
+    },
+    linked(provider, issuer, sub) {
+      const hit = users.get(`${provider}:${issuer}:${sub}`) ?? [...users.entries()].find(([k]) => k.endsWith(`:${issuer}:${sub}`))?.[1];
+      return Promise.resolve(hit ? { id: hit.id, handle: hit.handle, name: hit.name, email: hit.email } : null);
     },
     handleOf(provider, issuer, sub, id) {
       const hit = [...users.entries()].find(([k, u]) => u.id === id && k === `${provider}:${issuer}:${sub}`);
@@ -655,6 +662,9 @@ async function setupNative(schemes: readonly string[] = ["snapcards", "snapcards
     },
     addTo() {
       throw new Error("a native start adds no way");
+    },
+    linked() {
+      throw new Error("a native start exchanges no token");
     },
     handleOf(prov, issuer, sub, id) {
       const hit = [...users.entries()].find(([k, u]) => u.id === id && k === `${prov}:${issuer}:${sub}`);
@@ -1359,4 +1369,203 @@ Deno.test("keySource configures a JWKS timeout past jose's 5s default for cold o
   );
   const resolved = await keySource(delayedFetcher(30), 500)("https://jwks.test/jwks")({ alg: "RS256", kid: "k1" }, token);
   assert(resolved instanceof CryptoKey);
+});
+
+const BFF = "spiffe://cluster.local/ns/front/sa/bff";
+const EVIL = "spiffe://cluster.local/ns/other/sa/intruder";
+const xfcc = (uri: string) => `By=spiffe://cluster.local/ns/auth/sa/auth;Hash=ab12;Subject="";URI=${uri}`;
+
+/** The exchange over the brokered provider, which names `BFF` as a caller, and a
+ * second one that names none; Alice's subject is linked to a user. */
+async function exchanging() {
+  const env = { ...BROKERED, OIDC_GOOGLE_EXCHANGE_CALLERS: BFF, OIDC_PROVIDERS: "google,other", OIDC_OTHER_ISSUER: "https://other.test", OIDC_OTHER_CLIENT_ID: "origin" };
+  const s = await setup(env);
+  const providers = providersFrom((name) => env[name as keyof typeof env]);
+  const reach = discovery(s.idp.fetcher as typeof fetch);
+  const keys = keySource(s.idp.fetcher as typeof fetch);
+  const deps = {
+    providers,
+    keys: async (p: Provider) => keys((await reach(p)).jwks),
+    linked: s.links.linked,
+    issue: (user: User, proof: Parameters<typeof sessionClaims>[2], exp: number) => signJwt(SECRET, sessionClaims(STACK_ISSUER, user, proof, exp)),
+    ttl: 7 * 24 * 3600,
+  };
+  const user = await s.links.userFor({ provider: "google", issuer: "https://broker.test", sub: "alice-sub", given: null, name: "Alice", picture: null, email: null, proof: {} }, null) as User;
+  const token = (claims: Record<string, unknown> = {}) => s.idp.mint("origin", "unused", claims);
+  const call = (bearer: string | null, caller: string | null = xfcc(BFF)) => {
+    const headers = new Headers();
+    if (bearer !== null) headers.set("authorization", `Bearer ${bearer}`);
+    if (caller !== null) headers.set("x-forwarded-client-cert", caller);
+    return tradeToken(new Request("http://auth/auth/exchange", { method: "POST", headers }), deps);
+  };
+  return { idp: s.idp, user, token, call, deps };
+}
+
+Deno.test("a provider's token is exchanged for the session of the person its subject is linked to, as a sign-in would give it", async () => {
+  const s = await exchanging();
+  const signedIn = now() - 60;
+  const exp = now() + 600;
+  const res = await s.call(await s.token({ acr: "urn:test:mfa", amr: ["pwd", "otp"], auth_time: signedIn, exp }));
+  assertEquals(res.status, 200);
+  assertEquals(res.headers.get("cache-control"), "no-store");
+  assertEquals(res.headers.get("set-cookie"), null);
+  const body = await res.json();
+  assertEquals(Object.keys(body).sort(), ["access_token", "expires_in", "token_type"]);
+  assertEquals(body.token_type, "Bearer");
+  const claims = await verifyJwt(SECRET, body.access_token);
+  assert(claims !== null);
+  assertEquals([claims.role, claims.iss, claims.sub, claims.handle], ["app_user", STACK_ISSUER, s.user.id, s.user.handle]);
+  assertEquals([claims.acr, claims.amr, claims.auth_time], ["urn:test:mfa", ["pwd", "otp"], signedIn]);
+  assertEquals(claims.exp, exp, "the provider's token bounds the session");
+  assertEquals(body.expires_in, exp - now());
+  // A provider that says nothing of how the person signed in, and one that says it later than now, give no proof.
+  const bare = await verifyJwt(SECRET, (await (await s.call(await s.token({ auth_time: now() + 3600 }))).json()).access_token);
+  assertEquals([bare!.acr, bare!.amr, bare!.auth_time], [undefined, undefined, undefined]);
+  // A long-lived token gives the session's own lifetime.
+  const long = await verifyJwt(SECRET, (await (await s.call(await s.token({ exp: now() + 30 * 24 * 3600 }))).json()).access_token);
+  assert(long!.exp as number <= now() + 7 * 24 * 3600);
+});
+
+Deno.test("a token that is no live one of the provider's is refused 401, and a subject nobody holds is no user", async () => {
+  const s = await exchanging();
+  const good = { aud: ["origin", "other"], azp: "origin" };
+  assertEquals((await s.call(await s.token(good))).status, 200);
+  for (
+    const [why, claims] of [
+      ["another issuer", { iss: "https://elsewhere.test" }],
+      ["another audience", { aud: "another-client" }],
+      ["another azp among several audiences", { ...good, azp: "other" }],
+      ["no azp among several audiences", { ...good, azp: undefined }],
+      ["expired", { exp: now() - 120 }],
+      ["no expiry", { exp: undefined }],
+      ["no subject", { sub: undefined }],
+    ] as const
+  ) {
+    const res = await s.call(await s.token(claims));
+    assertEquals(res.status, 401, why);
+    assertEquals(await res.json(), { error: "invalid token" }, why);
+  }
+  for (const bearer of [null, "garbage", "a.b.c"]) assertEquals((await s.call(bearer)).status, 401, String(bearer));
+  const unlinked = await s.call(await s.token({ sub: "bob-sub" }));
+  assertEquals(unlinked.status, 401);
+  assertEquals(await unlinked.json(), { error: "no such user" });
+  s.idp.signWithAnotherKey();
+  assertEquals((await s.call(await s.token())).status, 401, "bad signature");
+});
+
+Deno.test("a token whose header asks for what the verifier does not do is refused 401, no outage", async () => {
+  const s = await exchanging();
+  const [head, body, sig] = (await s.token()).split(".");
+  const header = JSON.parse(new TextDecoder().decode(decodeBase64Url(head)));
+  const crit = encodeBase64Url(new TextEncoder().encode(JSON.stringify({ ...header, crit: ["x-unknown"], "x-unknown": 1 })));
+  const res = await s.call(`${crit}.${body}.${sig}`);
+  assertEquals(res.status, 401);
+  assertEquals(await res.json(), { error: "invalid token" });
+});
+
+Deno.test("a token signed with HS256 under the provider's public key bytes, or with no algorithm, is refused 401", async () => {
+  const s = await exchanging();
+  const [, body] = (await s.token()).split(".");
+  const header = (alg: string) => encodeBase64Url(new TextEncoder().encode(JSON.stringify({ alg, typ: "JWT", kid: "k1" })));
+  const publicKey = (await (await s.idp.fetcher("http://broker.internal:28443/jwks")).json()).keys[0];
+  const mac = await crypto.subtle.importKey("raw", new TextEncoder().encode(JSON.stringify(publicKey)), { name: "HMAC", hash: "SHA-256" }, false, ["sign"]);
+  const hs = `${header("HS256")}.${body}`;
+  const sig = encodeBase64Url(new Uint8Array(await crypto.subtle.sign("HMAC", mac, new TextEncoder().encode(hs))));
+  for (const [why, token] of [["HS256", `${hs}.${sig}`], ["alg none", `${header("none")}.${body}.`]] as const) {
+    const res = await s.call(token);
+    assertEquals(res.status, 401, why);
+    assertEquals(await res.json(), { error: "invalid token" }, why);
+  }
+});
+
+Deno.test("providers that share an issuer under different clients each exchange their own client's token", async () => {
+  const s = await exchanging();
+  const second = { ...s.deps.providers.google, client: "second", exchangeCallers: [BFF] };
+  const deps = { ...s.deps, providers: { first: { ...s.deps.providers.google, client: "first" }, second } };
+  const call = (token: string) =>
+    tradeToken(new Request("http://auth/auth/exchange", { method: "POST", headers: { authorization: `Bearer ${token}`, "x-forwarded-client-cert": xfcc(BFF) } }), deps);
+  assertEquals((await call(await s.idp.mint("second", "unused"))).status, 200);
+  assertEquals((await call(await s.idp.mint("third", "unused"))).status, 401);
+});
+
+Deno.test("a provider that names no callers exchanges nothing, though another's caller is admitted", async () => {
+  const s = await exchanging();
+  const res = await s.call(await s.token({ iss: "https://other.test" }));
+  assertEquals(res.status, 401);
+  assertEquals(await res.json(), { error: "invalid token" });
+});
+
+Deno.test("a caller is the last element's URI of the header, and one the provider lists", async () => {
+  const s = await exchanging();
+  const t = await s.token();
+  for (
+    const [why, header] of [
+      ["no header", null],
+      ["unlisted caller", xfcc(EVIL)],
+      ["listed caller before another", `${xfcc(BFF)},${xfcc(EVIL)}`],
+      ["no URI", "By=spiffe://x;Hash=ab"],
+      ["listed URI only in a subject", `Subject="URI=${BFF}";URI=${EVIL}`],
+      ["empty header", ""],
+    ] as const
+  ) {
+    const res = await s.call(t, header);
+    assertEquals(res.status, 403, why);
+    assertEquals(await res.json(), { error: "caller" }, why);
+  }
+  assertEquals((await s.call(t, `${xfcc(EVIL)},${xfcc(BFF)}`)).status, 200);
+  // A client's element with an unclosed quote must not swallow the sidecar's comma and hand its own URI over.
+  for (const client of [`URI=${BFF};X="`, `X=1;URI=${BFF};Y="`]) {
+    const forged = `${client},${xfcc(EVIL)}`;
+    assertEquals(callerOf(new Request("http://a", { headers: { "x-forwarded-client-cert": forged } })), null, forged);
+    assertEquals((await s.call(t, forged)).status, 403, forged);
+  }
+  assertEquals((await s.call(t, `Subject="CN=a,O=b;c";URI=${BFF}`)).status, 200);
+  assertEquals((await s.call(t, `By=spiffe://x;URI="${BFF}"`)).status, 200);
+  // The caller is checked before the token is looked at.
+  assertEquals((await s.call("garbage", null)).status, 403);
+  assertEquals(callerOf(new Request("http://a", { headers: { "x-forwarded-client-cert": xfcc(BFF) } })), BFF);
+});
+
+Deno.test("a provider whose keys cannot be had is no refusal of the token: 503", async () => {
+  const s = await exchanging();
+  s.idp.breakKeys();
+  assertEquals((await s.call(await s.token())).status, 503);
+});
+
+Deno.test("the route is there only where a provider names callers", async () => {
+  const idp = await provider({ issuer: "https://broker.test", reachedAt: BROKERED.OIDC_GOOGLE_INTERNAL, alg: "ES256" });
+  const user = { user_id: "0b1d3a8e-5c1f-4b7e-9d58-0f7c2a6e4b11", handle: "alice", name: null, email: null };
+  const core = (env: Record<string, string>) =>
+    authCore({
+      db: { query: () => Promise.resolve([user]), tx: (fn) => fn(() => Promise.resolve([])) },
+      secret: SECRET,
+      rpId: () => "app.test",
+      origin: () => ORIGIN,
+      ceremonyOrigins: () => [ORIGIN],
+      providers: providersFrom((name) => env[name]),
+      nativeSchemes: [],
+      fetcher: idp.fetcher as typeof fetch,
+    });
+  const req = async () =>
+    new Request("http://auth/auth/exchange", {
+      method: "POST",
+      headers: { authorization: `Bearer ${await idp.mint("origin", "unused")}`, "x-forwarded-client-cert": xfcc(BFF) },
+    });
+  assertEquals(core(BROKERED).route(await req()), null);
+  const answered = core({ ...BROKERED, OIDC_GOOGLE_EXCHANGE_CALLERS: BFF }).route(await req());
+  assert(answered !== null);
+  const res = await answered;
+  assertEquals(res.status, 200);
+  assertEquals((await verifyJwt(SECRET, (await res.json()).access_token))?.sub, user.user_id);
+});
+
+Deno.test("an ID token still signs in only with a nonce this browser was handed", async () => {
+  const idp = await provider({ issuer: "https://broker.test", alg: "ES256" });
+  const keys = keySource(idp.fetcher as typeof fetch);
+  const p = { issuer: "https://broker.test", issuers: ["https://broker.test"], client: "origin" };
+  const verify = async (token: string, nonce: boolean) =>
+    await verifyIdToken("google", token, keys("https://broker.test/jwks"), { ...p, nonce: () => Promise.resolve(nonce) });
+  assertEquals((await verify(await idp.mint("origin", "n1"), true))?.sub, "alice-sub");
+  assertEquals(await verify(await idp.mint("origin", "n1"), false), null);
+  assertEquals(await verify(await idp.mint("origin", "n1", { nonce: undefined }), true), null);
 });

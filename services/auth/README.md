@@ -307,7 +307,7 @@ and the broker's ways (email, phone, password, recovery codes).
 `OIDC_PROVIDERS` names the providers on, a deployment's alone: the cluster
 leaves it empty, and a release sets it to its program's. A provider is found
 by its discovery document. Each setting is `signIn`'s
-default for the provider (`issuer`, `internal`, `client`, `scope`, `params`),
+default for the provider (`issuer`, `internal`, `client`, `scope`, `params`, `exchangeCallers`),
 which the deployment's variable overrides; a secret is the deployment's alone,
 and a provider whose client neither gives refuses to start:
 
@@ -319,6 +319,7 @@ and a provider whose client neither gives refuses to start:
 | `OIDC_<NAME>_CLIENT_SECRET` | where the provider wants one; Google's code flow does |
 | `OIDC_<NAME>_SCOPE` | `openid`, or the preset's |
 | `OIDC_<NAME>_AUTHORIZE_PARAMS` | further authorization parameters, URL-encoded; never one the flow sets |
+| `OIDC_<NAME>_EXCHANGE_CALLERS` | comma list of caller URIs that may trade this provider's tokens for a session ([Token exchange](#token-exchange)); none, no exchange |
 
 A person signed in through a provider and one holding a passkey are two
 `app_user`s until one adds the other's way ([Ways in](#ways-in)): a guest
@@ -350,3 +351,47 @@ subjects or browser sessions. Removing a provider also ends cookie adoption.
 For an existing link table without issuers, add an `issuer text` column and
 populate it with each row's original issuer before starting auth; startup
 refuses unassigned rows because the provider label cannot identify their issuer.
+
+## Token exchange
+
+A service of the deployment's mesh that holds a token a sign-in provider
+signed for a person can trade it for the stack's own session of that person
+(`exchange.ts`). The route exists only while some provider names callers
+(`OIDC_<NAME>_EXCHANGE_CALLERS`); otherwise it is a 404 and a provider's tokens
+are exchangeable by no one, Google's included.
+
+`POST /auth/exchange`, `Authorization: Bearer <the provider's token>`, no body:
+
+- The caller must be one the token's provider lists, else 403
+  `{"error": "caller"}`.
+- The token is verified as a sign-in's ID token is, but for its nonce: `RS256`
+  or `ES256` under the provider's keys, one of its `issuers`, `aud` the
+  provider's client (with `azp` that client where there are several), unexpired,
+  with a `sub`; else 401 `{"error": "invalid token"}`, a header asking for what
+  the verifier does not support included. Keys that cannot be had are 503.
+- The `sub` must already be linked to an account, by a sign-in through that
+  provider's issuer (`identity_link`), else 401 `{"error": "no such user"}`.
+  Nothing is linked or created, and a linked account is never a guest.
+- 200 `{"access_token", "token_type": "Bearer", "expires_in"}`: the session a
+  sign-in mints for that account, `acr`, `amr` and `auth_time` as the provider
+  gave them, expiring with the token or after the session's lifetime, whichever
+  is sooner. No cookie, no refresh token, and neither token is logged.
+
+**The caller** is the identity a mesh sidecar adds to the request: the `URI=`
+of the **last** element of `x-forwarded-client-cert`, read from the right, and
+refused (403) where the header's quotes are unbalanced. **The deployment must
+reach this service only through a sidecar**, and Envoy's
+`forward_client_cert_details: SANITIZE_SET` is recommended, so the header is
+the sidecar's alone. `APPEND_FORWARD` is tolerated: it keeps the elements a
+client sent and appends the sidecar's last, and only that last element is read,
+so earlier client text cannot change how it is read. `FORWARD_ONLY` and
+`ALWAYS_FORWARD_ONLY` pass a client's header through as it came and are unsafe.
+The header is the whole of the caller's proof, so a path to this service that
+skips the sidecar is a path for anyone to name any caller; a compose stack has
+no mesh, so name no callers there. The door never serves the route (404) and
+strips the header.
+
+**There is no nonce.** Any unexpired token whose audience is this client can be
+exchanged, again and again, until it expires, an ID token a browser received
+included. The caller check is the guard: only a caller a provider lists can
+trade its tokens.

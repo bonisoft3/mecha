@@ -35,7 +35,7 @@ import { isSession, verifyJwt } from '../../../services/auth/jwt.ts'
 import { PUBLIC_WHERE } from '../../../services/auth/where.ts'
 import { isGuest } from '../../../services/auth/claims.ts'
 import type { EdgeEnv } from './object.ts'
-import { blobKeyOf, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
+import { blobKeyOf, MESH_ONLY_PATH, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
 import { pokeCluster } from './clock.ts'
 
 const SHAPE_TTL_S = 300
@@ -121,6 +121,7 @@ export const edgeWorker = {
     if (!env.IMPORT_TOKEN) throw new Error('IMPORT_TOKEN is not set')
     const url = new URL(req.url)
     const path = url.pathname
+    if (path === MESH_ONLY_PATH) return json({ error: 'not found' }, 404)
     const object = () => env.CLUSTER.get(env.CLUSTER.idFromName('cluster'))
     const cache = (caches as unknown as { default: Cache }).default
     if (path.startsWith('/import/')) {

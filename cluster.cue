@@ -758,18 +758,21 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// so it signs in by what needs no one else. A provider signs a person
 		// in, so it presupposes `auth`.
 		signIn: {
-			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
-			google?:                                    _#SignInProvider & {_name: "google"}
-			apple?:                                     _#SignInProvider & {_name: "apple"}
+			[!~"^[a-z][a-z0-9]*$"]~(K,_): error("signIn.\(K): field not allowed")
+			google?:                      _#SignInProvider & {_name: "google"}
+			apple?:                       _#SignInProvider & {_name: "apple"}
 			// The Ory broker's: no preset names its issuer, so the program does.
 			email?: _#SignInProvider & {_name: "email", issuer: _, client: _}
 			// AT Protocol's client is the door's origin and its issuer the
 			// person's own server, so Bluesky takes no setting.
 			bluesky?: close({})
+			// Any other lowercase name is an OpenID Connect provider of the
+			// program's own, which names its issuer and client.
+			[=~"^[a-z][a-z0-9]*$" & !~"^(google|apple|bluesky|email)$"]~(N,_): _#SignInProvider & {_name: N, issuer!: _, client!: _}
 		}
 		_#SignInProvider: {
-			_name:                                                                string
-			[!~"^(_name|issuer|internal|client|scope|params|credential)$"]~(K,_): error("signIn.\(_name).\(K): field not allowed")
+			_name:                                                                                string
+			[!~"^(_name|issuer|internal|client|scope|params|credential|exchangeCallers)$"]~(K,_): error("signIn.\(_name).\(K): field not allowed")
 			// Signs in by the ID token the provider's own button hands the
 			// page, for a client registered to the page's origins.
 			credential?: true
@@ -778,6 +781,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 			client?:     string & !="" & !~"[$}]"
 			scope?:      string & !="" & !~"[$}]"
 			params?:     string & !="" & !~"[$}]"
+			// The mesh identities that may trade this provider's tokens for a
+			// session (services/auth/exchange.ts); none, no exchange.
+			exchangeCallers?: [...(string & !="" & !~"[$},]")]
 		}
 		if len(signIn) > 0 {
 			auth: true
@@ -1378,6 +1384,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 									let e = "OIDC_\(strings.ToUpper(p))_\(v)"
 									(e): "${\(e):-\(*d[o] | "")}"
 								}
+								let x = "OIDC_\(strings.ToUpper(p))_EXCHANGE_CALLERS"
+								(x): "${\(x):-\(strings.Join(*d.exchangeCallers | [], ","))}"
 							}
 						}
 						after: X._schemaReady

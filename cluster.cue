@@ -1306,9 +1306,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						env: {
 							// Not postgres: PostgREST applies a token role's settings (its
 							// statement_timeout among them) only to roles granted to its login.
-							PGRST_DB_URI:       ["postgres://authenticator:\(authenticatorPassword)@", {peer: "database", port: "pg"}, "/${POSTGRES_DB:-\(X.meta.app)}"]
-							PGRST_DB_SCHEMA:    "public"
-							PGRST_DB_ANON_ROLE: "anon"
+							PGRST_DB_URI:               ["postgres://authenticator:\(authenticatorPassword)@", {peer: "database", port: "pg"}, "/${POSTGRES_DB:-\(X.meta.app)}"]
+							PGRST_DB_SCHEMA:            "public"
+							PGRST_DB_ANON_ROLE:         "anon"
+							PGRST_DB_AGGREGATES_ENABLED: "true"
 							// Called once per request, in the request's transaction, after the
 							// role switch: it sets app.scopes, which the tenancy floor reads.
 							// Without it current_scopes() is empty and every floored table is

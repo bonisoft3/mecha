@@ -625,6 +625,7 @@ Deno.test("electric's password reaches the role and its URL from one variable", 
     got.value.crud.compose.environment.PGRST_DB_URI,
     `postgres://authenticator:${authenticator}@database:5432/\${POSTGRES_DB:-t}`,
   );
+  assert.equal(got.value.crud.compose.environment.PGRST_DB_AGGREGATES_ENABLED, "true");
 });
 
 Deno.test("initdb guards receive the HMAC secret independently of CRUD verification mode", async () => {

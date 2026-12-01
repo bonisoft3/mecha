@@ -44,4 +44,4 @@ import "strings"
 
 // The published pglite-workerd image that packages/pglite-workerd's `build`
 // verb and pronto's edge release pull by digest.
-#PgliteWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-pglite-workerd:") & "bonitao/mecha-pglite-workerd:0.37.0@sha256:d95c804a3894ebf73a241738b32076bd6d71dc78fe3ebbaf5b4fff8244dc400a"
+#PgliteWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-pglite-workerd:") & "bonitao/mecha-pglite-workerd:0.38.0@sha256:b39c8f2859ef46f681b94e7b1dee33480f0eb05c65f82ca455681db9ccfdf375"

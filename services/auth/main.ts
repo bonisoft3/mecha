@@ -4,7 +4,7 @@
 // nothing). app_user is a program entity created by database migrations; this
 // service self-migrates its own tables in mecha_auth (schema.ts).
 import postgres from "postgres";
-import { type AuthDb, authCore, type Query, REFRESH_TOKEN_TTL_S, type Row } from "./core.ts";
+import { type AdminPolicy, type AuthDb, authCore, type Query, REFRESH_TOKEN_TTL_S, type Row } from "./core.ts";
 import {
   androidOrigins,
   isSession,
@@ -447,6 +447,7 @@ const pg = (run: postgres.Sql | postgres.TransactionSql): Query => (text, params
 const authDb: AuthDb = { query: pg(sql), tx: (fn) => sql.begin((tx) => fn(pg(tx))) as never };
 
 export type AuthHandlerOptions = {
+  admin?: AdminPolicy;
   rpId?: string;
   origin?: string;
   androidApkKeyHashes?: string | readonly string[];
@@ -461,6 +462,7 @@ function coreFor(opts: AuthHandlerOptions) {
   const android = opts.androidApkKeyHashes !== undefined ? androidOrigins(opts.androidApkKeyHashes) : ANDROID_ORIGINS;
   return authCore({
     db: authDb,
+    admin: opts.admin ?? (Deno.env.get("ADMIN_POLICY") ? JSON.parse(Deno.env.get("ADMIN_POLICY")!) : undefined),
     secret: JWT_SECRET,
     rpId: () => rpId,
     origin: (req) => doorOrigin(configured, req.headers.get("host")),

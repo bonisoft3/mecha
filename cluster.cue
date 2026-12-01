@@ -757,6 +757,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// too (OIDC_PROVIDERS): a release turns on these, a local stack none,
 		// so it signs in by what needs no one else. A provider signs a person
 		// in, so it presupposes `auth`.
+		admin?: {emails: [...string], membership: {table: string, group: string, user: string}}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
 			google?:                                    _#SignInProvider & {_name: "google"}
@@ -1358,6 +1359,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						env: {
 							DATABASE_URL:              databaseUrlEnv
+							if X.capabilities.admin != _|_ {ADMIN_POLICY: json.Marshal(X.capabilities.admin)}
 							AUTH_STATEMENT_TIMEOUT_MS: "\(X.meta.bounds.authStatementMs)"
 							PGRST_JWT_SECRET:          jwtSecret
 							WEBAUTHN_RP_ID:            "${WEBAUTHN_RP_ID:-localhost}"

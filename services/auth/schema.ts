@@ -21,7 +21,8 @@ export type AuthTable =
   | "webauthn_challenge"
   | "auth_native_ticket"
   | "auth_refresh_token"
-  | "account_recovery";
+  | "account_recovery"
+  | "admin_enrollment";
 
 export const AUTH_TABLES: AuthTable[] = [
   "webauthn_credential",
@@ -30,6 +31,7 @@ export const AUTH_TABLES: AuthTable[] = [
   "auth_native_ticket",
   "auth_refresh_token",
   "account_recovery",
+  "admin_enrollment",
 ];
 
 // Only tables that existed in public before mecha_auth keep a compatibility view.
@@ -77,6 +79,9 @@ const columns: Record<AuthTable, string> = {
     expires_at timestamptz not null,
     replaced_by text,
     revoked_at timestamptz,
+    created_at timestamptz not null default now()`,
+  admin_enrollment: `
+    user_id uuid primary key references public.app_user(id) on delete cascade,
     created_at timestamptz not null default now()`,
   // What asking to set up recovery knows of an account: when it first had an
   // external effect, and how often Not now was answered.

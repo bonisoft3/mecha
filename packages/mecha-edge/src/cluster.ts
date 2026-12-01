@@ -9,7 +9,7 @@
 // /electric/v1/shape.
 import type { PGlite } from '@electric-sql/pglite'
 import { createRestHandler, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
-import { type AuthDb, authCore, type Row } from '../../../services/auth/core.ts'
+import { type AdminPolicy, type AuthDb, authCore, type Row } from '../../../services/auth/core.ts'
 import {
   androidOrigins,
   isSession,
@@ -27,6 +27,7 @@ import { createSnapshotCoordinator, NOTIFY_CHANNEL, type BatchMachine, type Comp
 import { lanes } from './lanes.ts'
 
 export interface EdgeClusterConfig {
+  admin?: AdminPolicy
   db: PGlite
   /** Server tables that carry shapes. */
   tables: string[]
@@ -235,6 +236,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const door = (req: Request) => cfg.origin ?? new URL(req.url).origin
   const auth = authCore({
     db: authDb,
+    admin: cfg.admin,
     secret,
     rpId: (req) => cfg.rpId ?? new URL(req.url).hostname,
     origin: door,

@@ -379,3 +379,25 @@ subjects or browser sessions. Removing a provider also ends cookie adoption.
 For an existing link table without issuers, add an `issuer text` column and
 populate it with each row's original issuer before starting auth; startup
 refuses unassigned rows because the provider label cannot identify their issuer.
+
+## Admin authorization
+
+`AuthCoreConfig.admin` opts in to `POST /auth/admin`, with an `AdminPolicy`
+containing `emails` and `membership: {table, group, user}` for the app's existing
+service-written membership table. The endpoint accepts the current HttpOnly
+device session, never an asserted browser identity. It requires membership in
+`pronto/app/admin`, a verified email linked through the currently configured
+email provider and issuer in `mecha_auth.identity_link` and still in the allowlist, and fresh passkey proof within ten minutes. It returns
+`{user: {id}, asOf}`, where `asOf` is the authorization server’s UTC time. Missing policy returns 404, missing session 401, absent
+membership or allowed email 403, and insufficient proof the step-up 401.
+Database errors fail the request; no membership decision is cached.
+
+`POST /auth/admin/status` reports `{enrolled, passkey, recent, setupRecent}` after checking
+eligibility. `setupRecent` reports whether the current sign-in is recent enough
+for first-time setup without a passkey. `POST /auth/admin/enter` requires a recent authorized sign-in
+(and step-up if a passkey exists), takes the account's credential-change lock,
+and writes membership once. A sealed `admin_enrollment` record prevents later
+entry from restoring a deleted membership. Status and read authorization
+never provision. The compiler supplies the policy through `ADMIN_POLICY` in
+containers and the bound cluster configuration at the edge. See
+[[../../../../plugins/pronto/docs/admin|Admin]].

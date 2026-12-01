@@ -2272,6 +2272,135 @@ Deno.test({
   },
 });
 
+const adminProviders = providersFrom(k => ({ OIDC_PROVIDERS: "email", OIDC_EMAIL_CLIENT_ID: "origin", OIDC_EMAIL_ISSUER: "https://id.example.test" }[k]));
+
+Deno.test({
+  name: "Admin requires a current app-wide membership, configured verified email and fresh passkey proof",
+  ...opts,
+  async fn() {
+    await sql`create table admin_test_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    const a = await account();
+    const time = Math.floor(Date.now() / 1000);
+    const strong = { purpose: "device-session", sub: a.user.id, way: { kind: "passkey", credential: a.key.id },
+      since: time, exp: time + 3600, acr: "phr", amr: ["pop", "mfa"], auth_time: time, email: "operator@example.test" };
+    const jar = { [SESSION_COOKIE]: await signJwt(strong) };
+    const admin = { emails: ["operator@example.test"], membership: { table: "admin_test_member", group: "group_id", user: "user_id" } };
+    const serve = createHandler({ providers: adminProviders, admin });
+    const at = (session: Record<string, string> = jar) => serve(atDoor("/auth/admin", {}, door, undefined, session, `https://${door}`));
+    try {
+      assertEquals((await at({})).status, 401);
+      const guest = cookies(await handler(atDoor("/auth/guest", {}, door)));
+      assertEquals((await at(guest)).status, 403);
+      assertEquals((await serve(atDoor("/auth/admin/status", {}, door, undefined, guest, `https://${door}`))).status, 401);
+      assertEquals((await at()).status, 403);
+      await sql`insert into admin_test_member values ('pronto/app/admin', ${a.user.id})`;
+      // A display email in a valid session is not a verified provider link.
+      assertEquals((await at()).status, 403);
+      await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
+        values ('google','https://accounts.google.com',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
+      assertEquals((await at()).status, 403);
+      await sql`update mecha_auth.identity_link set provider='email', issuer='https://retired.example.test' where user_id=${a.user.id}`;
+      assertEquals((await at()).status, 403);
+      // Sibling broker methods share (issuer, sub) and retain the first provider label.
+      await sql`update mecha_auth.identity_link set provider='google', issuer='https://id.example.test' where user_id=${a.user.id}`;
+      const disabled = createHandler({ providers: {}, admin });
+      assertEquals((await disabled(atDoor("/auth/admin", {}, door, undefined, jar, `https://${door}`))).status, 403);
+      const allowed = await at();
+      assertEquals(allowed.status, 200);
+      const body = await allowed.json();
+      assertEquals(body.user, { id: a.user.id });
+      assert(Number.isFinite(Date.parse(body.asOf)));
+      assertEquals(allowed.headers.get("cache-control"), "no-store");
+      assertEquals((await at({ [SESSION_COOKIE]: await signJwt({ ...strong, amr: ["pop"] }) })).status, 401);
+      assertEquals((await at({ [SESSION_COOKIE]: await signJwt({ ...strong, auth_time: time - 601 }) })).status, 401);
+      await sql`update admin_test_member set group_id = 'company:admins' where user_id = ${a.user.id}`;
+      assertEquals((await at()).status, 403);
+      await sql`update admin_test_member set group_id = 'pronto/app/admin' where user_id = ${a.user.id}`;
+      const removed = createHandler({ providers: adminProviders, admin: { ...admin, emails: [] } });
+      assertEquals((await removed(atDoor("/auth/admin", {}, door, undefined, jar, `https://${door}`))).status, 403);
+      await sql`update mecha_auth.identity_link set email = null where user_id = ${a.user.id}`;
+      assertEquals((await at()).status, 403);
+      await sql`update mecha_auth.identity_link set email = 'operator@example.test' where user_id = ${a.user.id}`;
+      await sql`delete from admin_test_member where user_id = ${a.user.id}`;
+      assertEquals((await at()).status, 403);
+      assertThrows(() => createHandler({ providers: adminProviders, admin: { ...admin, membership: { ...admin.membership, table: 'member";--' } } }), Error, "invalid Admin policy");
+    } finally {
+      await sql`drop table admin_test_member`;
+    }
+  },
+});
+
+Deno.test({
+  name: "Admin enrollment is explicit, serialized and never restores revoked membership",
+  ...opts,
+  async fn() {
+    await sql`create table admin_enroll_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    const a = await account();
+    const time = Math.floor(Date.now() / 1000);
+    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: a.user.id,
+      way: { kind: "passkey", credential: a.key.id }, since: time, exp: time + 3600,
+      acr: "phr", amr: ["pop", "mfa"], auth_time: time }) };
+    const serve = createHandler({ providers: adminProviders, admin: { emails: ["OPERATOR@example.test"], membership: { table: "admin_enroll_member", group: "group_id", user: "user_id" } } });
+    const at = (route: string) => serve(atDoor(`/auth/admin${route}`, {}, door, undefined, jar, `https://${door}`));
+    try {
+      assertEquals((await at("/enter")).status, 403);
+      await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
+        values ('email','https://id.example.test',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
+      assertEquals(await (await at("/status")).json(), { enrolled: false, passkey: true, recent: true, setupRecent: true });
+      assertEquals((await at("")).status, 403);
+      const entries = await Promise.all([at("/enter"), at("/enter")]);
+      assertEquals(entries.map(r => r.status), [200, 200]);
+      assertEquals((await sql`select * from admin_enroll_member`).length, 1);
+      assertEquals((await at("")).status, 200);
+      await sql`delete from admin_enroll_member where user_id=${a.user.id}`;
+      assertEquals((await at("/status")).status, 403);
+      assertEquals((await at("/enter")).status, 403);
+      assertEquals((await at("")).status, 403);
+      assertEquals((await sql`select * from admin_enroll_member`).length, 0);
+    } finally { await sql`drop table admin_enroll_member`; }
+  },
+});
+
+Deno.test({
+  name: "a verified operator can enroll and add a first passkey before Admin data is unlocked",
+  ...opts,
+  async fn() {
+    await sql`create table admin_first_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    const profile = { ...alice, provider: "email", issuer: "https://id.example.test", sub: `admin-first-${crypto.randomUUID()}` };
+    const user = await links.userFor(profile, null);
+    assert(!("taken" in user));
+    const time = Math.floor(Date.now() / 1000);
+    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+      way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub },
+      since: time, exp: time + 3600 }) };
+    const serve = createHandler({ rpId: "localhost", origin: `https://${door}`,
+      providers: adminProviders,
+      admin: { emails: [profile.email!], membership: { table: "admin_first_member", group: "group_id", user: "user_id" } } });
+    const at = (path: string, body: unknown = {}, session: Record<string, string> = jar) => serve(atDoor(`/auth/${path}`, body, door, undefined, session, `https://${door}`));
+    try {
+      assertEquals(await (await at("admin/status")).json(), { enrolled: false, passkey: false, recent: false, setupRecent: true });
+      const stale = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+        way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub }, since: time - 601, exp: time + 3600 }) };
+      assertEquals((await (await at("admin/status", {}, stale)).json()).setupRecent, false);
+      assertEquals((await at("admin/enter", {}, stale)).status, 401);
+      const providerMfa = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+        way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub }, since: time, exp: time + 3600,
+        acr: "phr", amr: ["mfa"], auth_time: time }) };
+      assertEquals((await at("step-up/check", { level: "strong" }, providerMfa)).status, 401);
+      assertEquals((await at("admin/enter")).status, 200);
+      assertEquals((await at("admin")).status, 401);
+      const start = await (await at("ways/passkey")).json();
+      const key = await passkey();
+      assertEquals((await at("ways/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`, true) })).status, 200);
+      assertEquals((await at("admin")).status, 401);
+      const proof = await (await at("step-up/start")).json();
+      const confirmed = await at("step-up/verify", { state: proof.state, response: await key.login(proof.challenge, `https://${door}`, { flags: 0x05 }) });
+      assertEquals(confirmed.status, 200);
+      assertEquals((await at("admin", {}, cookies(confirmed))).status, 200);
+    } finally { await sql`drop table admin_first_member`; }
+  },
+});
+
 Deno.test({
   name: "teardown",
   ...opts,

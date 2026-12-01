@@ -1039,3 +1039,40 @@ Deno.test({
     }
   },
 })
+
+Deno.test('Admin checks current membership and verified email in the edge database on every request', async () => {
+  const db = await PGlite.create()
+  const origin = 'https://test.local'
+  const secret = 'edge-admin-secret'
+  const messages: string[] = []
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    await db.exec('CREATE TABLE admin_member (group_id text, user_id uuid);')
+    const cluster = await createEdgeCluster({ db, tables: [], secret, origin, rpId: 'test.local',
+      providers: providersFrom(k => ({ OIDC_PROVIDERS: 'email', OIDC_EMAIL_CLIENT_ID: 'origin', OIDC_EMAIL_ISSUER: 'https://id.example.test' }[k])),
+      admin: { emails: ['operator@example.test'], membership: { table: 'admin_member', group: 'group_id', user: 'user_id' } },
+      log: (line) => messages.push(line), fail: (error) => { throw error },
+    })
+    const guest = await (await cluster.handle(new Request(`${origin}/auth/guest`, { method: 'POST' }))).json() as AuthSession
+    const id = guest.user.id
+    await db.query("INSERT INTO mecha_auth.webauthn_credential (id,user_id,public_key) VALUES ('credential',$1,'\\x01')", [id])
+    await db.query("INSERT INTO mecha_auth.identity_link (provider,issuer,sub,user_id,email) VALUES ('email','https://id.example.test','operator',$1,'operator@example.test')", [id])
+    await db.query("INSERT INTO admin_member VALUES ('pronto/app/admin',$1)", [id])
+    const now = Math.floor(Date.now() / 1000)
+    const cookie = await signJwt(secret, { purpose: 'device-session', sub: id, way: { kind: 'passkey', credential: 'credential' }, since: now,
+      acr: 'phr', amr: ['pop', 'mfa'], auth_time: now, exp: now + 3600 })
+    const at = () => cluster.handle(new Request(`${origin}/auth/admin`, { method: 'POST', headers: { cookie: `${SESSION_COOKIE}=${cookie}`, origin } }))
+    assert.equal((await at()).status, 200)
+    await db.query('DELETE FROM admin_member WHERE user_id = $1', [id])
+    assert.equal((await at()).status, 403)
+    await db.query("INSERT INTO admin_member VALUES ('pronto/app/admin',$1)", [id])
+    await db.query('UPDATE mecha_auth.identity_link SET email = null WHERE user_id = $1', [id])
+    assert.equal((await at()).status, 403)
+    await db.exec('DROP TABLE admin_member')
+    assert.equal((await at()).status, 500)
+    assert.ok(messages.some((message) => message.includes('admin_member')))
+  } finally {
+    await db.close()
+  }
+})

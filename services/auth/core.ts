@@ -26,6 +26,12 @@ export type AuthDb = {
   tx<T>(fn: (q: Query) => Promise<T>): Promise<T>;
 };
 
+export type AdminPolicy = {
+  emails: string[];
+  membership: { table: string; group: string; user: string };
+};
+export const ADMIN_GROUP = "pronto/app/admin";
+
 export type AuthCoreConfig = {
   db: AuthDb;
   secret: string;
@@ -38,6 +44,7 @@ export type AuthCoreConfig = {
   providers: Record<string, Provider>;
   nativeSchemes: readonly string[];
   fetcher?: typeof fetch;
+  admin?: AdminPolicy;
 };
 
 const USER_TOKEN_TTL_S = 7 * 24 * 3600;
@@ -311,12 +318,12 @@ export function authCore(cfg: AuthCoreConfig) {
   // within RECENT_S, so a session left open is no way to add a way in.
 
   type Owner = { user: User; way: Way; since: number | null; binding: string; proof: Proof };
-  async function owner(req: Request, recent: boolean): Promise<Owner | Response> {
+  async function owner(req: Request, recent: boolean, guestStatus = 403): Promise<Owner | Response> {
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
     const own = await device.current(req);
     if (own === null) return jsonError(401, "not signed in");
-    if (own.way.kind === "guest") return jsonError(403, "a guest's ways in are signing in");
+    if (own.way.kind === "guest") return jsonError(guestStatus, "a guest's ways in are signing in");
     if (recent && (own.since === null || own.since < now() - RECENT_S)) {
       return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
     }
@@ -676,6 +683,61 @@ export function authCore(cfg: AuthCoreConfig) {
     return json(200, { ...options, state });
   }
 
+  const admin = cfg.admin;
+  if (admin && (!Array.isArray(admin.emails) || admin.emails.some((email) => typeof email !== "string" || !/^[^\s@]+@[^\s@]+$/.test(email)) ||
+    !admin.membership || Object.values(admin.membership).length !== 3 ||
+    ![admin.membership.table, admin.membership.group, admin.membership.user].every((name) => typeof name === "string" && /^[a-z_][a-z0-9_]*$/.test(name)) ||
+    admin.membership.group === admin.membership.user)) throw new Error("invalid Admin policy");
+
+  const adminEmails = JSON.stringify(admin?.emails.map((email) => email.toLowerCase()) ?? []);
+  async function adminFacts(q: Query, id: string) {
+    const { table, group, user } = admin!.membership;
+    const [facts] = await q(`select
+      exists (select 1 from mecha_auth.identity_link where user_id = $1::uuid
+        and issuer = $4
+        and lower(email) in (select jsonb_array_elements_text($2::text::jsonb))) as eligible,
+      exists (select 1 from public."${table}" where "${group}" = $3 and "${user}" = $1::uuid) as member,
+      exists (select 1 from mecha_auth.admin_enrollment where user_id = $1::uuid) as enrolled,
+      exists (select 1 from mecha_auth.webauthn_credential where user_id = $1::uuid) as passkey`,
+      [id, adminEmails, ADMIN_GROUP, cfg.providers.email?.issuer ?? null]);
+    return facts;
+  }
+  async function adminStatus(req: Request): Promise<Response> {
+    if (!admin) return jsonError(404, "Admin is not configured");
+    const own = await owner(req, false, 401);
+    if (own instanceof Response) return own;
+    const facts = await adminFacts(db.query, own.user.id);
+    if (!facts.eligible || (facts.enrolled && !facts.member)) return jsonError(403, "not an app administrator");
+    return json(200, { enrolled: facts.enrolled && facts.member, passkey: facts.passkey, recent: freshPasskey(own), setupRecent: own.since !== null && own.since >= now() - RECENT_S });
+  }
+  async function adminEnter(req: Request): Promise<Response> {
+    if (!admin) return jsonError(404, "Admin is not configured");
+    const own = await owner(req, true);
+    if (own instanceof Response) return own;
+    const admitted = await db.tx(async (q) => {
+      if (!(await authorizedBy(q, own.user.id, own))) return false;
+      const facts = await adminFacts(q, own.user.id);
+      if (!facts.eligible || (facts.enrolled && !facts.member)) return false;
+      const inserted = await q(`insert into mecha_auth.admin_enrollment(user_id) values ($1::uuid)
+        on conflict do nothing returning user_id`, [own.user.id]);
+      if (inserted.length && !facts.member) {
+        const { table, group, user } = admin.membership;
+        await q(`insert into public."${table}" ("${group}", "${user}") values ($1, $2::uuid)`, [ADMIN_GROUP, own.user.id]);
+      }
+      return true;
+    });
+    return admitted ? json(200, { enrolled: true }) : jsonError(403, "Admin enrollment refused");
+  }
+  async function adminAccess(req: Request): Promise<Response> {
+    if (!admin) return jsonError(404, "Admin is not configured");
+    const own = await owner(req, false);
+    if (own instanceof Response) return own;
+    const facts = await adminFacts(db.query, own.user.id);
+    if (!facts.eligible || !facts.member) return jsonError(403, "not an app administrator");
+    if (!freshPasskey(own)) return json(401, { error: "insufficient_user_authentication", level: "strong", maxAge: "10m" });
+    return json(200, { user: { id: own.user.id }, asOf: new Date(now() * 1000).toISOString() });
+  }
+
   async function stepUpCheck(req: Request): Promise<Response> {
     const own = await owner(req, false);
     if (own instanceof Response) return own;
@@ -687,7 +749,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (!Number.isSafeInteger(age)) return jsonError(400, "invalid step-up policy");
     const proof = own.proof;
     if (proof.acr === GUEST_ACR || !proof.amr?.includes("mfa") ||
-      (body.level === "strong" && proof.acr !== "phr") || typeof proof.auth_time !== "number" ||
+      (body.level === "strong" && (own.way.kind !== "passkey" || proof.acr !== "phr")) || typeof proof.auth_time !== "number" ||
       proof.auth_time > now() || proof.auth_time < now() - age) {
       return json(401, { error: "insufficient_user_authentication", level: body.level, maxAge: body.maxAge });
     }
@@ -951,6 +1013,9 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/register/verify": registerVerify,
     "POST /auth/login/start": loginStart,
     "POST /auth/login/verify": loginVerify,
+    "POST /auth/admin": adminAccess,
+    "POST /auth/admin/status": adminStatus,
+    "POST /auth/admin/enter": adminEnter,
     "POST /auth/step-up/start": stepUpStart,
     "POST /auth/step-up/check": stepUpCheck,
     "POST /auth/step-up/verify": (req) => loginVerify(req, true),

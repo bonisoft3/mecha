@@ -181,25 +181,27 @@
  #include "duckdb.hpp"
  #include "duckdb/common/arrow/arrow.hpp"
  #include "duckdb/common/arrow/arrow_converter.hpp"
-@@ -81,6 +81,8 @@
+@@ -81,6 +81,9 @@
  #include "rapidjson/writer.h"
  
  extern "C" int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor* descriptor);
 +extern "C" int32_t duckdb_extension_json_describe(duckdb_extension_descriptor* descriptor);
 +extern "C" int32_t duckdb_extension_icu_describe(duckdb_extension_descriptor* descriptor);
++extern "C" int32_t duckdb_extension_parquet_describe(duckdb_extension_descriptor* descriptor);
  extern "C" int32_t duckdb_extension_nanoarrow_describe(duckdb_extension_descriptor* descriptor);
  extern "C" int32_t duckdb_extension_httplib_describe(duckdb_extension_descriptor* descriptor);
  
-@@ -92,6 +94,8 @@
+@@ -92,6 +95,9 @@
  struct StaticExtensionsInit {
      StaticExtensionsInit() {
          duckdb_register_static_extension(duckdb_extension_core_functions_describe);
 +        duckdb_register_static_extension(duckdb_extension_json_describe);
 +        duckdb_register_static_extension(duckdb_extension_icu_describe);
++        duckdb_register_static_extension(duckdb_extension_parquet_describe);
          duckdb_register_static_extension(duckdb_extension_nanoarrow_describe);
          duckdb_register_static_extension(duckdb_extension_httplib_describe);
      }
-@@ -1169,18 +1173,8 @@
+@@ -1169,18 +1175,8 @@
              db_config.SetOptionByName("secret_directory", duckdb::Value(home + "/.duckdb/stored_secrets"));
          }
          db_config.options.custom_user_agent = config_->custom_user_agent;

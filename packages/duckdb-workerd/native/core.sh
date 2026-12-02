@@ -58,7 +58,7 @@ emcmake cmake -S "$DUCKDB_SRC" -B /tmp/build-core -G Ninja \
 NPROCS="$(nproc)"
 [ "$NPROCS" -gt 8 ] && NPROCS=8
 cmake --build /tmp/build-core \
-  --target duckdb_static core_functions_extension json_extension icu_extension nanoarrow_extension \
+  --target duckdb_static core_functions_extension json_extension icu_extension parquet_extension nanoarrow_extension \
   --parallel "$NPROCS"
 
 # Stage public/internal headers and all built static archives without invoking loadable extension install rules.
@@ -87,6 +87,7 @@ for required in \
   libcore_functions_extension.a \
   libjson_extension.a \
   libicu_extension.a \
+  libparquet_extension.a \
   libnanoarrow_extension.a \
   libnanoarrow_ipc_static.a \
   libnanoarrow_static.a \

@@ -30,8 +30,10 @@ function connectionFacade(connection, runtime, check, onClose) {
 
 /** SQL, file IO and connection lifecycle are synchronous after initialization. */
 export function createDuckDB({ storage, path = '/database.duckdb', temporaryDirectory = '/tmp',
-  maxDatabaseBytes, maxTemporaryBytes, memoryLimit = storage ? '32MB' : '64MB' } = {}) {
+  maxDatabaseBytes, maxTemporaryBytes, memoryLimit = storage ? '32MB' : '64MB', readable } = {}) {
   if (!/^\d+(?:MB|GB)$/.test(memoryLimit)) throw new Error('Invalid DuckDB memory limit')
+  // The one directory SQL may read: buffers the caller registers under it.
+  if (readable !== undefined && !/^\/[a-z0-9_-]+\/$/.test(readable)) throw new Error('Invalid DuckDB readable directory')
   if (storage) {
     if (![path, temporaryDirectory].every((value) => /^\/(?:[a-zA-Z0-9_-]+\/)*[a-zA-Z0-9_-]+(?:\.[a-zA-Z0-9_-]+)*$/.test(value)) || path.startsWith(temporaryDirectory + '/') || path === temporaryDirectory) throw new Error('Invalid DuckDB storage paths')
     for (const value of [maxDatabaseBytes, maxTemporaryBytes]) if (!Number.isSafeInteger(value) || value <= 0) throw new Error('DuckDB storage budgets must be positive safe integers')
@@ -67,6 +69,7 @@ export function createDuckDB({ storage, path = '/database.duckdb', temporaryDire
         try {
           connection.query(`SET autoinstall_known_extensions=false; SET autoload_known_extensions=false;
           ${storage ? `SET temp_directory='${temporaryDirectory}'; SET max_temp_directory_size='${maxTemporaryBytes}B'; SET disabled_optimizers='window_self_join'; SET checkpoint_threshold='1MB';` : ''}
+          ${readable ? `SET allowed_directories=['${readable}'];` : ''}
           SET enable_external_access=false; SET preserve_insertion_order=${storage ? 'false' : 'true'};
           SET TimeZone='UTC'; SET memory_limit='${memoryLimit}'; SET threads=1;`)
         } finally { connection.close() }

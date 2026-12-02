@@ -53,4 +53,4 @@ import "strings"
 
 // The published duckdb-workerd image that packages/duckdb-workerd's `build`
 // verb and pronto's edge compute bundler pull by digest.
-#DuckdbWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-duckdb-workerd:") & "bonitao/mecha-duckdb-workerd:0.42.0@sha256:b008336d0bf52e43913f00f1dc3e47275ebb0d502b86ae564db6c7aa4ba33c62"
+#DuckdbWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-duckdb-workerd:") & "bonitao/mecha-duckdb-workerd:0.42.0-parquet.2@sha256:8d6a113933697bedd2e3726d7970e31805b7b3ea60ee30816fef3a3cca71569e"

@@ -5,7 +5,7 @@ separate query Worker by exporting the digest-pinned `bonitao/mecha-duckdb-worke
 image built by [[../bayt.cue]]. [[../src/runtime.js]] supplies its synchronous
 blocking facade.
 
-`core_functions`, `json`, `icu`, `nanoarrow`, and `httplib` are statically linked
+`core_functions`, `json`, `icu`, `parquet`, `nanoarrow`, and `httplib` are statically linked
 into `duckdb.wasm` (`-DDISABLE_EXTENSION_LOAD=1`, `-sFILESYSTEM=0`,
 `-sENVIRONMENT=web`, `-sEXPORT_ES6=1`). There are no loadable extension modules,
 no callback thunks, and no external `ASSETS` downloads.
@@ -60,8 +60,11 @@ Dynamic JavaScript evaluation (`eval`, `new Function`), dynamic WebAssembly
 compilation, and Node.js runtime fallbacks are stripped or stubbed to throw at
 build and bundle time. The runtime sets UTC, one thread, default `64MB` engine
 memory limit, preserves insertion order, and disables external access. SQL
-cannot read local or remote files, including registered buffers; materialize
-captured rows through inserts.
+reads no local or remote file, nor a registered buffer, except under the
+directory `createDuckDB({ readable: '/reads/' })` names: a buffer registered
+there is readable (`read_parquet('/reads/x.parquet')`), through DuckDB's
+`allowed_directories`. Without `readable`, materialize captured rows through
+inserts.
 
 ## Durable Object storage
 
@@ -97,7 +100,7 @@ wiring: append handles start at EOF in both layers, reopened buffered handles
 retain flags, unlink evicts closed buffered pages before removing physical
 files, buffered page cache is bounded to 256 16 KiB pages (4 MiB),
 `use_direct_io` bypasses the page cache via `SetForceDirectIO`, and
-`StaticExtensionsInit` registers `core_functions`, `json`, `icu`, `nanoarrow`,
+`StaticExtensionsInit` registers `core_functions`, `json`, `icu`, `parquet`, `nanoarrow`,
 and `httplib`.
 
 [[../test/crash-worker.js]] and [[../test/storage-worker.js]] verify WAL and
@@ -113,7 +116,7 @@ transfer across close/reopen.
 
 1. `core` ([[../native/core.sh]] + [[../native/extension_config_workerd.cmake]]):
    compiles unmodified upstream DuckDB `v2.0.1` + `duckdb-nanoarrow` into static
-   archives (`core_functions`, `json`, `icu`, `nanoarrow`, no `parquet`/`tpcds`/`tpch`).
+   archives (`core_functions`, `json`, `icu`, `parquet`, `nanoarrow`, no `tpcds`/`tpch`).
 2. `wasm` ([[../native/wasm.sh]] + [[../native/workerd-wasm.cmake]]): applies
    [[../native/filesystem.patch]], compiles the workerd C++ wrapper, and links
    `duckdb.wasm` + `native-glue.js`.

@@ -1,7 +1,7 @@
 export { DiskFixture } from './storage-worker.js'
 export { CrashFixture } from './crash-worker.js'
-import { createDuckDB } from '../.build/duckdb/runtime.js'
-import { createWorkerdRuntime } from '../.build/duckdb/duckdb.mjs'
+import { createDuckDB } from '../dist/runtime.js'
+import { createWorkerdRuntime } from '../dist/duckdb.mjs'
 
 function equal(actual, expected) {
   if (JSON.stringify(actual) !== JSON.stringify(expected)) throw new Error(`Expected ${JSON.stringify(expected)}, got ${JSON.stringify(actual)}`)
@@ -11,7 +11,7 @@ function rows(connection, sql) {
   return connection.query(sql).toArray().map((row) => row.toJSON())
 }
 
-async function verify(assets) {
+async function verify() {
   const runtimeA = createWorkerdRuntime()
   const runtimeB = createWorkerdRuntime()
   runtimeA._files.set('same', 'first')
@@ -21,7 +21,7 @@ async function verify(assets) {
   if (runtimeA._fileInfoCache === runtimeB._fileInfoCache || runtimeA._udfFunctions === runtimeB._udfFunctions) throw new Error('Shared browser runtime state')
   const marker = {}
   globalThis.DUCKDB_RUNTIME = marker
-  const [first, second] = await Promise.all([createDuckDB(assets), createDuckDB(assets)])
+  const [first, second] = await Promise.all([createDuckDB(), createDuckDB()])
   if (globalThis.DUCKDB_RUNTIME !== marker) throw new Error('Initialization leaked its runtime')
   const a = first.connect()
   const b = second.connect()
@@ -71,7 +71,7 @@ export default {
     const pathname = new URL(_request.url).pathname
     if (pathname.startsWith('/crash/')) return env.CRASH.get(env.CRASH.idFromName(pathname.split('/')[2])).fetch(_request)
     if (pathname === '/disk') return env.DISK.get(env.DISK.idFromName(crypto.randomUUID())).fetch(_request)
-    result ??= verify(env.ASSETS)
+    result ??= verify()
     return Response.json(await result)
   },
 }

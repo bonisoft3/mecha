@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite-workerd]
+        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite-workerd, duckdb-workerd]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -98,7 +98,7 @@ jobs:
       # The images run commands while they build (apt, deno cache, wget,
       # chown), so the arm64 half runs under emulation on this amd64 runner.
       - name: Set up QEMU
-        if: matrix.service != 'pglite-workerd'
+        if: matrix.service != 'pglite-workerd' && matrix.service != 'duckdb-workerd'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
@@ -128,7 +128,7 @@ jobs:
       # As bayt's runtime image: no provenance, SBOM or labels, and clamped
       # timestamps, so build metadata never moves the digest a pin names.
       - name: Build and push
-        if: matrix.service != 'extensions' && matrix.service != 'pglite-workerd'
+        if: matrix.service != 'extensions' && matrix.service != 'pglite-workerd' && matrix.service != 'duckdb-workerd'
         id: build
         uses: docker/build-push-action@v6
         env:
@@ -242,6 +242,65 @@ jobs:
             libraries_mecha_packages_pglite-workerd-wasm.cache-from=type=gha,version=2,scope=pglite-workerd-wasm
             libraries_mecha_packages_pglite-workerd-wasm.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-wasm
 
+      - name: Verify duckdb-workerd reproducibility
+        if: matrix.service == 'duckdb-workerd'
+        working-directory: packages/duckdb-workerd/.bayt
+        env:
+          SOURCE_DATE_EPOCH: "0"
+          BUILDX_BAKE_ENTITLEMENTS_FS: "0"
+          COMPOSE_PROJECT_NAME: mecha
+        run: |
+          rm -rf "$RUNNER_TEMP/duckdb-wasm-a" "$RUNNER_TEMP/duckdb-wasm-b"
+          mkdir -p "$RUNNER_TEMP/duckdb-wasm-a" "$RUNNER_TEMP/duckdb-wasm-b"
+          docker buildx bake \
+            --allow=fs.read=.. --allow="fs.write=$RUNNER_TEMP/duckdb-wasm-a" \
+            -f compose.core.yaml -f compose.wasm.yaml \
+            --set "libraries_mecha_packages_duckdb-workerd-core.cache-from=type=gha,version=2,scope=duckdb-workerd-core" \
+            --set "libraries_mecha_packages_duckdb-workerd-core.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-core" \
+            --set "libraries_mecha_packages_duckdb-workerd-wasm.cache-from=type=gha,version=2,scope=duckdb-workerd-wasm" \
+            --set "libraries_mecha_packages_duckdb-workerd-wasm.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-wasm" \
+            --set "libraries_mecha_packages_duckdb-workerd-wasm_outs.output=type=local,dest=$RUNNER_TEMP/duckdb-wasm-a" \
+            libraries_mecha_packages_duckdb-workerd-wasm_outs
+          docker buildx bake --no-cache \
+            --allow=fs.read=.. --allow="fs.write=$RUNNER_TEMP/duckdb-wasm-b" \
+            -f compose.core.yaml -f compose.wasm.yaml \
+            --set "libraries_mecha_packages_duckdb-workerd-wasm_outs.output=type=local,dest=$RUNNER_TEMP/duckdb-wasm-b" \
+            libraries_mecha_packages_duckdb-workerd-wasm_outs
+          diff -rq \
+            "$RUNNER_TEMP/duckdb-wasm-a/monorepo/libraries/mecha/packages/duckdb-workerd/release" \
+            "$RUNNER_TEMP/duckdb-wasm-b/monorepo/libraries/mecha/packages/duckdb-workerd/release"
+
+      - name: Bake and push duckdb-workerd
+        if: matrix.service == 'duckdb-workerd'
+        id: bake-duckdb
+        uses: docker/bake-action@v7
+        env:
+          SOURCE_DATE_EPOCH: "0"
+          COMPOSE_PROJECT_NAME: mecha
+        with:
+          source: packages/duckdb-workerd/.bayt
+          files: |
+            compose.core.yaml
+            compose.wasm.yaml
+            compose.dist.yaml
+            compose.package.yaml
+          targets: libraries_mecha_packages_duckdb-workerd-package
+          allow: fs.read=${{ github.workspace }}/packages/duckdb-workerd
+          provenance: false
+          sbom: false
+          set: |
+            libraries_mecha_packages_duckdb-workerd-package.output=${{ startsWith(github.ref, 'refs/tags/') && 'type=registry,rewrite-timestamp=true' || 'type=cacheonly' }}
+            libraries_mecha_packages_duckdb-workerd-package.tags=bonitao/mecha-duckdb-workerd:${{ steps.meta.outputs.version }}
+            ${{ startsWith(github.ref, 'refs/tags/') && 'libraries_mecha_packages_duckdb-workerd-package.tags=bonitao/mecha-duckdb-workerd:latest' || '' }}
+            libraries_mecha_packages_duckdb-workerd-package.cache-from=type=gha,version=2,scope=duckdb-workerd-package
+            libraries_mecha_packages_duckdb-workerd-package.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-package
+            libraries_mecha_packages_duckdb-workerd-dist.cache-from=type=gha,version=2,scope=duckdb-workerd-dist
+            libraries_mecha_packages_duckdb-workerd-dist.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-dist
+            libraries_mecha_packages_duckdb-workerd-wasm.cache-from=type=gha,version=2,scope=duckdb-workerd-wasm
+            libraries_mecha_packages_duckdb-workerd-wasm.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-wasm
+            libraries_mecha_packages_duckdb-workerd-core.cache-from=type=gha,version=2,scope=duckdb-workerd-core
+            libraries_mecha_packages_duckdb-workerd-core.cache-to=type=gha,version=2,mode=max,scope=duckdb-workerd-core
+
       # Bake's metadata reaches the script as a heredoc, not an environment
       # variable: it can exceed ARG_MAX.
       - name: Pin
@@ -256,6 +315,11 @@ jobs:
           ${{ steps.bake-pglite.outputs.metadata }}
           BAKE_METADATA_EOF
             DIGEST="$(jq -r '."libraries_mecha_packages_pglite-workerd-package"."containerimage.digest" // empty' "$RUNNER_TEMP/bake-metadata.json")"
+          elif [ "$SERVICE" = "duckdb-workerd" ]; then
+            cat > "$RUNNER_TEMP/bake-metadata.json" <<'BAKE_METADATA_EOF'
+          ${{ steps.bake-duckdb.outputs.metadata }}
+          BAKE_METADATA_EOF
+            DIGEST="$(jq -r '."libraries_mecha_packages_duckdb-workerd-package"."containerimage.digest" // empty' "$RUNNER_TEMP/bake-metadata.json")"
           elif [ -z "$DIGEST" ]; then
             cat > "$RUNNER_TEMP/bake-metadata.json" <<'BAKE_METADATA_EOF'
           ${{ steps.bake.outputs.metadata }}

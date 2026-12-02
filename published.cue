@@ -6,7 +6,7 @@ import "strings"
 // each (cd.yml's matrix lists the same) and prints each one's pin. A consumer
 // pins what it builds on: pronto holds the pins (clusters/mecha.cue), checked
 // against #Published.
-#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite-workerd"]
+#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite-workerd", "duckdb-workerd"]
 
 // The images only a cluster that keeps events runs (#Cluster.state.events),
 // built from mecha's sources; a consumer names them for such a cluster alone,
@@ -31,6 +31,11 @@ import "strings"
 		target: "package"
 		builds: ["wasm", "dist", "icu"]
 	}
+	"duckdb-workerd": {
+		dir:    "packages/duckdb-workerd"
+		target: "package"
+		builds: ["core", "wasm", "dist"]
+	}
 }
 
 // A pin is an image a release pushed to Docker Hub, by version and digest. The
@@ -45,3 +50,7 @@ import "strings"
 // The published pglite-workerd image that packages/pglite-workerd's `build`
 // verb and pronto's edge release pull by digest.
 #PgliteWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-pglite-workerd:") & "bonitao/mecha-pglite-workerd:0.42.0@sha256:427c0de60f6d76ff2b06d387c689467b7697b35dcbc84e978b4dbf9af9e2a249"
+
+// The published duckdb-workerd image that packages/duckdb-workerd's `build`
+// verb and pronto's edge compute bundler pull by digest.
+#DuckdbWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-duckdb-workerd:") & "bonitao/mecha-duckdb-workerd:0.42.0@sha256:b008336d0bf52e43913f00f1dc3e47275ebb0d502b86ae564db6c7aa4ba33c62"

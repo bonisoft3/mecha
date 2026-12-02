@@ -1,7 +1,7 @@
 import { DurableObject } from 'cloudflare:workers'
 import { PagedExecution } from '../../compute-snapshot/src/execution.ts'
 import { executionDatabase } from '../../mecha-edge/src/execution-host.ts'
-import { createDuckDB } from '../.build/duckdb/runtime.js'
+import { createDuckDB } from '../dist/runtime.js'
 
 export class CrashFixture extends DurableObject {
   instance = crypto.randomUUID()
@@ -9,7 +9,7 @@ export class CrashFixture extends DurableObject {
   async fetch(request) {
     const action = new URL(request.url).pathname.split('/').pop()
     if (action === 'abort') this.ctx.abort('Deliberate DuckDB durability test')
-    this.db ??= await createDuckDB(this.env.ASSETS, {
+    this.db ??= await createDuckDB({
       storage: this.ctx.storage.sql, memoryLimit: '32MB', maxDatabaseBytes: 32_000_000, maxTemporaryBytes: 32_000_000,
     })
     if (action.startsWith('rotation-')) {

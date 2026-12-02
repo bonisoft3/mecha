@@ -29,7 +29,7 @@ function connectionFacade(connection, runtime, check, onClose) {
 }
 
 /** SQL, file IO and connection lifecycle are synchronous after initialization. */
-export function createDuckDB(assets, { storage, path = '/database.duckdb', temporaryDirectory = '/tmp',
+export function createDuckDB({ storage, path = '/database.duckdb', temporaryDirectory = '/tmp',
   maxDatabaseBytes, maxTemporaryBytes, memoryLimit = storage ? '32MB' : '64MB' } = {}) {
   if (!/^\d+(?:MB|GB)$/.test(memoryLimit)) throw new Error('Invalid DuckDB memory limit')
   if (storage) {
@@ -40,19 +40,13 @@ export function createDuckDB(assets, { storage, path = '/database.duckdb', tempo
   let filesystem
   const ready = initialization.then(async () => {
     if (poisonedInitialization) throw poisonedInitialization.error
-    const bytes = await Promise.all(['json', 'icu'].map(async (name) => {
-      const response = await assets.fetch(`https://assets.invalid/${name}.bin`)
-      if (!response.ok) throw new Error(`Missing bundled DuckDB ${name}: ${response.status}`)
-      return response.arrayBuffer()
-    }))
-    duckdb.setExtensions(...bytes)
     const runtime = duckdb.createWorkerdRuntime()
     if (storage) {
       filesystem = new SqliteFilesystem(storage, { path, temporaryDirectory, maxDatabaseBytes, maxTemporaryBytes })
       filesystem.install(runtime)
     }
     const db = await duckdb.createDuckDB(
-      { mvp: { mainModule: 'unused' }, eh: { mainModule: 'unused' } },
+      { base: { mainModule: 'unused' } },
       new duckdb.VoidLogger(), runtime,
     )
     db.instantiateWasm = (imports, success) => {
@@ -68,11 +62,10 @@ export function createDuckDB(assets, { storage, path = '/database.duckdb', tempo
       await db.instantiate()
       installHeapStrings(db.mod)
       configure = () => {
-        if (storage) db.open({ path, accessMode: 3, maximumThreads: 1, useDirectIO: true })
+        if (storage) db.open({ path, temporaryDirectory, accessMode: 3, maximumThreads: 1, useDirectIO: true })
         const connection = db.connect()
         try {
-          connection.query(`LOAD '/json.duckdb_extension.wasm'; LOAD '/icu.duckdb_extension.wasm';
-          SET autoinstall_known_extensions=false; SET autoload_known_extensions=false;
+          connection.query(`SET autoinstall_known_extensions=false; SET autoload_known_extensions=false;
           ${storage ? `SET temp_directory='${temporaryDirectory}'; SET max_temp_directory_size='${maxTemporaryBytes}B'; SET disabled_optimizers='window_self_join'; SET checkpoint_threshold='1MB';` : ''}
           SET enable_external_access=false; SET preserve_insertion_order=${storage ? 'false' : 'true'};
           SET TimeZone='UTC'; SET memory_limit='${memoryLimit}'; SET threads=1;`)

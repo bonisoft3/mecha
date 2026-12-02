@@ -23,11 +23,9 @@ Deno.test('initialization is serialized and synchronous calls restore an initial
   let secondStarted!: () => void
   const started = new Promise<void>((resolve) => { secondStarted = resolve })
   const suspended = new Promise<void>((resolve) => { releaseSecond = resolve })
-  let assetsReads = 0
   globals.duckdbWorkerdFixture = {
     duckdb: {
       VoidLogger: class {},
-      setExtensions() {},
       createWorkerdRuntime: () => ({ id: ++nextId }),
       createDuckDB(_bundles: unknown, _logger: unknown, runtime: { id: number }) {
         created.push(runtime.id)
@@ -53,15 +51,14 @@ Deno.test('initialization is serialized and synchronous calls restore an initial
     wasm: null,
   }
   const { createDuckDB } = await fixtureRuntime(globals.duckdbWorkerdFixture, 'serialized initialization')
-  const assets = { fetch() { assetsReads++; return Promise.resolve(new Response(new Uint8Array(1))) } }
   try {
-    const first = await createDuckDB(assets)
+    const first = await createDuckDB()
     assert.equal(globals.DUCKDB_RUNTIME, marker)
     const connection = first.connect()
     const statement = connection.prepare('select ?')
-    const second = createDuckDB(assets)
+    const second = createDuckDB()
     await started
-    const third = createDuckDB(assets)
+    const third = createDuckDB()
     const initializingRuntime = globals.DUCKDB_RUNTIME
     assert.equal(connection.query('select 1'), 1)
     assert.equal(statement.query(42), 1)
@@ -72,7 +69,6 @@ Deno.test('initialization is serialized and synchronous calls restore an initial
     assert.equal(first.memoryBytes, 3)
     assert.equal(globals.DUCKDB_RUNTIME, initializingRuntime)
     assert.deepEqual(created, [1, 2])
-    assert.equal(assetsReads, 4)
     releaseSecond()
     const [b, c] = await Promise.all([second, third])
     assert.equal(b.connect().query('select 2'), 2)
@@ -86,51 +82,52 @@ Deno.test('initialization is serialized and synchronous calls restore an initial
   }
 })
 
-Deno.test('an asset failure releases queued initialization but a partial engine failure poisons it', async () => {
+Deno.test('preflight failure releases queued initialization while partial engine failure poisons it', async () => {
   const previous = globals.DUCKDB_RUNTIME
   try {
-    for (const failureStage of ['assets', 'engine']) {
-      let assetReads = 0
-      let engineStarts = 0
-      const failure = new Error('partial engine initialization')
+    for (const failureStage of ['preflight', 'engine'] as const) {
+      let instantiates = 0
+      const engineFailure = new Error('partial engine initialization')
       const connection = { query() {}, close() {} }
       const fixture = {
         wasm: null,
         duckdb: {
           VoidLogger: class {},
-          setExtensions() {},
           createWorkerdRuntime: () => ({}),
           createDuckDB: () => ({
             instantiate() {
-              engineStarts++
-              if (failureStage === 'engine') throw failure
+              instantiates++
+              if (failureStage === 'engine') throw engineFailure
             },
             connect: () => connection,
             mod: { HEAPU8: new Uint8Array(3) },
           }),
         },
+        SqliteFilesystem: class {
+          calls = 0
+          install() {
+            this.calls++
+            if (failureStage === 'preflight' && this.calls === 1) throw new Error('preflight boom')
+          }
+          release() {}
+        },
       }
       const { createDuckDB } = await fixtureRuntime(fixture, `failed ${failureStage}`)
-      const assets = { fetch() {
-        assetReads++
-        return Promise.resolve(failureStage === 'assets' && assetReads === 1
-          ? new Response(null, { status: 503 })
-          : new Response(new Uint8Array(1)))
-      } }
-      const first = createDuckDB(assets)
-      const queued = createDuckDB(assets)
-      if (failureStage === 'assets') {
-        await assert.rejects(() => first, /Missing bundled DuckDB json: 503/)
+      if (failureStage === 'preflight') {
+        const storage = { exec() {} }
+        const first = createDuckDB({ storage, maxDatabaseBytes: 1024, maxTemporaryBytes: 1024 })
+        const queued = createDuckDB()
+        await assert.rejects(() => first, /preflight boom/)
         const db = await queued
         assert.equal(db.memoryBytes, 3)
-        assert.equal(engineStarts, 1)
-        assert.equal(assetReads, 4)
+        assert.equal(instantiates, 1)
       } else {
-        await assert.rejects(() => first, (error) => error === failure)
-        await assert.rejects(() => queued, (error) => error === failure)
-        await assert.rejects(() => createDuckDB(assets), (error) => error === failure)
-        assert.equal(engineStarts, 1)
-        assert.equal(assetReads, 2)
+        const first = createDuckDB()
+        const queued = createDuckDB()
+        await assert.rejects(() => first, (error) => error === engineFailure)
+        await assert.rejects(() => queued, (error) => error === engineFailure)
+        await assert.rejects(() => createDuckDB(), (error) => error === engineFailure)
+        assert.equal(instantiates, 1)
       }
       assert.equal(globals.DUCKDB_RUNTIME, previous)
     }

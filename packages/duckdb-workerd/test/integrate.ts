@@ -18,7 +18,8 @@ const process = new Deno.Command(wrangler, {
   env, stdout: 'piped', stderr: 'inherit',
 }).spawn()
 const reader = process.stdout.pipeThrough(new TextDecoderStream()).getReader()
-const timer = setTimeout(() => process.kill('SIGTERM'), 60_000)
+// Cold WASM init plus the 2.5M-row spill and crash-recovery restarts exceed 60s under CI load.
+const timer = setTimeout(() => process.kill('SIGTERM'), 180_000)
 try {
   let output = ''
   while (!output.includes('Ready on')) {

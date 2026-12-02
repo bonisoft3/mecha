@@ -1,5 +1,5 @@
 import { DurableObject } from 'cloudflare:workers'
-import { createDuckDB } from '../.build/duckdb/runtime.js'
+import { createDuckDB } from '../dist/runtime.js'
 import { PagedQuery } from '../../mecha-edge/src/paged-query.ts'
 
 function equal(actual, expected) {
@@ -14,13 +14,13 @@ export class DiskFixture extends DurableObject {
       return this.ctx.storage.sql.exec(sql, ...bindings)
     } }
     const options = { storage, maxDatabaseBytes: 256_000_000, maxTemporaryBytes: 512_000_000 }
-    const db = await createDuckDB(this.env.ASSETS, options)
+    const db = await createDuckDB(options)
     const rows = (connection, sql) => connection.query(sql).toArray().map((row) => row.toJSON())
     let connection = db.connect()
     const heaps = []
     try {
       let excluded = false
-      try { await createDuckDB(this.env.ASSETS, options) }
+      try { await createDuckDB(options) }
       catch (error) { if (!String(error).includes('already has an open runtime')) throw error; excluded = true }
       equal(excluded, true)
       connection.query('CREATE TABLE streamed(id INTEGER, payload VARCHAR)')
@@ -64,12 +64,12 @@ export class DiskFixture extends DurableObject {
       try { await paged.append({ ...chunk, rows: [{ value: '4' }, { value: '3' }] }) }
       catch (error) { if (!String(error).includes('replay differs')) throw error; replayRejected = true }
       equal(replayRejected, true)
-      paged.materialize('total')
+      await paged.materialize('total')
       equal(paged.read('total').rows[0].total, 5)
-      paged.materialize('boundary')
+      await paged.materialize('boundary')
       equal(paged.read('boundary').rows[0].v.length, 262134)
       equal(paged.read('boundary').done, true)
-      paged.materialize('oversized')
+      await paged.materialize('oversized')
       let oversizedRejected = false
       try { paged.read('oversized') }
       catch (error) { if (!String(error).includes('row exceeds byte limit')) throw error; oversizedRejected = true }

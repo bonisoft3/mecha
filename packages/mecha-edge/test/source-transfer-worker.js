@@ -5,7 +5,7 @@ export class Source extends DurableObject {
 	db;
 	query;
 	async fetch(req) {
-		this.db ??= await createDuckDB(this.env.ASSETS, {
+		this.db ??= await createDuckDB({
 			storage: {
 				exec: (sql, ...args) => this.ctx.storage.sql.exec(sql, ...args),
 			},

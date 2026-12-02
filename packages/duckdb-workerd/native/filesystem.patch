@@ -10,6 +10,30 @@
      /// Move Constructor
      explicit BufferedFileHandle(BufferedFileHandle &&) = delete;
      /// Destructor
+@@ -59,6 +59,8 @@
+     LightMutex directory_mutex_;
+     /// The files that are passed through
+     std::unordered_map<std::string, FileConfig> file_configs_;
++    /// Bypass the page buffer for all files opened on this filesystem
++    bool force_direct_io_ = false;
+ 
+     /// Patch a filename.
+     /// TODO(ankoh) This is a temporary workaround until we can disable writes to .tmp files.
+@@ -73,10 +75,13 @@
+     BufferedFileSystem(const BufferedFileSystem &other)
+         : file_page_buffer_(other.file_page_buffer_),
+           filesystem_(other.filesystem_),
+-          file_configs_(other.file_configs_) {}
++          file_configs_(other.file_configs_),
++          force_direct_io_(other.force_direct_io_) {}
+     /// Destructor
+     virtual ~BufferedFileSystem() {}
+ 
++    /// Force direct I/O for every file opened through this filesystem
++    void SetForceDirectIO(bool force_direct_io) { force_direct_io_ = force_direct_io; }
+     /// Pass through a file
+     void RegisterFile(std::string_view file, FileConfig config = {.force_direct_io = false});
+     /// Try to drop a file
 --- a/lib/include/duckdb/web/io/file_page_defaults.h
 +++ b/lib/include/duckdb/web/io/file_page_defaults.h
 @@ -7,7 +7,7 @@
@@ -34,16 +58,6 @@
                file_(file),
                readahead_(nullptr),
                position_(0) {
---- a/lib/js-stubs.js
-+++ b/lib/js-stubs.js
-@@ -67,6 +67,7 @@
-     duckdb_web_fs_file_exists: function (path, pathLen) {
-         return globalThis.DUCKDB_RUNTIME.checkFile(Module, path, pathLen);
-     },
-+    duckdb_web_fs_file_remove__sig: 'vpi',
-     duckdb_web_fs_file_remove: function (path, pathLen) {
-         return globalThis.DUCKDB_RUNTIME.removeFile(Module, path, pathLen);
-     },
 --- a/lib/src/io/buffered_filesystem.cc
 +++ b/lib/src/io/buffered_filesystem.cc
 @@ -42,8 +42,8 @@
@@ -57,7 +71,19 @@
        file_ref_(std::move(file_buffers)),
        file_position_(0) {}
  
-@@ -99,7 +99,9 @@
+@@ -92,16 +92,18 @@
+     // Bypass the buffering? OPFS files always do: their access handles write through, and the file may be
+     // moved into place between queries. js_buffer:// files are memory already, DuckDB's spilled blocks among them
+     auto iter = file_configs_.find(path);
+-    if (flags.DirectIO() || (iter != file_configs_.end() && iter->second.force_direct_io) ||
++    if (force_direct_io_ || flags.DirectIO() || (iter != file_configs_.end() && iter->second.force_direct_io) ||
+         path.rfind("opfs://", 0) == 0 || path.rfind("js_buffer://", 0) == 0) {
+         return filesystem_.OpenFile(path, flags, opener);
+     }
+ 
+     // Open in page buffer
+     auto file = file_page_buffer_->OpenFile(std::string_view{path}, flags, opener);  // XXX compression?
+     if (!file) {
          return nullptr;
      }
  
@@ -66,8 +92,6 @@
 +    if (flags.OpenForAppending()) handle->file_position_ = handle->GetFile()->GetSize();
 +    return handle;
  }
- 
- /// Read exactly nr_bytes from the specified location in the file. Fails if nr_bytes could not be read.
 @@ -242,7 +244,9 @@
  /// Remove a file from disk
  void BufferedFileSystem::RemoveFile(const std::string &raw_filename, optional_ptr<FileOpener> opener) {
@@ -81,30 +105,20 @@
  
 --- a/lib/src/io/file_page_buffer.cc
 +++ b/lib/src/io/file_page_buffer.cc
-@@ -637,8 +637,10 @@
+@@ -637,6 +637,7 @@
      auto file_guard = Lock(Exclusive);
      // Open the file with the new flags first
      auto new_handle = buffer_.filesystem->OpenFile(file_->path, flags);
 +    if (!new_handle) throw duckdb::IOException("Cannot reopen file: %s", file_->path.c_str());
      // Swap the file handles
      std::swap(new_handle, file_->handle);
-+    file_->file_flags = flags;
+     file_->file_flags = flags;
  }
  
  /// Buffers a file at a path.
 --- a/lib/src/io/web_filesystem.cc
 +++ b/lib/src/io/web_filesystem.cc
-@@ -121,6 +121,9 @@
-     infos.handles.erase(file_id);
- });
- RT_FN(void duckdb_web_fs_file_drop_file(const char *fileName, size_t pathLen), {});
-+RT_FN(void duckdb_web_fs_file_remove(const char *path, size_t pathLen), {
-+    NATIVE_FS->RemoveFile(std::string{path, pathLen});
-+});
- RT_FN(void duckdb_web_fs_file_truncate(size_t file_id, double new_size), { GetOrOpen(file_id).Truncate(new_size); });
- RT_FN(time_t duckdb_web_fs_file_get_last_modified_time(size_t file_id), {
-     auto &file = GetOrOpen(file_id);
-@@ -646,7 +649,7 @@
+@@ -695,7 +695,7 @@
      } else {
          file = iter->second;
      }
@@ -113,7 +127,7 @@
  
      // Lock the file
      fs_guard.unlock();
-@@ -733,6 +736,10 @@
+@@ -783,6 +783,10 @@
          }
      }
  
@@ -124,12 +138,11 @@
      // Build the handle
      return handle;
  }
-@@ -1005,7 +1012,29 @@
-     return duckdb_web_fs_file_exists(filename.c_str(), filename.size());
+@@ -1129,11 +1133,29 @@
+     return RT_CALL(duckdb_web_fs_file_exists, filename.c_str(), filename.size());
  }
  /// Remove a file from disk
--void WebFileSystem::RemoveFile(const std::string &filename, optional_ptr<FileOpener> opener) {}
-+void WebFileSystem::RemoveFile(const std::string &filename, optional_ptr<FileOpener> opener) {
+ void WebFileSystem::RemoveFile(const std::string &filename, optional_ptr<FileOpener> opener) {
 +    std::shared_ptr<WebFile> file;
 +    {
 +        std::unique_lock<LightMutex> fs_guard{fs_mutex_};
@@ -141,7 +154,9 @@
 +            }
 +        }
 +    }
-+    duckdb_web_fs_file_remove(filename.c_str(), filename.size());
+     RT_CALL(duckdb_web_fs_file_remove, filename.c_str(), filename.size());
+-    // The registration goes with the file, unless it is still open
+-    TryDropFile(filename);
 +    if (file) {
 +        std::unique_lock<SharedMutex> file_guard{file->file_mutex_};
 +        InvalidateReadAheads(file->file_id_, file_guard);
@@ -151,7 +166,54 @@
 +        files_by_id_.erase(file->file_id_);
 +    }
 +    IncrementCacheEpoch();
-+}
+ }
  
  /// Sync a file handle to disk
  void WebFileSystem::FileSync(duckdb::FileHandle &handle) {
+--- a/lib/src/webdb.cc
++++ b/lib/src/webdb.cc
+@@ -15,7 +15,7 @@
+ #include <string_view>
+ #include <unordered_map>
+ 
+-#include "../../third_party/mbedtls/include/mbedtls_wrapper.hpp"
++#include "mbedtls_wrapper.hpp"
+ #include "duckdb.hpp"
+ #include "duckdb/common/arrow/arrow.hpp"
+ #include "duckdb/common/arrow/arrow_converter.hpp"
+@@ -81,6 +81,8 @@
+ #include "rapidjson/writer.h"
+ 
+ extern "C" int32_t duckdb_extension_core_functions_describe(duckdb_extension_descriptor* descriptor);
++extern "C" int32_t duckdb_extension_json_describe(duckdb_extension_descriptor* descriptor);
++extern "C" int32_t duckdb_extension_icu_describe(duckdb_extension_descriptor* descriptor);
+ extern "C" int32_t duckdb_extension_nanoarrow_describe(duckdb_extension_descriptor* descriptor);
+ extern "C" int32_t duckdb_extension_httplib_describe(duckdb_extension_descriptor* descriptor);
+ 
+@@ -92,6 +94,8 @@
+ struct StaticExtensionsInit {
+     StaticExtensionsInit() {
+         duckdb_register_static_extension(duckdb_extension_core_functions_describe);
++        duckdb_register_static_extension(duckdb_extension_json_describe);
++        duckdb_register_static_extension(duckdb_extension_icu_describe);
+         duckdb_register_static_extension(duckdb_extension_nanoarrow_describe);
+         duckdb_register_static_extension(duckdb_extension_httplib_describe);
+     }
+@@ -1169,18 +1173,8 @@
+             db_config.SetOptionByName("secret_directory", duckdb::Value(home + "/.duckdb/stored_secrets"));
+         }
+         db_config.options.custom_user_agent = config_->custom_user_agent;
+-        // FIXME: use_direct_io is no longer a database-wide option in DuckDB v2.0 (now ATTACH ... (IO_MODE)),
+-        // config_->use_direct_io is currently ignored
++        buffered_fs_ptr->SetForceDirectIO(config_->use_direct_io);
+         auto db = make_shared_ptr<duckdb::DuckDB>(config_->path, &db_config);
+-#ifndef WASM_LOADABLE_EXTENSIONS
+-        duckdb_web_parquet_init(db.get());
+-#if defined(DUCKDB_JSON_EXTENSION)
+-        duckdb_web_json_init(db.get());
+-#endif
+-#if defined(DUCKDB_TPCH_EXTENSION)
+-        duckdb_web_tpch_init(db.get());
+-#endif
+-#endif  // WASM_LOADABLE_EXTENSIONS
+         RegisterCustomExtensionOptions(db);

@@ -1,14 +1,51 @@
 say:
+  # Export the published static-link package to dist/.
   build:
-    do: "deno check --frozen build.ts test/*_test.ts test/integrate.ts"
+    rulemap:
+      builtin:
+        stop: true
+        cmds:
+          - do: |
+              cd .bayt; rm -rf ../dist
+              with-env {BUILDX_BAKE_ENTITLEMENTS_FS: "0"} {
+                ^docker buildx bake --allow=fs.read=.. --allow=fs.write=../dist -f compose.yaml --set 'pull.output=type=local,dest=../dist' pull
+              }
+              rm -rf ../dist/.bayt
+      source:
+        platform: source
+        stop: true
+        cmds:
+          - do: |
+              cd .bayt; rm -rf ../dist
+              let arch = $nu.os-info.arch
+              if $arch == 'x86_64' or $arch == 'amd64' {
+                mut flags = [--allow=fs.read=.. --allow=fs.write=../dist -f compose.yaml --set 'package.output=type=local,dest=../dist']
+                for spec in ($env.CACHE_FROM? | default '' | lines | where ($it | is-not-empty)) { $flags = ($flags | append [--set $'*.cache-from=($spec)']) }
+                for spec in ($env.CACHE_TO? | default '' | lines | where ($it | is-not-empty)) { $flags = ($flags | append [--set $'*.cache-to=($spec)']) }
+                let bake_flags = $flags
+                with-env {BUILDX_BAKE_ENTITLEMENTS_FS: "0"} { ^docker buildx bake ...$bake_flags package }
+              } else if $arch == 'aarch64' or $arch == 'arm64' {
+                let project = ($env.DEPOT_PROJECT_ID? | default '')
+                if ($project | is-empty) { error make { msg: 'DEPOT_PROJECT_ID must be set to bake linux/amd64 on Depot' } }
+                let plan = (with-env {BUILDX_BAKE_ENTITLEMENTS_FS: "0"} {
+                  ^docker buildx bake --allow=fs.read=.. --allow=fs.write=../dist -f compose.yaml --set 'package.output=type=local,dest=../dist' --print package
+                } | complete)
+                if $plan.exit_code != 0 { error make { msg: $plan.stderr } }
+                $plan.stdout | ^depot bake --project $project --build-platform linux/amd64 --progress plain --set '*.platform=linux/amd64' -f - package
+              } else {
+                error make { msg: $'Unsupported build host architecture: ($arch)' }
+              }
+              rm -rf ../dist/.bayt
   lint:
     rulemap:
       duckdb:
         priority: -1
         stop: true
         cmds:
-          - do: "deno lint build.ts native src test"
+          - do: "mise exec -- deno lint build.ts native src test"
   test:
-    do: "deno test --frozen -A test/*_test.ts"
+    do: |
+      mise exec -- deno check --frozen build.ts native/dist.ts test/*_test.ts test/integrate.ts
+      mise exec -- deno test --frozen -A test/*_test.ts
   integrate:
     do: "mise exec -- deno run --frozen -A test/integrate.ts"

@@ -142,3 +142,20 @@ export function subsetPositions(where: string): number[] {
 export const SUBSET_ORDER = /^"[^"]+"( (ASC|DESC))?( NULLS (FIRST|LAST))?(,"[^"]+"( (ASC|DESC))?( NULLS (FIRST|LAST))?)*$/;
 /** A subset's `limit`: a count. */
 export const SUBSET_LIMIT = /^[0-9]+$/;
+
+/** Postgres catalog check admitting subjectless `PUBLIC_WHERE` reads only on
+ * floored tables where `anon` holds `SELECT` and an unconditional permissive
+ * `FOR SELECT TO anon` (or `PUBLIC`) policy `USING (true)`. */
+export const ANON_PUBLIC_SHAPE_SQL = `
+  SELECT CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN
+    coalesce(public.has_scope(to_regclass('public.' || $1)), false)
+    AND coalesce(has_table_privilege('anon', to_regclass('public.' || $1), 'SELECT'), false)
+    AND EXISTS (
+      SELECT 1 FROM pg_catalog.pg_policy p
+      WHERE p.polrelid = to_regclass('public.' || $1)
+        AND p.polpermissive
+        AND p.polcmd IN ('r', '*')
+        AND ((SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'anon') = ANY(p.polroles) OR 0::oid = ANY(p.polroles))
+        AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
+    )
+  ELSE false END AS admitted`;

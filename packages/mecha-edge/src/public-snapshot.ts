@@ -39,14 +39,14 @@ export async function publicSnapshot<T>(
     generations.set(db, generation)
   }
   const result = await db.transaction(async tx => {
-    // No subject and no session lookup: policies see exactly the public scope.
+    // No subject and no session lookup: policies see anon with the public scope alone.
     const [, { rows }] = await tx.exec(`
       SET TRANSACTION ISOLATION LEVEL REPEATABLE READ, READ ONLY;
       SELECT pg_current_snapshot()::text AS revision,
-             set_config('request.jwt.claims', '{"role":"app_user"}', true),
+             set_config('request.jwt.claims', '{"role":"anon"}', true),
              set_config('app.scopes', 'public:', true);
       ${priority === 'low' ? "SET LOCAL work_mem = '1MB';" : ''}
-      SET LOCAL ROLE app_user;
+      SET LOCAL ROLE anon;
     `) as [unknown, { rows: { revision: string }[] }]
     const revision = JSON.stringify([generation, rows[0].revision])
     let active = true
@@ -56,7 +56,7 @@ export async function publicSnapshot<T>(
       if (!active) throw new Error('snapshot is closed')
       if (!/^\/[A-Za-z_][A-Za-z0-9_]*(\?|$)/.test(path)) throw new Error('invalid snapshot read path')
       const run = async () => {
-        const response = await readRest(tx, new Request('https://snapshot.invalid' + path), schema, db)
+        const response = await readRest(tx, new Request('https://snapshot.invalid' + path), schema, db, 'anon')
         if (!response.ok) throw new Error(`snapshot read ${response.status}: ${await response.text()}`)
         return await response.json() as unknown[]
       }
@@ -68,7 +68,7 @@ export async function publicSnapshot<T>(
     }
     const readMany = (paths: string[]): Promise<unknown[][]> => {
       if (!active) throw new Error('snapshot is closed')
-      const pending = chain.then(() => readRestBatch(tx, paths, schema, db))
+      const pending = chain.then(() => readRestBatch(tx, paths, schema, db, 'anon'))
       chain = pending.then(() => undefined, () => undefined)
       reads.push(pending.then(() => undefined, error => ({ error })))
       return pending

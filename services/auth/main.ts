@@ -14,6 +14,7 @@ import {
   verifyJwt as verify,
 } from "./jwt.ts";
 import {
+  ANON_PUBLIC_SHAPE_SQL,
   isSubsetWhere,
   PUBLIC_WHERE,
   SHAPE_FIXED_PARAMS,
@@ -216,6 +217,12 @@ async function bearerClaims(req: Request): Promise<Record<string, unknown> | nul
   return await verifyJwt(auth.slice("Bearer ".length));
 }
 
+async function isAnonPublicTable(table: string): Promise<boolean> {
+  if (!validTable(table)) return false;
+  const rows = await sql.unsafe<{ admitted: boolean }[]>(ANON_PUBLIC_SHAPE_SQL, [table]);
+  return Boolean(rows[0]?.admitted);
+}
+
 // A request's subject: a session's claims, no claims when no token was sent,
 // and refused when a token was sent and is not a session.
 type Subject = { claims: Record<string, unknown> | null } | "refused";
@@ -356,10 +363,11 @@ const subsetError = (param: string, message: string) =>
 // URI arrive in X-Forwarded-Method and X-Forwarded-Uri, and every parameter
 // that decides reach is compared.
 async function shapeVerify(req: Request): Promise<Response> {
-  const claims = await bearerClaims(req);
-  // A session stands for its own public shapes (jwt.ts's PUBLIC_WHERE); any
-  // other `where` is a minted token's.
-  if (!claims || (claims.typ !== "shape" && !isSession(claims))) return jsonError(401, "invalid shape token");
+  const authHeader = req.headers.get("authorization");
+  const claims = authHeader ? await bearerClaims(req) : null;
+  // Invalid or expired tokens are always refused 401; absent Authorization may
+  // still read public `anon`-selectable shapes with `PUBLIC_WHERE`.
+  if (authHeader && (!claims || (claims.typ !== "shape" && !isSession(claims)))) return jsonError(401, "invalid shape token");
 
   if (req.headers.get("x-forwarded-method") !== "GET") return jsonError(403, "method not allowed");
   const forwarded = req.headers.get("x-forwarded-uri");
@@ -400,9 +408,14 @@ async function shapeVerify(req: Request): Promise<Response> {
   const get = (key: string) => params.get(key)?.[0] ?? null;
   // A missing parameter is not a matching one. `??` would let an absent `where`
   // read as authorized against a claim that named a predicate.
-  if (claims.typ === "shape") {
-    if (get("table") !== claims.table) return jsonError(403, "table not authorized");
-    if (get("where") !== claims.where) return jsonError(403, "where not authorized");
+  if (!authHeader) {
+    const table = get("table");
+    if (!validTable(table) || get("where") !== PUBLIC_WHERE || !(await isAnonPublicTable(table))) {
+      return jsonError(401, "invalid shape token");
+    }
+  } else if (claims!.typ === "shape") {
+    if (get("table") !== claims!.table) return jsonError(403, "table not authorized");
+    if (get("where") !== claims!.where) return jsonError(403, "where not authorized");
   } else {
     if (!validTable(get("table"))) return jsonError(403, "table not authorized");
     if (get("where") !== PUBLIC_WHERE) return jsonError(403, "where not authorized");

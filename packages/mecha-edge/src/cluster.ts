@@ -17,7 +17,7 @@ import {
   signJwt,
   verifyJwt,
 } from '../../../services/auth/jwt.ts'
-import { PUBLIC_WHERE, shapeWhere } from '../../../services/auth/where.ts'
+import { ANON_PUBLIC_SHAPE_SQL, PUBLIC_WHERE, shapeWhere } from '../../../services/auth/where.ts'
 import type { Provider } from '../../../services/auth/oidc.ts'
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from '../../../services/auth/schema.ts'
 import { createDrains, type Drain, type Drains } from '../../mecha-browser/drains.ts'
@@ -99,6 +99,9 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   let shapes: Awaited<ReturnType<typeof createShapes>>
   let shapesReady: Promise<void> | undefined
   const publicCache = new Map<string, boolean>()
+  const anonPublicCache = new Map<string, boolean>()
+  const anonPublicShapeCache = new Map<string, boolean>()
+  const shapeTableSet = new Set(cfg.tables)
   // services/auth/main.ts's tableScope: every base table the relation reaches
   // has scope_id generated as the literal 'public:' with no inheriting child.
   const warmPublicCache = async (tables: string[]) => {
@@ -140,6 +143,51 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
       [tables, "'public:'::text"],
     )
     for (const row of rows) publicCache.set(row.name, row.p)
+  }
+  const warmAnonPublicCache = async (table: string): Promise<boolean> => {
+    const { rows } = await db.query<{ exists: boolean; admitted: boolean }>(
+      `WITH RECURSIVE deps(oid) AS (
+        SELECT to_regclass('public.' || $1)::oid
+        UNION
+        SELECT d.refobjid
+        FROM deps
+        JOIN pg_catalog.pg_rewrite r ON r.ev_class = deps.oid
+        JOIN pg_catalog.pg_depend d ON d.classid = 'pg_catalog.pg_rewrite'::regclass
+          AND d.objid = r.oid
+          AND d.refclassid = 'pg_catalog.pg_class'::regclass
+          AND d.refobjid <> deps.oid
+        WHERE deps.oid IS NOT NULL
+      )
+      SELECT
+        to_regclass('public.' || $1) IS NOT NULL AS exists,
+        CASE WHEN EXISTS (SELECT 1 FROM pg_catalog.pg_roles WHERE rolname = 'anon') THEN (
+          to_regclass('public.' || $1) IS NOT NULL
+          AND coalesce(has_table_privilege('anon', to_regclass('public.' || $1), 'SELECT'), false)
+          AND NOT EXISTS (
+            SELECT 1 FROM deps
+            LEFT JOIN pg_catalog.pg_class c ON c.oid = deps.oid
+            WHERE c.oid IS NULL
+              OR c.relkind NOT IN ('r', 'v')
+              OR NOT coalesce(has_table_privilege('anon', c.oid, 'SELECT'), false)
+              OR (c.relkind = 'r' AND NOT (
+                coalesce(public.has_scope(c.oid), false)
+                AND EXISTS (
+                  SELECT 1 FROM pg_catalog.pg_policy p
+                  WHERE p.polrelid = c.oid
+                    AND p.polpermissive
+                    AND p.polcmd IN ('r', '*')
+                    AND ((SELECT oid FROM pg_catalog.pg_roles WHERE rolname = 'anon') = ANY(p.polroles) OR 0::oid = ANY(p.polroles))
+                    AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
+                )
+              ))
+          )
+        ) ELSE false END AS admitted`,
+      [table],
+    )
+    const exists = Boolean(rows[0]?.exists)
+    const admitted = Boolean(rows[0]?.admitted)
+    if (exists) anonPublicCache.set(table, admitted)
+    return admitted
   }
   let authTablesReady: Promise<void> | undefined
   // The passkeys and identity links live in mecha_auth, as the host auth
@@ -198,6 +246,21 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     const warmed = publicCache.get(table)
     if (warmed === undefined) throw new Error(`public cache did not warm ${table}`)
     return warmed
+  }
+  const anonPublicTable = async (table: string): Promise<boolean> => {
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(table)) return false
+    const hit = anonPublicCache.get(table)
+    if (hit !== undefined) return hit
+    return await warmAnonPublicCache(table)
+  }
+  const anonPublicShape = async (table: string): Promise<boolean> => {
+    if (!/^[a-z_][a-z0-9_]{0,62}$/.test(table) || !shapeTableSet.has(table)) return false
+    const hit = anonPublicShapeCache.get(table)
+    if (hit !== undefined) return hit
+    const { rows } = await db.query<{ admitted: boolean }>(ANON_PUBLIC_SHAPE_SQL, [table])
+    const admitted = Boolean(rows[0]?.admitted)
+    anonPublicShapeCache.set(table, admitted)
+    return admitted
   }
   const scopesOf = async (sub: string) => (await db.query<{ s: string[] }>('SELECT subject_scopes($1) AS s', [sub])).rows[0].s
 
@@ -275,8 +338,16 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   // client must send, compared by equality. What a request reaches is the
   // subject's scopes now, read where the log is filtered.
   async function shape(req: Request): Promise<Response> {
-    const claims = await bearer(req)
+    const authHeader = req.headers.get('authorization')
     const p = new URL(req.url).searchParams
+    if (!authHeader) {
+      const table = p.get('table')
+      if (!table || !shapes.has(table) || p.get('where') !== PUBLIC_WHERE || !(await serialize(() => anonPublicShape(table)))) {
+        return json(401, { error: 'invalid shape token' })
+      }
+      return shapes.serve(req, () => Promise.resolve(['public:']))
+    }
+    const claims = await bearer(req)
     // A session stands for its own public shapes, as the auth service's gate admits them.
     if (isSession(claims)) {
       const table = p.get('table')
@@ -294,12 +365,12 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     return shapes.serve(req, reachOf)
   }
 
-  async function isPublicRead(table: string, search: URLSearchParams): Promise<boolean> {
-    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table) || !(await publicOnly(table))) return false
+  async function isPublicReadWith(check: (table: string) => Promise<boolean>, table: string, search: URLSearchParams): Promise<boolean> {
+    if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(table) || !(await check(table))) return false
     if (!(search.get('select') ?? '').includes('(')) return true
     try {
       const plan = await planRead(db, table, search, cfg.schema)
-      return !plan.computed && (await Promise.all(plan.tables.map(publicOnly))).every(Boolean)
+      return !plan.computed && (await Promise.all(plan.tables.map(check))).every(Boolean)
     } catch (e) {
       if (e instanceof ReadQueryError) return false
       throw e
@@ -307,9 +378,10 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   }
 
   async function crud(req: Request): Promise<Response> {
-    const claims = await session(req)
-    if (!claims || !(await live(claims))) return json(401, { error: 'invalid token' })
-    const sub = claims.sub as string
+    const authHeader = req.headers.get('authorization')
+    const claims = authHeader ? await session(req) : null
+    if (authHeader && (!claims || !(await live(claims)))) return json(401, { error: 'invalid token' })
+    if (!authHeader && req.method !== 'GET' && req.method !== 'HEAD') return json(401, { error: 'invalid token' })
     const u = new URL(req.url)
     u.pathname = u.pathname.replace(/^\/crud/, '')
     const table = u.pathname.split('/').filter(Boolean)[0] ?? ''
@@ -321,12 +393,25 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     if (req.method === 'POST') headers.set('prefer', 'return=representation,resolution=ignore-duplicates')
     const inner = new Request(u, { method: req.method, headers, body })
     return serialize(async () => {
-      const shared = (req.method === 'GET' || req.method === 'HEAD') && await isPublicRead(table, u.searchParams)
+      if (!authHeader) {
+        if (!(await anonPublicTable(table))) return json(401, { error: 'invalid token' })
+        const shared = await isPublicReadWith(anonPublicTable, table, u.searchParams)
+        const rest = createRestHandler(
+          db,
+          { role: 'anon', scopes: () => ['public:'], claims: () => ({ role: 'anon' }) },
+          cfg.schema,
+        )
+        const res = await rest(inner)
+        if (shared && res.status === 200) res.headers.set('x-mecha-scope', 'public')
+        return res
+      }
+      const sub = claims!.sub as string
+      const shared = (req.method === 'GET' || req.method === 'HEAD') && await isPublicReadWith(publicOnly, table, u.searchParams)
       const rest = createRestHandler(
         db,
         shared
           ? { role: 'app_user', scopes: () => ['public:'], claims: () => ({ role: 'app_user' }) }
-          : { role: 'app_user', scopes: () => scopesOf(sub), claims: () => claims },
+          : { role: 'app_user', scopes: () => scopesOf(sub), claims: () => claims! },
         cfg.schema,
       )
       const res = await rest(inner)

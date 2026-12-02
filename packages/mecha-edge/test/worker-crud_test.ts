@@ -180,6 +180,28 @@ Deno.test('worker /crud/ cache: guests share public-only reads, isolate private 
     assert.equal(shapeHit.headers.get('cache-control'), 'no-store')
     assert.notEqual(shapeHit.headers.get('electric-cursor'), shapeMiss.headers.get('electric-cursor'))
     assert.notEqual(shapeMiss.headers.get('electric-cursor'), shapeBypass.headers.get('electric-cursor'))
+
+    // Subjectless public reads use an isolated 'anon' namespace so authenticated
+    // readers on an auth-required table never poison an unauthenticated cache hit.
+    await db.exec(`
+      CREATE TABLE members_only (id int PRIMARY KEY, title text NOT NULL, scope_id text GENERATED ALWAYS AS ('public:') STORED NOT NULL);
+      CALL rls_protect('members_only');
+      CREATE POLICY members_only_app_user ON members_only FOR SELECT TO app_user USING (true);
+      GRANT SELECT ON members_only TO anon, app_user;
+      INSERT INTO members_only VALUES (1, 'gated');
+    `)
+    const gatedCluster = await createEdgeCluster({ db, tables: ['board', 'members_only'], secret, log: () => {}, fail: (e) => { throw e } })
+    const gatedEnv: EdgeEnv = { ...env, CLUSTER: { idFromName: () => ({ toString: () => 'c' } as any), get: () => ({ fetch: (req: Request) => gatedCluster.handle(req) }) as any } as any }
+    const authCrud = await edgeWorker.fetch(new Request('https://app.example/crud/members_only?select=title', { headers: { authorization: `Bearer ${alice.token}` } }), gatedEnv, ctx)
+    await flush()
+    assert.equal(authCrud.status, 200)
+    const anonCrud = await edgeWorker.fetch(new Request('https://app.example/crud/members_only?select=title'), gatedEnv, ctx)
+    assert.equal(anonCrud.status, 401)
+
+    const membersShapeUrl = `https://app.example/electric/v1/shape?table=members_only&where=${encodeURIComponent("scope_id IN ('public:')")}&offset=-1`
+    assert.equal((await edgeWorker.fetch(new Request(membersShapeUrl, { headers: { authorization: `Bearer ${alice.token}` } }), gatedEnv, ctx)).status, 200)
+    await flush()
+    assert.equal((await edgeWorker.fetch(new Request(membersShapeUrl), gatedEnv, ctx)).status, 401)
   } finally {
     await db.close()
     if (savedCaches) Object.defineProperty(globalThis, 'caches', savedCaches)

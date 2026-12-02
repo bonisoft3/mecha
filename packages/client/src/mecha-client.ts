@@ -220,19 +220,20 @@ function shapeAuthority(
     return p
   }
 
-  // A public table's shape carries the session itself: its `where` is the same
-  // for every subject, so there is nothing to mint, and a screen mounts without
-  // a round trip per table.
-  const sessionOf = (table: string) => {
-    const session = token?.()
-    if (!session) throw new Error(`the public shape ${table} needs a session`)
-    return session
-  }
+  // A public table's shape uses the session when one exists and omits
+  // Authorization otherwise: its `where` (`PUBLIC_WHERE`) is identical for
+  // every subject, and the server gate still refuses non-public or
+  // auth-required tables when unauthenticated.
   const open = (table: string, key?: RowKey) => key === undefined && publicTables.has(table)
 
   return {
-    authorization: (table: string, key?: RowKey) => async () =>
-      `Bearer ${open(table, key) ? sessionOf(table) : (await current(table, key)).token}`,
+    authorization: (table: string, key?: RowKey) => async () => {
+      if (open(table, key)) {
+        const session = token?.()
+        return session ? `Bearer ${session}` : ""
+      }
+      return `Bearer ${(await current(table, key)).token}`
+    },
     where: (table: string, key?: RowKey) => async () => open(table, key) ? PUBLIC_WHERE : (await current(table, key)).where,
     /** Drops a held token, so the next request mints; false when the shape
      * carries the session, which a refusal leaves nothing to re-mint for. */
@@ -552,7 +553,22 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   const scheduleSubset = subsetScheduler()
   const scheduleSubsetRequest = subsetScheduler()
   const neverAbort = new AbortController().signal
+  const withoutEmptyAuth = (input: RequestInfo | URL, init: RequestInit | undefined): [RequestInfo | URL, RequestInit | undefined] => {
+    const header = init?.headers !== undefined
+      ? new Headers(init.headers).get("authorization")
+      : (input instanceof Request ? input.headers.get("authorization") : null)
+    if (header !== "") return [input, init]
+    if (init?.headers !== undefined) {
+      const headers = new Headers(init.headers)
+      headers.delete("authorization")
+      return [input, { ...init, headers }]
+    }
+    const headers = new Headers((input as Request).headers)
+    headers.delete("authorization")
+    return [new Request(input as Request, { headers }), init]
+  }
   const subsetFetch = (input: RequestInfo | URL, init: RequestInit | undefined, lifetime: AbortSignal) => {
+    [input, init] = withoutEmptyAuth(input, init)
     const url = new URL(input instanceof Request ? input.url : String(input), 'https://mecha.invalid')
     if (![...url.searchParams.keys()].some(key => key.startsWith('subset__'))) {
       // Waiting for future changes must not compete with the reads needed to paint.

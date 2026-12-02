@@ -747,6 +747,44 @@ Deno.test({
 });
 
 Deno.test({
+  name: "shape verify admits subjectless PUBLIC_WHERE only for anon-selectable public tables",
+  ...opts,
+  async fn() {
+    await sql`DO $$ BEGIN
+      IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+    END $$`;
+    await sql`CREATE TABLE IF NOT EXISTS anon_public_article (
+      id uuid primary key default gen_random_uuid(),
+      scope_id text generated always as ('public:') stored not null
+    )`;
+    await sql`ALTER TABLE anon_public_article ENABLE ROW LEVEL SECURITY`;
+    await sql`DROP POLICY IF EXISTS anon_public_read ON anon_public_article`;
+    await sql`CREATE POLICY anon_public_read ON anon_public_article FOR SELECT TO anon USING (true)`;
+    await sql`GRANT SELECT ON anon_public_article TO anon`;
+
+    await sql`CREATE TABLE IF NOT EXISTS gated_public_article (
+      id uuid primary key default gen_random_uuid(),
+      scope_id text generated always as ('public:') stored not null
+    )`;
+    await sql`ALTER TABLE gated_public_article ENABLE ROW LEVEL SECURITY`;
+    await sql`DROP POLICY IF EXISTS gated_user_read ON gated_public_article`;
+    await sql`CREATE POLICY gated_user_read ON gated_public_article FOR SELECT TO app_user USING (true)`;
+    await sql`GRANT SELECT ON gated_public_article TO anon`;
+
+    const verifyNoAuth = (uri: string) =>
+      handler(new Request("http://auth:9999/auth/shape/verify", {
+        headers: { "x-forwarded-uri": uri, "x-forwarded-method": "GET" },
+      }));
+
+    assertEquals((await verifyNoAuth(`/v1/shape?table=anon_public_article&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=-1`)).status, 200);
+    assertEquals((await verifyNoAuth(`/v1/shape?table=gated_public_article&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=-1`)).status, 401);
+    assertEquals((await verifyNoAuth(`/v1/shape?table=owned_article&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=-1`)).status, 401);
+    assertEquals((await verifyNoAuth(`/v1/shape?table=anon_public_article&where=true`)).status, 401);
+    assertEquals((await handler(shapeReq("nope", `/v1/shape?table=anon_public_article&where=${encodeURIComponent(PUBLIC_WHERE)}`))).status, 401);
+  },
+});
+
+Deno.test({
   name: "a table name that could carry a predicate is refused",
   ...opts,
   async fn() {

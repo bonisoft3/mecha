@@ -9,7 +9,9 @@ import { createRestHandler } from '@mecha/postgrest-js'
 import { createEdgeCluster } from '../src/cluster.ts'
 
 const TELEMETRY = `
-CREATE ROLE anon NOLOGIN;
+DO $$ BEGIN
+  IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'anon') THEN CREATE ROLE anon NOLOGIN; END IF;
+END $$;
 CREATE TABLE consent (owner text NOT NULL, advertising text NOT NULL, version text NOT NULL);
 CREATE TABLE attribution (owner text NOT NULL, kind text NOT NULL, click_id text NOT NULL, clicked_at timestamptz NOT NULL);
 REVOKE ALL ON consent, attribution FROM PUBLIC;

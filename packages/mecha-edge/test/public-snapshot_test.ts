@@ -52,16 +52,16 @@ Deno.test('background snapshots use transaction-local query memory and retain pu
     await db.exec(`SET work_mem='8MB';
       CREATE VIEW snapshot_settings WITH (security_invoker=true) AS
         SELECT current_setting('work_mem') AS memory, current_user AS role, current_setting('transaction_read_only') AS readonly;
-      GRANT SELECT ON snapshot_settings TO app_user;`)
+      GRANT SELECT ON snapshot_settings TO anon;`)
     const cluster = await createEdgeCluster({ db, tables: ['board'], secret: 'test', log: line => { throw new Error(line) }, fail: error => { throw error } })
     const read = (priority: 'high' | 'low') => cluster.publicSnapshot('generation', s => s.read('/snapshot_settings'), priority)
     const setting = async () => (await db.query<{ memory: string }>("SELECT current_setting('work_mem') AS memory")).rows[0].memory
-    assert.deepEqual(await read('high'), [{ memory: '8MB', role: 'app_user', readonly: 'on' }])
-    assert.deepEqual(await read('low'), [{ memory: '1MB', role: 'app_user', readonly: 'on' }])
+    assert.deepEqual(await read('high'), [{ memory: '8MB', role: 'anon', readonly: 'on' }])
+    assert.deepEqual(await read('low'), [{ memory: '1MB', role: 'anon', readonly: 'on' }])
     assert.equal(await setting(), '8MB')
     await assert.rejects(cluster.publicSnapshot('generation', async () => { throw new Error('snapshot failed') }, 'low'), /snapshot failed/)
     assert.equal(await setting(), '8MB')
-    assert.deepEqual(await read('high'), [{ memory: '8MB', role: 'app_user', readonly: 'on' }])
+    assert.deepEqual(await read('high'), [{ memory: '8MB', role: 'anon', readonly: 'on' }])
   } finally { await db.close() }
 })
 
@@ -72,7 +72,7 @@ Deno.test('public snapshots over real PGlite', async t => {
   await db.exec(`INSERT INTO app_user VALUES ('00000000-0000-4000-8000-000000000001', 'private');
     INSERT INTO note (owner, body) VALUES ('00000000-0000-4000-8000-000000000001', 'secret');
     CREATE TABLE score (id int PRIMARY KEY, board_id int REFERENCES board(id), points int);
-    GRANT SELECT ON score TO app_user;
+    GRANT SELECT ON score TO anon;
     INSERT INTO score VALUES (1, 1, 3);`)
   const snapshot = <T>(fn: (read: PublicSnapshot) => Promise<T>, generation = 'directory-1') => publicSnapshot(db, generation, fn)
   const board = () => snapshot(s => s.read('/board?select=title'))
@@ -131,7 +131,7 @@ Deno.test('public snapshots over real PGlite', async t => {
       await assert.rejects(snapshot(s => s.read('/ungranted')), /snapshot read 404/)
       await db.exec(`
         CREATE TABLE archive_board (id int PRIMARY KEY, title text);
-        GRANT SELECT ON archive_board TO app_user;
+        GRANT SELECT ON archive_board TO anon;
         INSERT INTO archive_board VALUES (1, 'Archived');
         ALTER TABLE score DROP CONSTRAINT score_board_id_fkey, ADD CONSTRAINT score_board_id_fkey FOREIGN KEY (board_id) REFERENCES archive_board(id);
       `)
@@ -179,8 +179,8 @@ Deno.test('public snapshots over real PGlite', async t => {
       await db.exec(`CREATE FUNCTION public.mutate() RETURNS text LANGUAGE plpgsql VOLATILE AS $$
         BEGIN UPDATE board SET title = 'forbidden'; RETURN 'forbidden'; END $$;
         CREATE VIEW bad_read AS SELECT mutate() AS value;
-        GRANT SELECT ON bad_read TO app_user;
-        GRANT UPDATE ON board TO app_user;`)
+        GRANT SELECT ON bad_read TO anon;
+        GRANT UPDATE ON board TO anon;`)
       await assert.rejects(snapshot(s => s.read('/bad_read')), /read-only transaction/)
       await assert.rejects(snapshot(async s => {
         await s.read('/bad_read').catch(() => [])
@@ -232,7 +232,7 @@ Deno.test('public view embeds use declared references and preserve target RLS in
       INSERT INTO app_user VALUES ('00000000-0000-4000-8000-000000000001', 'private');
       INSERT INTO note (id, owner, body) VALUES ('00000000-0000-4000-8000-000000000002', '00000000-0000-4000-8000-000000000001', 'secret');
       CREATE VIEW feed WITH (security_invoker = true) AS SELECT id, id AS alternate, '00000000-0000-4000-8000-000000000002'::uuid AS note_id FROM board;
-      GRANT SELECT ON feed TO app_user;
+      GRANT SELECT ON feed TO anon, app_user;
     `)
     const schema = { feed: { durability: 'server', fields: [{ name: 'id', ref: 'board' }, { name: 'alternate', ref: 'board' }, { name: 'note_id', ref: 'note' }] } }
     const cluster = await createEdgeCluster({ db, tables: [], schema, secret: 'test', log: line => { throw new Error(line) }, fail: error => { throw error } })
@@ -359,10 +359,10 @@ Deno.test('batched snapshot reads preserve each parent order, limit, offset, and
   const db = await PGlite.create()
   try {
     await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
-    await db.exec(`CREATE ROLE app_user; CREATE TABLE batch_goal (id int PRIMARY KEY, parent int NOT NULL, minute int NOT NULL);
-      GRANT SELECT ON batch_goal TO app_user;
+    await db.exec(`CREATE ROLE anon; CREATE TABLE batch_goal (id int PRIMARY KEY, parent int NOT NULL, minute int NOT NULL);
+      GRANT SELECT ON batch_goal TO anon;
       ALTER TABLE batch_goal ENABLE ROW LEVEL SECURITY;
-      CREATE POLICY public_goals ON batch_goal FOR SELECT TO app_user USING (parent < 4);
+      CREATE POLICY public_goals ON batch_goal FOR SELECT TO anon USING (parent < 4);
       INSERT INTO batch_goal SELECT n, 1, n FROM generate_series(1, 45) n;
       INSERT INTO batch_goal VALUES (100, 2, 4), (101, 2, 3), (102, 2, 8), (103, 4, 9);`)
     const paths = [
@@ -399,15 +399,31 @@ Deno.test('batched snapshot reads preserve each parent order, limit, offset, and
 Deno.test('warming another public table retains already checked privileges', async () => {
   const db = await PGlite.create()
   try {
-    await db.exec(`CREATE ROLE app_user; CREATE TABLE first_read(id int); CREATE TABLE second_read(id int);
-      GRANT SELECT ON first_read,second_read TO app_user;`)
+    await db.exec(`CREATE ROLE anon; CREATE TABLE first_read(id int); CREATE TABLE second_read(id int);
+      GRANT SELECT ON first_read,second_read TO anon;`)
     await publicSnapshot(db, 'directory', async snapshot => {
       await snapshot.read('/first_read')
       await snapshot.read('/second_read')
     })
     // Privilege names are values, not schema changes that invalidate earlier reads.
-    assert.deepEqual([...metadataCache(db).tables].sort(), ['app_user\0first_read', 'app_user\0second_read'])
-    await db.exec('REVOKE SELECT ON first_read FROM app_user')
+    assert.deepEqual([...metadataCache(db).tables].sort(), ['anon\0first_read', 'anon\0second_read'])
+    await db.exec('REVOKE SELECT ON first_read FROM anon')
     await assert.rejects(publicSnapshot(db, 'directory', snapshot => snapshot.read('/first_read')), /snapshot read 404/)
+  } finally { await db.close() }
+})
+
+Deno.test('public snapshots fail closed on auth-required tables without anon policies', async () => {
+  const db = await PGlite.create()
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    await db.exec(`
+      CREATE TABLE gated (id int PRIMARY KEY, title text NOT NULL, scope_id text GENERATED ALWAYS AS ('public:') STORED NOT NULL);
+      CALL rls_protect('gated');
+      CREATE POLICY gated_app_user_select ON gated FOR SELECT TO app_user USING (true);
+      GRANT SELECT ON gated TO anon, app_user;
+      INSERT INTO gated VALUES (1, 'members only');
+    `)
+    assert.deepEqual(await publicSnapshot(db, 'gated-gen', s => s.read('/gated?select=title')), [])
   } finally { await db.close() }
 })

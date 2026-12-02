@@ -233,20 +233,53 @@ export const edgeWorker = {
         return res
       }
       const live = p.get('live') === 'true'
-      // A session's public shape is every subject's same response, so it shares the entry;
-      // the object still refuses a table it does not sync, and a refusal is never stored.
+      const anonShape = !auth && p.get('where') === PUBLIC_WHERE
+      // Subjectless public shapes use a dedicated 'anon' namespace so signed-in
+      // sessions on auth.required apps cannot populate cache entries served to !auth.
       const verified = (claims?.typ === 'shape' && p.get('table') === claims.table && p.get('where') === claims.where)
         || (isSession(claims) && p.get('where') === PUBLIC_WHERE)
+        || anonShape
       if (live || !verified || !epoch) return marked(await learn(await forward()), 'bypass')
       // Every parameter but a live poll's cursor: a cache buster or an
       // expired_handle is how the client asks past a stale entry.
       const params = [...p].filter(([k]) => k !== 'cursor').sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
-      return cached(keyOf(version, epoch, ...params.flat()), async () => learn(await forward()), SHAPE_TTL_S, ctx)
+      const cacheKey = anonShape ? keyOf(version, epoch, 'anon', ...params.flat()) : keyOf(version, epoch, ...params.flat())
+      return cached(cacheKey, async () => learn(await forward()), SHAPE_TTL_S, ctx)
     }
 
     const session = isSession(claims)
     const guest = session && isGuest(claims)
     const entityRead = req.method === 'GET' && /^\/crud\/(?!rpc$)[a-zA-Z_][a-zA-Z0-9_]*$/.test(path)
+    const servePublicHit = (publicKey: Request, publicHit: Response, lastPublicWrite: number) => {
+      const storedAt = Number(publicHit.headers.get(STORED_AT))
+      if (Date.now() - storedAt <= PUBLIC_CRUD_FRESH_MS && storedAt > lastPublicWrite) return marked(publicHit, 'hit')
+      if (!refreshing.has(publicKey.url)) {
+        const refresh = (async () => {
+          const refreshRequest = new Request(req.url, { headers: req.headers })
+          const res = entityRead ? await forwardRead(object, refreshRequest) : await object().fetch(refreshRequest)
+          if (res.status !== 200 || res.headers.get('x-mecha-scope') !== 'public') {
+            await cache.delete(publicKey)
+            throw new Error(`refreshing ${url.pathname}${url.search} answered ${res.status} ${res.headers.get('x-mecha-scope') ?? 'unscoped'}: its stale entry is dropped`)
+          }
+          await cache.put(publicKey, storedPublic(res))
+        })().finally(() => refreshing.delete(publicKey.url))
+        refreshing.set(publicKey.url, refresh)
+        ctx.waitUntil(refresh)
+      }
+      return marked(publicHit, 'stale')
+    }
+    if (path.startsWith('/crud/') && !auth && (req.method === 'GET' || req.method === 'HEAD') && typeof cache?.match === 'function') {
+      const reset = (await (await cache.match(keyOf(version, 'reset')))?.text()) ?? '0'
+      const lastPublicWrite = Number((await (await cache.match(keyOf(version, reset, 'writes', 'public')))?.text()) ?? '0')
+      const anonKey = keyOf(version, reset, 'crud', 'anon', url.pathname + url.search)
+      const anonHit = await cache.match(anonKey)
+      if (anonHit) return servePublicHit(anonKey, anonHit, lastPublicWrite)
+      const res = entityRead ? await forwardRead(object, req) : await object().fetch(req)
+      if (res.status !== 200 || res.headers.get('x-mecha-scope') !== 'public') return marked(res, 'miss')
+      const stored = storedPublic(res)
+      ctx.waitUntil(cache.put(anonKey, stored.clone()))
+      return marked(stored, 'miss')
+    }
     if (path.startsWith('/crud/') && session) {
       const reset = (await (await cache.match(keyOf(version, 'reset')))?.text()) ?? '0'
       const writesKey = keyOf(version, reset, 'writes', claims.sub as string)
@@ -263,23 +296,7 @@ export const edgeWorker = {
         const publicHit = await cache.match(publicKey)
         const storedAt = Number(publicHit?.headers.get(STORED_AT))
         // A reader reads its own writes, so an entry older than one is no answer for them.
-        if (publicHit && storedAt > lastOwnWriteHere) {
-          if (Date.now() - storedAt <= PUBLIC_CRUD_FRESH_MS && storedAt > lastPublicWrite) return marked(publicHit, 'hit')
-          if (!refreshing.has(publicKey.url)) {
-            const refresh = (async () => {
-              const refreshRequest = new Request(req.url, { headers: req.headers })
-              const res = entityRead ? await forwardRead(object, refreshRequest) : await object().fetch(refreshRequest)
-              if (res.status !== 200 || res.headers.get('x-mecha-scope') !== 'public') {
-                await cache.delete(publicKey)
-                throw new Error(`refreshing ${url.pathname}${url.search} answered ${res.status} ${res.headers.get('x-mecha-scope') ?? 'unscoped'}: its stale entry is dropped`)
-              }
-              await cache.put(publicKey, storedPublic(res))
-            })().finally(() => refreshing.delete(publicKey.url))
-            refreshing.set(publicKey.url, refresh)
-            ctx.waitUntil(refresh)
-          }
-          return marked(publicHit, 'stale')
-        }
+        if (publicHit && storedAt > lastOwnWriteHere) return servePublicHit(publicKey, publicHit, lastPublicWrite)
         const subjectKey = keyOf(version, reset, 'crud', claims.sub as string, String(lastOwnWrite), url.pathname + url.search)
         const subjectHit = await cache.match(subjectKey)
         if (subjectHit) return marked(subjectHit, 'hit')

@@ -5,6 +5,7 @@
 import postgres from "postgres";
 import { createShapes, type ShapesDb } from "../../packages/mecha-browser/shapes.ts";
 import { verifyJwt } from "../auth/jwt.ts";
+import { ANON_PUBLIC_SHAPE_SQL, PUBLIC_WHERE } from "../auth/where.ts";
 
 function required(name: string): string {
   const value = Deno.env.get(name);
@@ -70,6 +71,8 @@ if (pubRows.length === 0) {
   throw new Error("electric_publication_default has no tables");
 }
 const tables = pubRows.map((r) => r.tablename);
+const tableSet = new Set(tables);
+const anonPublicCache = new Map<string, boolean>();
 
 const shapes = await createShapes({
   db,
@@ -104,11 +107,29 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
       signal: req.signal,
     });
     const auth = req.headers.get("authorization");
-    const claims = auth?.startsWith("Bearer ") ? await verifyJwt(JWT_SECRET, auth.slice("Bearer ".length)) : null;
-    if (!claims || typeof claims.sub !== "string") {
-      return json(401, { message: "Unauthorized" });
+    let claims: Record<string, unknown> | null = null;
+    if (auth) {
+      claims = auth.startsWith("Bearer ") ? await verifyJwt(JWT_SECRET, auth.slice("Bearer ".length)) : null;
+      if (!claims || typeof claims.sub !== "string") {
+        return json(401, { message: "Unauthorized" });
+      }
+    } else {
+      const table = url.searchParams.get("table");
+      const where = url.searchParams.get("where");
+      if (!table || !tableSet.has(table) || where !== PUBLIC_WHERE) {
+        return json(401, { message: "Unauthorized" });
+      }
+      let admitted = anonPublicCache.get(table);
+      if (admitted === undefined) {
+        const rows = await sql.unsafe<{ admitted: boolean }[]>(ANON_PUBLIC_SHAPE_SQL, [table]);
+        admitted = Boolean(rows[0]?.admitted);
+        anonPublicCache.set(table, admitted);
+      }
+      if (!admitted) {
+        return json(401, { message: "Unauthorized" });
+      }
     }
-    const sub = claims.sub;
+    const sub = claims?.sub as string | undefined;
     const whereParam = url.searchParams.get("where");
     const keyMatch = whereParam && !whereParam.startsWith("scope_id IN (") && whereParam !== "false"
       ? /^([a-z_][a-z0-9_]{0,62}) = '((?:[^']|'')*)'$/.exec(whereParam)
@@ -117,7 +138,8 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
       ? { column: keyMatch[1], value: keyMatch[2].replaceAll("''", "'") }
       : undefined;
     const reachOf = async (): Promise<string[]> => {
-      if (whereParam === "scope_id IN ('public:')") return ["public:"];
+      if (whereParam === PUBLIC_WHERE) return ["public:"];
+      if (!sub) return [];
       const rows = await sql<{ s: string[] }[]>`SELECT public.subject_scopes(${sub}) AS s`;
       if (!rows[0]?.s) throw new Error(`subject_scopes returned no scopes for ${sub}`);
       return rows[0].s;

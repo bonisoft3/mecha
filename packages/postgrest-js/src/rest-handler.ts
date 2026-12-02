@@ -22,13 +22,13 @@ function parsePrefer(header: string | null): {
 type Queryable = Pick<PGlite, 'query' | 'exec'>
 
 /** Reads within an existing transaction. Its owner supplies the role and scopes. */
-export function readRest(db: Queryable, req: Request, schema?: ReadSchema, cacheOwner: object = db): Promise<Response> {
+export function readRest(db: Queryable, req: Request, schema?: ReadSchema, cacheOwner: object = db, role = 'app_user'): Promise<Response> {
   if (req.method !== 'GET') throw new Error('snapshot reads only accept GET')
-  return route(db, req, schema, cacheOwner, 'app_user')
+  return route(db, req, schema, cacheOwner, role)
 }
 
 /** Executes separately limited reads in one statement under the caller's transaction. */
-export async function readRestBatch(db: Queryable, paths: string[], schema?: ReadSchema, cacheOwner: object = db): Promise<unknown[][]> {
+export async function readRestBatch(db: Queryable, paths: string[], schema?: ReadSchema, cacheOwner: object = db, role = 'app_user'): Promise<unknown[][]> {
   if (paths.length < 2 || paths.length > 32) throw new Error('snapshot batch must contain 2 to 32 reads')
   const params: unknown[] = []
   const queries: string[] = []
@@ -39,7 +39,7 @@ export async function readRestBatch(db: Queryable, paths: string[], schema?: Rea
     validateIdentifier(table)
     const limit = url.searchParams.getAll('limit')
     if (limit.length !== 1 || !/^\d+$/.test(limit[0]) || Number(limit[0]) > 1000) throw new Error('snapshot batch requires bounded reads')
-    if (!await tableExists(db, table, cacheOwner, 'app_user')) throw new Error(`snapshot read 404: Table "${table}" not found`)
+    if (!await tableExists(db, table, cacheOwner, role)) throw new Error(`snapshot read 404: Table "${table}" not found`)
     const plan = await planRead(db, table, url.searchParams, schema, cacheOwner)
     const offset = params.length
     const sql = plan.sql.replace(/\$(\d+)/g, (_match, n) => `$${Number(n) + offset}`)

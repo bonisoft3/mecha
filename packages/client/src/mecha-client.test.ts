@@ -1137,6 +1137,30 @@ describe("a table synced on demand", () => {
     await c.collections.player_game.cleanup()
   })
 
+  it("syncs a public table subjectlessly without Authorization when no session exists", async () => {
+    const electric = fakeElectric({ schema: { player_game: schema }, rows: { player_game: [{ id: "p1", game_id: "g1", a: "1", b: "2", txid: "1" }] } })
+    let minted = 0
+    const authHeaders: Array<string | null> = []
+    const c = createMechaClient({
+      types: TYPES,
+      tables: [{ id: "player_game", table: "player_game", fields: [], access: { scope: "public" } }],
+      electricUrl: "http://fake/electric",
+      authUrl: "http://fake/auth",
+      token: () => null,
+      fetcher: async (input, init) => {
+        if (String(input).endsWith("/auth/shape")) minted += 1
+        const url = new URL(String(input))
+        if (url.pathname.endsWith("/v1/shape")) authHeaders.push(new Headers(init?.headers).get("authorization"))
+        return electric.fetcher(input, init)
+      },
+    })
+    await c.collections.player_game.toArrayWhenReady()
+    expect(c.collections.player_game.toArray.map((r: any) => r.id)).toEqual(["p1"])
+    expect(minted).toBe(0)
+    expect(authHeaders[0]).toBeNull()
+    await c.collections.player_game.cleanup()
+  })
+
   it("stops a public shape the gate refuses, having no token to mint afresh", async () => {
     const electric = fakeElectric({ schema: { player_game: schema } })
     // A gate that keeps refusing: a stream that retried would spend every refusal.

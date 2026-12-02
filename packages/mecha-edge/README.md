@@ -28,7 +28,7 @@ class, given PGlite's assets and the tables that carry shapes:
 | `POST /auth/shape` | a shape token naming the table and the `where` the client must send | a session |
 | `/crud/*` | postgrest-js, in a transaction carrying the subject's role, `app.scopes` and `request.jwt.claims` | a session, or `anon` `GET` on a public table |
 | `GET /electric/v1/shape` | Electric's shape protocol ([`shapes.ts`](../mecha-browser/shapes.ts)) | a shape token whose `table` and `where` the request repeats, or a public table's `where` unauthenticated |
-| `/import/*` | [`DataDirectory.importing`](../pglite-workerd/src/data-directory.ts), before PGlite opens; `/import/migrate`, the release's scripts over a directory kept ([`scripts.ts`](../pglite-workerd/scripts.ts)), while nothing else runs | `IMPORT_TOKEN`, checked by the Worker: an object kept awake keeps the secrets of the version it started on |
+| `/import/*` | [`DataDirectory.importing`](../pglite-workerd/src/data-directory.ts), before PGlite opens; `/import/migrate`, the release's scripts over a directory kept ([`scripts.ts`](../pglite-workerd/scripts.ts)), while nothing else runs | an administrator of the Worker's Cloudflare account, asked of Cloudflare with their own token ([operator.ts](src/operator.ts), [decision](../../docs/decisions/2026-12-01-cloudflare-operator-imports.md)); a local runtime's static `IMPORT_TOKEN` |
 
 Tokens are HS256 under `JWT_SECRET`, with the auth service's claims and
 lifetimes ([its contract](../../services/auth/README.md)): a guest's session

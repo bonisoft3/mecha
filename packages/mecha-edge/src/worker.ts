@@ -37,6 +37,7 @@ import { isGuest } from '../../../services/auth/claims.ts'
 import type { EdgeEnv } from './object.ts'
 import { blobKeyOf, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
 import { pokeCluster } from './clock.ts'
+import { isOperator, requireOperatorMode } from './operator.ts'
 
 const SHAPE_TTL_S = 300
 const CRUD_TTL_S = 5
@@ -118,13 +119,13 @@ export const edgeWorker = {
   async fetch(req: Request, env: EdgeEnv, ctx: ExecutionContext): Promise<Response> {
     req = withoutAuthCookies(req)
     if (!env.JWT_SECRET) throw new Error('JWT_SECRET is not set')
-    if (!env.IMPORT_TOKEN) throw new Error('IMPORT_TOKEN is not set')
+    requireOperatorMode(env)
     const url = new URL(req.url)
     const path = url.pathname
     const object = () => env.CLUSTER.get(env.CLUSTER.idFromName('cluster'))
     const cache = (caches as unknown as { default: Cache }).default
     if (path.startsWith('/import/')) {
-      if (req.headers.get('authorization') !== `Bearer ${env.IMPORT_TOKEN}`) return json({ error: 'unauthorized' }, 401)
+      if (!await isOperator(req, env)) return json({ error: 'unauthorized' }, 401)
       // A release's seed objects: a name is its content, so one held is never sent again.
       if (path.startsWith('/import/blob/')) {
         if (!env.BLOB_OBJECTS) return json({ error: 'this release binds no blob storage' }, 404)
@@ -165,7 +166,7 @@ export const edgeWorker = {
     }
     if (path === '/poke') {
       if (req.method !== 'POST') return json({ error: 'poke is a POST' }, 405)
-      if (req.headers.get('authorization') !== `Bearer ${env.IMPORT_TOKEN}`) return json({ error: 'unauthorized' }, 401)
+      if (!await isOperator(req, env)) return json({ error: 'unauthorized' }, 401)
       return object().fetch(req)
     }
     // A provider's signal: public, and all it can do is ask for a row's re-check.

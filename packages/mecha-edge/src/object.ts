@@ -9,7 +9,8 @@
 // at a failed drain's retry, which an evicted isolate's timer would not keep.
 // A hatch's sweep runs on the poke, whatever an alarm does.
 // The environment: CLUSTER, the object's namespace; JWT_SECRET, the tokens'
-// secret; IMPORT_TOKEN, the bearer /import/* takes; CF_VERSION_METADATA, the
+// secret; CLOUDFLARE_ACCOUNT_ID or IMPORT_TOKEN, who /import/* admits
+// (operator.ts); CF_VERSION_METADATA, the
 // Worker's version; ASSETS, the static files, where it has any; AIRLOCK_QUEUE,
 // the queue an effect's run is handed to the dispatcher Worker on (dispatch.ts);
 // AIRLOCK_SEAL_PUBLIC, where an effect reads a secret field, the public half
@@ -42,7 +43,9 @@ import { PUBLISH_SEAL_SQL, SEAL_TABLES_SQL } from '../../../services/airlock/sea
 export interface EdgeEnv {
   CLUSTER: DurableObjectNamespace
   JWT_SECRET: string
-  IMPORT_TOKEN: string
+  /** /import/*'s operator (operator.ts): a deployed Worker's account, or a local runtime's token. */
+  CLOUDFLARE_ACCOUNT_ID?: string
+  IMPORT_TOKEN?: string
   CF_VERSION_METADATA: { id: string }
   ASSETS?: Fetcher
   COMPUTE_READER?: DurableObjectNamespace<InstanceType<ReturnType<typeof computeReader>>>

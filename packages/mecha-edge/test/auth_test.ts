@@ -530,9 +530,8 @@ Deno.test({
       await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_user;')
 
       const providers = providersFrom((k) => ({
-        OIDC_PROVIDERS: 'google',
         OIDC_GOOGLE_CLIENT_ID: 'origin',
-      }[k]))
+      }[k]), { providers: ['google'] })
       const cluster = await createEdgeCluster({
         db,
         tables: ['note', 'board'],
@@ -737,7 +736,7 @@ Deno.test({
         GRANT SELECT, INSERT, UPDATE, DELETE ON deck TO app_user;
       `)
 
-      const providers = providersFrom((k) => ({ OIDC_PROVIDERS: 'google', OIDC_GOOGLE_CLIENT_ID: 'origin' }[k]))
+      const providers = providersFrom((k) => ({ OIDC_GOOGLE_CLIENT_ID: 'origin' }[k]), { providers: ['google'] })
       const cluster = await createEdgeCluster({
         db,
         tables: ['note', 'board', 'deck'],
@@ -967,12 +966,11 @@ Deno.test({
       await db.exec('ALTER DEFAULT PRIVILEGES IN SCHEMA public GRANT SELECT, INSERT, UPDATE, DELETE ON TABLES TO app_user;')
 
       const providers = providersFrom((k) => ({
-        OIDC_PROVIDERS: 'google,email',
         OIDC_GOOGLE_ISSUER: brokerIssuer,
         OIDC_GOOGLE_CLIENT_ID: 'client-google',
         OIDC_EMAIL_ISSUER: brokerIssuer,
         OIDC_EMAIL_CLIENT_ID: 'client-email',
-      }[k]))
+      }[k]), { providers: ['google', 'email'] })
       const cluster = await createEdgeCluster({
         db,
         tables: ['note', 'board'],
@@ -1050,7 +1048,7 @@ Deno.test('Admin enrolls on the first visit and checks membership and verified e
     await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
     await db.exec('CREATE TABLE admin_member (group_id text, user_id uuid);')
     const cluster = await createEdgeCluster({ db, tables: [], secret, origin, rpId: 'test.local',
-      providers: providersFrom(k => ({ OIDC_PROVIDERS: 'email', OIDC_EMAIL_CLIENT_ID: 'origin', OIDC_EMAIL_ISSUER: 'https://id.example.test' }[k])),
+      providers: providersFrom(k => ({ OIDC_EMAIL_CLIENT_ID: 'origin', OIDC_EMAIL_ISSUER: 'https://id.example.test' }[k]), { providers: ['email'] }),
       admin: { emails: ['operator@example.test'], membership: { table: 'admin_member', group: 'group_id', user: 'user_id' } },
       log: (line) => messages.push(line), fail: (error) => { throw error },
     })

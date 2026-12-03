@@ -152,12 +152,7 @@ processes:
     - --
     - nu
     - -c
-    - >-
-      let app = (if (($$env.AUTH_APP_DIR? | default '') != '') { $$env.AUTH_APP_DIR }
-      else if ('/app/main.ts' | path exists) { '/app' } else if
-      ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha
-      | str trim) | path join 'services/auth') }); exec deno run --allow-net
-      --allow-env --config ($$app | path join 'deno.json') ($$app | path join 'main.ts')
+    - "let app = (if (($$env.AUTH_APP_DIR? | default '') != '') { $$env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); let config = (($$env.BAYT_LOCAL_WORK_DIR? | default $$nu.temp-dir) | path join $$'auth-config-($$nu.pid).json'); '{\"deployments\":{\"dev\":{\"identity\":{\"providers\":[]}}}}' | save -f $$config; with-env {PRONTO_CONFIG: $$config} { exec deno run --allow-net --allow-env $$\"--allow-read=($$config)\" --config ($$app | path join 'deno.json') ($$app | path join 'main.ts') }"
     availability:
       exit_on_skipped: true
     environment:
@@ -166,9 +161,9 @@ processes:
     - >-
       DATABASE_URL=postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@127.0.0.1:${DATABASE_PG_PORT:-17726}/${POSTGRES_DB:-mecha}
     - NATIVE_SCHEMES=${NATIVE_SCHEMES:-}
-    - OIDC_PROVIDERS=${OIDC_PROVIDERS:-}
     - PGRST_JWT_SECRET=${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}
     - PORT=${AUTH_HTTP_PORT:-20440}
+    - PRONTO_DEPLOYMENT=dev
     - WEBAUTHN_ORIGIN=${WEBAUTHN_ORIGIN:-https://localhost:*}
     - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-localhost}
   caddy:

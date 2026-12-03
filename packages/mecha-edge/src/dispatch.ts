@@ -9,7 +9,11 @@ import {
   type CloudflareAiBinding,
   createTsBifrost,
 } from '../../../services/airlock/tsbifrost.ts'
-import { type Answer, CALL_TIMEOUT_MS, type Effect, encodedBody, ORIGIN, outcome, type Outcome, sinkHeaders, sinkMethod, step } from '../../../services/airlock/reentry.ts'
+import { type Answer, CALL_TIMEOUT_MS, type Effect, encodedBody, outcome, type Outcome, sinkHeaders, sinkMethod, step } from '../../../services/airlock/reentry.ts'
+import { type Config, type Deployment, tieredBody } from '../../../services/airlock/config.ts'
+import { type EdgeBridges, edgeDeployment, type EdgeTarget, edgeTarget } from './deployment.ts'
+
+export { type EdgeBridges, edgeDeployment, type EdgeTarget, edgeTarget } from './deployment.ts'
 import { type BlobStore, contentBlob, stowed } from '../../../services/airlock/blobs.ts'
 import { MULTIPART, multipartBody } from '../../../services/airlock/multipart.ts'
 import { openFields, refuseDevKey, type SealKeys, sealKeys } from '../../../services/airlock/seal.ts'
@@ -37,26 +41,20 @@ export interface IsolateBinding {
   fetch(request: Request): Promise<Response>
 }
 
-export interface EdgeEffect {
+/** An effect as the dispatcher holds it: its declaration and handler. */
+export interface EdgeHandler {
   declaration: Effect
-  /** A `container` is a bridge deployed here, called through its binding; an
-   * `isolate` is one deployed here as a Worker of its own, called through its
-   * service binding; a `bridge` is one deployed elsewhere, whose effect the
-   * object settles failed without dispatching it. An `origin` named by
-   * `secret` is this deployment's, read from the dispatcher's environment at
-   * each run. */
-  target:
-    | { kind: 'tsbifrost'; url?: string }
-    | { kind: 'origin'; url: string }
-    | { kind: 'origin'; secret: string }
-    | { kind: 'bridge'; bridge: string }
-    | { kind: 'container'; bridge: string; binding: string }
-    | { kind: 'isolate'; bridge: string; binding: string }
   issue(input: unknown, sink: EdgeSink, secrets: Record<string, string>): Promise<unknown> | unknown
   reconcile?(input: unknown, sink: EdgeSink, secrets: Record<string, string>): Promise<unknown> | unknown
 }
 
-export type EdgeEffects = Record<string, EdgeEffect>
+/** An effect bound to where this run calls. */
+export interface EdgeEffect extends EdgeHandler {
+  target: EdgeTarget
+}
+
+export type EdgeEffects = Record<string, EdgeHandler>
+
 
 /** One run as the object hands it to the dispatcher: the ledger key and the
  * dispatch it was sent under, which only one claim can redeem. */
@@ -195,16 +193,6 @@ function isolateService(env: Record<string, unknown> | undefined, binding: strin
   return service
 }
 
-// Read before the handler runs, so a deployment missing its origin, or holding
-// something else there, fails the run without calling anywhere. The value is
-// never echoed: a key put in the wrong secret would land in the log.
-function sinkOrigin(target: { url: string } | { secret: string }, strings: Record<string, string | undefined>, handler: string): string {
-  if ('url' in target) return target.url
-  const value = strings[target.secret] || die(`effect ${handler}: origin secret ${target.secret} is not set on this deployment`)
-  if (!ORIGIN.test(value)) throw new Error(`effect ${handler}: origin secret ${target.secret} is not an https origin without a path`)
-  return value
-}
-
 /** Whether the handler call a sink was handed for is over: its answer, its
  * throw or its bound decided, after which the sink starts no call. */
 type Gate = { over: boolean }
@@ -220,7 +208,7 @@ function makeSink(spec: EdgeEffect, key: string, at: string, cfg: PerformConfig,
     if (!val) throw new Error(`effect ${spec.declaration.handler}: secret ${secret} is not set on this deployment`)
     credHeader[header] = scheme ? `${scheme} ${val}` : val
   }
-  const base = spec.target.kind === 'origin' ? sinkOrigin(spec.target, strings, spec.declaration.handler) : undefined
+  const base = spec.target.kind === 'origin' ? spec.target.url : undefined
   return {
     key,
     at,
@@ -232,7 +220,9 @@ function makeSink(spec: EdgeEffect, key: string, at: string, cfg: PerformConfig,
       if (typeof path !== 'string' || !path.startsWith('/') || path.startsWith('//')) {
         throw new Error(`sink.fetch path must begin with one '/', got ${JSON.stringify(path)}`)
       }
-      const { method: asking = 'GET', body, headers: asked } = (init ?? {}) as { method?: unknown; body?: unknown; headers?: unknown }
+      const { method: asking = 'GET', body: requested, headers: asked } = (init ?? {}) as { method?: unknown; body?: unknown; headers?: unknown }
+      // A body naming no tier takes the deployment's (tieredBody), as the node airlock sends it.
+      const body = spec.target.kind === 'tsbifrost' ? tieredBody(spec.declaration.handler, spec.target.tier, requested) : requested
       const method = sinkMethod(asking, body)
       // Taken at the call, before any await, as the container's cage takes
       // them when it posts the call: a later change to the handler's object
@@ -271,7 +261,7 @@ function makeSink(spec: EdgeEffect, key: string, at: string, cfg: PerformConfig,
           res = await tsbifrost(new Request(`http://tsbifrost:${TSBIFROST_PORT}${path}`, request))
         } else if (spec.target.kind === 'origin') {
           res = await fetcher(new URL(path, base).href, request)
-        } else if (spec.target.kind === 'container' || spec.target.kind === 'isolate') {
+        } else {
           // A container's stub dials the class's own port, and an isolate's
           // service binding its Worker, so the URL names only the bridge. What
           // either answers is the sink's answer; what the infrastructure fails
@@ -281,8 +271,6 @@ function makeSink(spec: EdgeEffect, key: string, at: string, cfg: PerformConfig,
           const { bridge, binding } = spec.target
           const bound = spec.target.kind === 'container' ? containerStub(cfg.env, binding, bridge) : isolateService(cfg.env, binding, bridge)
           res = await bound.fetch(new Request(`http://${bridge}${path}`, request))
-        } else {
-          throw new Error(`${key}: bridge ${spec.target.bridge} is not deployed on cloudflare and has no sink here`)
         }
         return { status: res.status, text: await res.text() }
       })())
@@ -398,7 +386,7 @@ async function reaching<T>(call: () => Promise<T>, backoffMs: number, until = -I
  * handler, the answer. A run the object has moved past is skipped unrun; an
  * effect this dispatcher does not know, as while a publish deploys the
  * object before it, is the run's error. */
-export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, run: DispatchedRun, cfg: PerformConfig & { rpcBackoffMs?: number; now?: () => number } = {}): Promise<'answered' | 'superseded'> {
+export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, run: DispatchedRun, deployment: Deployment, bridges: EdgeBridges, cfg: PerformConfig & { rpcBackoffMs?: number; now?: () => number } = {}): Promise<'answered' | 'superseded'> {
   const backoff = cfg.rpcBackoffMs ?? RPC_BACKOFF_MS
   // This delivery's own name: asked again after a lost reply, the claim it
   // made comes back; a second delivery of the same message claims nothing.
@@ -408,8 +396,9 @@ export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, ru
   const { entered } = claimed
   let answer: RunAnswer
   try {
-    const spec = effects[claimed.effect] ?? die(`${run.key}: effect ${claimed.effect} is not in this dispatcher's effects.json`)
-    answer = { outcome: await performEffect(spec, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, cfg) }
+    const handler = effects[claimed.effect] ?? die(`${run.key}: effect ${claimed.effect} is not in this dispatcher's effects.json`)
+    const target = edgeTarget(deployment, claimed.effect, bridges, extractEnv(cfg.env).strings)
+    answer = { outcome: await performEffect({ ...handler, target }, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, cfg) }
   } catch (e) {
     answer = { error: e instanceof Error ? e.message : String(e) }
   }
@@ -429,6 +418,8 @@ export interface DispatcherEnv {
   /** The release's origin, from its domain: a handler's sink.origin, the same
    * on every run of that release. */
   ORIGIN?: string
+  /** The deployment of config.json this Worker runs as (edgeDeployment). */
+  PRONTO_DEPLOYMENT?: string
   /** A bridge's container, BRIDGE_<NAME> (pronto's edge-bridges.ts). */
   [binding: `BRIDGE_${string}`]: ContainerBinding | undefined
 }
@@ -451,15 +442,17 @@ export function imagePlane(env: DispatcherEnv): BlobStore | undefined {
 
 /** The dispatcher Worker: the airlock queue's consumer. Each message is one
  * run; the queue never redelivers (max_retries 0), since the object's lease
- * on the run is what dispatches it again. */
-export function edgeDispatcher({ effects, ai }: { effects: EdgeEffects; ai?: AiCapabilitiesConfig }) {
+ * on the run is what dispatches it again. Each run calls the sink its
+ * deployment's section names (edgeTarget). */
+export function edgeDispatcher({ effects, bridges = {}, config, ai }: { effects: EdgeEffects; bridges?: EdgeBridges; config: Config; ai?: AiCapabilitiesConfig }) {
   return {
     async queue(batch: { messages: { body: unknown; ack(): void }[] }, env: DispatcherEnv): Promise<void> {
       const cluster = env.CLUSTER.get(env.CLUSTER.idFromName('cluster')) as unknown as ClusterRuns
+      const deployment = edgeDeployment(config, env as unknown as Record<string, unknown>)
       await Promise.all(batch.messages.map(async (message) => {
         const run = message.body as DispatchedRun
         try {
-          await dispatchRun(cluster, effects, run, { ai, env: env as unknown as Record<string, unknown>, blobs: imagePlane(env), origin: env.ORIGIN })
+          await dispatchRun(cluster, effects, run, deployment, bridges, { ai, env: env as unknown as Record<string, unknown>, blobs: imagePlane(env), origin: env.ORIGIN })
         } finally {
           message.ack()
         }

@@ -4,6 +4,7 @@
     "up": false,
     "manual": false,
     "environment": {
+      "PRONTO_CONFIG": "/auth/config.json",
       "DATABASE_URL": "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@database:5432/${POSTGRES_DB:-mecha}",
       "AUTH_STATEMENT_TIMEOUT_MS": "5000",
       "PGRST_JWT_SECRET": "${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}",
@@ -11,7 +12,7 @@
       "WEBAUTHN_ORIGIN": "${WEBAUTHN_ORIGIN:-https://localhost:*}",
       "ANDROID_APK_KEY_HASHES": "${ANDROID_APK_KEY_HASHES:-}",
       "NATIVE_SCHEMES": "${NATIVE_SCHEMES:-}",
-      "OIDC_PROVIDERS": "${OIDC_PROVIDERS:-}"
+      "PRONTO_DEPLOYMENT": "dev"
     },
     "ports": [],
     "volumes": [],
@@ -39,14 +40,15 @@
       "name": "libraries_mecha-auth-image"
     },
     "workdir": "/app",
+    "copy": [],
     "epilogue": [
+      "COPY <<'CONFIG' /auth/config.json\n{\"deployments\":{\"dev\":{\"identity\":{\"providers\":[]}}}}\nCONFIG",
       "RUN mkdir -p /monorepo"
     ],
     "add": [],
     "mounts": [],
     "secrets": {},
     "extra_hosts": [],
-    "copy": [],
     "healthcheck": null,
     "expose": [],
     "entrypoint": null,
@@ -54,9 +56,9 @@
     "cmd": null
   },
   "entrypoint": {
-    "do": "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); exec deno run --allow-net --allow-env --config ($app | path join 'deno.json') ($app | path join 'main.ts')",
+    "do": "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); let config = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join $'auth-config-($nu.pid).json'); '{\"deployments\":{\"dev\":{\"identity\":{\"providers\":[]}}}}' | save -f $config; with-env {PRONTO_CONFIG: $config} { exec deno run --allow-net --allow-env $\"--allow-read=($config)\" --config ($app | path join 'deno.json') ($app | path join 'main.ts') }",
     "dockerfile": {
-      "do": "deno run --allow-net --allow-env --config /app/deno.json /app/main.ts",
+      "do": "deno run --allow-net --allow-env --allow-read=/auth/config.json --config /app/deno.json /app/main.ts",
       "shell": "exec"
     },
     "shell": "nu",
@@ -78,7 +80,7 @@
       "WEBAUTHN_ORIGIN": "${WEBAUTHN_ORIGIN:-https://localhost:*}",
       "ANDROID_APK_KEY_HASHES": "${ANDROID_APK_KEY_HASHES:-}",
       "NATIVE_SCHEMES": "${NATIVE_SCHEMES:-}",
-      "OIDC_PROVIDERS": "${OIDC_PROVIDERS:-}"
+      "PRONTO_DEPLOYMENT": "dev"
     },
     "after": {
       "database": "healthy",
@@ -199,6 +201,7 @@
           "services/auth/atproto.ts",
           "services/auth/claims.ts",
           "services/auth/core.ts",
+          "services/auth/deployment.ts",
           "services/auth/handles.ts",
           "services/auth/jwt.ts",
           "services/auth/main.ts",
@@ -206,7 +209,11 @@
           "services/auth/oidc.ts",
           "services/auth/schema.ts",
           "services/auth/session.ts",
-          "services/auth/where.ts"
+          "services/auth/where.ts",
+          "services/airlock/config.ts",
+          "services/airlock/expand.ts",
+          "services/airlock/reentry.ts",
+          "services/compute/language.ts"
         ],
         "exclude": []
       },
@@ -228,6 +235,7 @@
               "services/auth/atproto.ts",
               "services/auth/claims.ts",
               "services/auth/core.ts",
+              "services/auth/deployment.ts",
               "services/auth/handles.ts",
               "services/auth/jwt.ts",
               "services/auth/main.ts",
@@ -235,7 +243,11 @@
               "services/auth/oidc.ts",
               "services/auth/schema.ts",
               "services/auth/session.ts",
-              "services/auth/where.ts"
+              "services/auth/where.ts",
+              "services/airlock/config.ts",
+              "services/airlock/expand.ts",
+              "services/airlock/reentry.ts",
+              "services/compute/language.ts"
             ],
             "exclude": []
           }

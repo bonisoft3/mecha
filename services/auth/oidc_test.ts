@@ -14,6 +14,7 @@ import {
   type ConsumedTicket,
   discovery,
   type Config,
+  type Identity,
   JWKS_TIMEOUT_MS,
   keySource,
   type Links,
@@ -156,10 +157,9 @@ function memory(): Links & { users: Map<string, User & { name: string | null; em
   };
 }
 
-const GOOGLE: Record<string, string> = { OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CLIENT_SECRET: "shh" };
+const GOOGLE: Record<string, string> = { OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CLIENT_SECRET: "shh" };
 // A deployment putting another issuer in Google's place, as pronto-identity's broker is.
 const BROKERED: Record<string, string> = {
-  OIDC_PROVIDERS: "google",
   OIDC_GOOGLE_ISSUER: "https://broker.test",
   OIDC_GOOGLE_INTERNAL: "http://broker.internal:28443",
   OIDC_GOOGLE_CLIENT_ID: "origin",
@@ -178,8 +178,10 @@ const deviceFor = (providers: Record<string, Provider>, links: Links, origin = O
   });
 };
 
-async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"]) {
-  const providers = providersFrom((name) => env[name]);
+const ON: Identity = { providers: ["google"] };
+
+async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"], identity = ON) {
+  const providers = providersFrom((name) => env[name], identity);
   const issuer = env.OIDC_GOOGLE_ISSUER ?? "https://accounts.google.com";
   const brokered = issuer !== "https://accounts.google.com";
   const idp = await provider(
@@ -290,7 +292,7 @@ Deno.test("an issuer's trailing slash survives discovery, sign-in and session ad
 });
 
 Deno.test("discovery compares the exact issuer and rewrites only endpoints under its URL", async () => {
-  const p = providersFrom((name) => ({ ...BROKERED, OIDC_GOOGLE_ISSUER: "https://broker.test/", OIDC_GOOGLE_INTERNAL: "http://broker.internal:28443/" })[name]).google;
+  const p = providersFrom((name) => ({ ...BROKERED, OIDC_GOOGLE_ISSUER: "https://broker.test/", OIDC_GOOGLE_INTERNAL: "http://broker.internal:28443/" })[name], ON).google;
   const document = {
     issuer: p.issuer,
     authorization_endpoint: "https://broker.test/authorize",
@@ -392,7 +394,7 @@ Deno.test("a discovery document naming another issuer is refused", async () => {
   const routes = oidc({
     secret: SECRET,
     origin: () => ORIGIN,
-    providers: providersFrom((name) => ({ ...GOOGLE, OIDC_GOOGLE_ISSUER: "https://not-google.test", OIDC_GOOGLE_INTERNAL: "https://accounts.google.com" })[name]),
+    providers: providersFrom((name) => ({ ...GOOGLE, OIDC_GOOGLE_ISSUER: "https://not-google.test", OIDC_GOOGLE_INTERNAL: "https://accounts.google.com" })[name], ON),
     links: s.links,
     device: deviceFor({}, s.links),
     fetcher: s.idp.fetcher as typeof fetch,
@@ -531,24 +533,27 @@ Deno.test("the return path stays on this origin and off the auth service", () =>
 });
 
 Deno.test("a provider is configured by name, and refused at startup when it cannot sign anyone in", () => {
-  const from = (vars: Record<string, string>) => providersFrom((name) => vars[name]);
-  assertEquals(from({}), {});
+  const from = (vars: Record<string, string>, providers = ["google"]) => providersFrom((name) => vars[name], { providers });
+  assertEquals(from({}, []), {});
   const google: Provider = from(GOOGLE).google;
   assertEquals(google.issuers, ["https://accounts.google.com", "accounts.google.com"]);
   assertEquals(google.secret, "shh");
   // Google's aliases are not lent to an issuer in its place.
   assertEquals(from(BROKERED).google.issuers, ["https://broker.test"]);
-  assertEquals(from({ OIDC_PROVIDERS: "acme", OIDC_ACME_ISSUER: "https://id.acme.test/", OIDC_ACME_CLIENT_ID: "c" }).acme.issuer, "https://id.acme.test/");
-  for (const [vars, why] of [
-    [{ OIDC_PROVIDERS: "google" }, "OIDC_GOOGLE_CLIENT_ID is required"],
-    [{ OIDC_PROVIDERS: "acme", OIDC_ACME_CLIENT_ID: "c" }, "OIDC_ACME_ISSUER is required"],
-    [{ ...GOOGLE, OIDC_GOOGLE_ISSUER: "http://id.test" }, "is not https"],
-    [{ ...GOOGLE, OIDC_GOOGLE_AUTHORIZE_PARAMS: "redirect_uri=https://evil.test" }, "sets redirect_uri"],
-    [{ OIDC_PROVIDERS: "Google", OIDC_GOOGLE_CLIENT_ID: "c" }, "not a lowercase word"],
-    [{ ...GOOGLE, OIDC_GOOGLE_CREDENTIAL: "yes" }, "not true"],
-    [{ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_CREDENTIAL: "true" }, "a registered client"],
+  assertEquals(from({ OIDC_ACME_ISSUER: "https://id.acme.test/", OIDC_ACME_CLIENT_ID: "c" }, ["acme"]).acme.issuer, "https://id.acme.test/");
+  for (const [vars, providers, why] of [
+    [{}, ["google"], "OIDC_GOOGLE_CLIENT_ID is required"],
+    [{ OIDC_ACME_CLIENT_ID: "c" }, ["acme"], "OIDC_ACME_ISSUER is required"],
+    [{ ...GOOGLE, OIDC_GOOGLE_ISSUER: "http://id.test" }, ["google"], "is not https"],
+    [{ ...GOOGLE, OIDC_GOOGLE_AUTHORIZE_PARAMS: "redirect_uri=https://evil.test" }, ["google"], "sets redirect_uri"],
+    [{ OIDC_GOOGLE_CLIENT_ID: "c" }, ["Google"], "not a lowercase word"],
+    [{ ...GOOGLE, OIDC_GOOGLE_CREDENTIAL: "yes" }, ["google"], "not true"],
+    [{ OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_CREDENTIAL: "true" }, ["google"], "a registered client"],
+    // The providers are the deployment's identity alone: a stale
+    // OIDC_PROVIDERS beside it would read as a second source.
+    [{ ...GOOGLE, OIDC_PROVIDERS: "google" }, ["google"], "OIDC_PROVIDERS is set"],
   ] as const) {
-    assertThrows(() => from(vars), Error, why);
+    assertThrows(() => from(vars, [...providers]), Error, why);
   }
 });
 
@@ -629,7 +634,7 @@ function memoryTickets() {
 }
 
 async function setupNative(schemes: readonly string[] = ["snapcards", "snapcards-dev"]) {
-  const providers = providersFrom((name) => GOOGLE[name]);
+  const providers = providersFrom((name) => GOOGLE[name], ON);
   const idp = await provider({ issuer: "https://accounts.google.com", iss: "accounts.google.com", alg: "RS256", secret: "shh" });
   const guests = new Map<string, { handle: string; linked: boolean }>();
   const users = new Map<string, User & { name: string | null; email: string | null }>();
@@ -881,13 +886,13 @@ Deno.test("guest promotion on OIDC start validates unlinked guest tokens and pre
 Deno.test("the providers a deployment turns on are the ways in it tells the page, and none where it turns on none", async () => {
   const on = await setup();
   assertEquals(await (await on.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: {} });
-  const off = await setup({});
+  const off = await setup({}, memory(), ORIGIN, undefined, { providers: [] });
   assertEquals(await (await off.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: [], credential: {} });
 });
 
 // Google's own button (Identity Services, FedCM where the browser has it)
 // hands the page an ID token for the client registered to the page's origins.
-const CREDENTIAL: Record<string, string> = { OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CREDENTIAL: "true" };
+const CREDENTIAL: Record<string, string> = { OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CREDENTIAL: "true" };
 
 async function credentialSignIn(s: Awaited<ReturnType<typeof setup>>, bend: { claims?: Record<string, unknown>; nonce?: (asked: string) => string; cookie?: (c: string, nonce: string) => string | Promise<string>; origin?: string; hint?: string; add?: boolean } = {}) {
   const asked = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/nonce${bend.add ? "?add" : ""}`));
@@ -1083,10 +1088,11 @@ function atprotoServer(bend: { sub?: string; tokenStatus?: number } = {}) {
   return { fetcher, answer, pushed };
 }
 
-const BLUESKY: Record<string, string> = { OIDC_PROVIDERS: "bluesky" };
+const BLUESKY: Record<string, string> = {};
+const BLUESKY_ON: Identity = { providers: ["bluesky"] };
 
 async function setupBluesky(server = atprotoServer(), links = memory()) {
-  const providers = providersFrom((name) => BLUESKY[name]);
+  const providers = providersFrom((name) => BLUESKY[name], BLUESKY_ON);
   const device = deviceFor(providers, links);
   // Every name is public but rebind.test, which answers an inside address.
   const addresses = (host: string) => Promise.resolve([host === "rebind.test" ? "10.0.0.5" : "93.184.216.34"]);
@@ -1188,10 +1194,10 @@ Deno.test("a Bluesky server unavailable or slowing sign-ins down is no refusal o
 });
 
 Deno.test("Bluesky names no client, issuer or secret of a deployment's, and offers no native sign-in", async () => {
-  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_CLIENT_ID: "abc" })[n]), Error, "whose client is the origin");
-  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ISSUER: "https://x.test" })[n]), Error, "means nothing");
-  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ENTRYWAY: "http://x.test" })[n]), Error, "is not https on 443");
-  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ENTRYWAY: "https://x.test:8443" })[n]), Error, "is not https on 443");
+  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_CLIENT_ID: "abc" })[n], BLUESKY_ON), Error, "whose client is the origin");
+  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ISSUER: "https://x.test" })[n], BLUESKY_ON), Error, "means nothing");
+  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ENTRYWAY: "http://x.test" })[n], BLUESKY_ON), Error, "is not https on 443");
+  assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ENTRYWAY: "https://x.test:8443" })[n], BLUESKY_ON), Error, "is not https on 443");
   const s = await setupBluesky();
   assertEquals((await s.serve(new Request(`${ORIGIN}/auth/oidc/bluesky/start?return=native&scheme=snapcards`))).status, 400);
   assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["bluesky"], credential: {} });

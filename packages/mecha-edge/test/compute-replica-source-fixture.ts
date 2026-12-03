@@ -1,5 +1,6 @@
 import { DurableObject } from 'cloudflare:workers'
 import { edgeObject } from '../src/object.ts'
+import { config } from './deployment.ts'
 import { ComputeReaderOwners } from '../src/compute-reader-owners.ts'
 import { readerName, physicalSnapshotId } from '../src/compute-reader.ts'
 import { PhysicalSnapshots } from '../../pglite-workerd/src/physical-snapshot.ts'
@@ -11,7 +12,7 @@ import icu from '../../pglite-workerd/dist/icu-root.tgz'
 
 const assets = { pgliteWasm, initdbWasm, pgliteData, icu }
 export class Coordinator extends DurableObject { async wake() {} }
-const Base = edgeObject({ assets, tables: ['note', 'board'], clock: 'disabled', compute: { computations, machine, physicalSnapshots: true, reader: 'current' } })
+const Base = edgeObject({ config, assets, tables: ['note', 'board'], clock: 'disabled', compute: { computations, machine, physicalSnapshots: true, reader: 'current' } })
 export class Cluster extends Base {
   #transactions = 0
   #observing = false

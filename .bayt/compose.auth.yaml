@@ -23,6 +23,7 @@ services:
         condition: service_completed_successfully
     environment:
       PORT: "9999"
+      PRONTO_CONFIG: /auth/config.json
       DATABASE_URL: >-
         postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@database:5432/${POSTGRES_DB:-mecha}
       AUTH_STATEMENT_TIMEOUT_MS: "5000"
@@ -31,7 +32,7 @@ services:
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://localhost:*}
       ANDROID_APK_KEY_HASHES: ${ANDROID_APK_KEY_HASHES:-}
       NATIVE_SCHEMES: ${NATIVE_SCHEMES:-}
-      OIDC_PROVIDERS: ${OIDC_PROVIDERS:-}
+      PRONTO_DEPLOYMENT: dev
     image: bayt-libraries_mecha-auth:${BAYT_IMAGE_TAG:-${COMPOSE_PROJECT_NAME}}
     networks:
       default:

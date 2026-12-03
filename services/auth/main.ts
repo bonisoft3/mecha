@@ -33,7 +33,8 @@ import {
   SUBSET_PARAMS,
   subsetParams,
 } from "./where.ts";
-import { type Provider, providersFrom } from "./oidc.ts";
+import { type Provider } from "./oidc.ts";
+import { deploymentProviders } from "./deployment.ts";
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from "./schema.ts";
 export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
 
@@ -87,7 +88,7 @@ const RP_ID = required("WEBAUTHN_RP_ID");
 const ORIGIN = admittedOrigin(RP_ID, required("WEBAUTHN_ORIGIN"));
 const ANDROID_ORIGINS = androidOrigins(Deno.env.get("ANDROID_APK_KEY_HASHES"));
 const NATIVE_SCHEMES = nativeSchemesFrom(Deno.env.get("NATIVE_SCHEMES"));
-const OIDC_PROVIDERS = providersFrom((name) => Deno.env.get(name));
+const PROVIDERS = await deploymentProviders(Deno.env.toObject());
 const ENV_RECOVERY = resolveRecoveryConfig({
   envDelay: Deno.env.get("AUTH_RECOVERY_DELAY_S"),
   envCodes: Deno.env.get("AUTH_RECOVERY_CODES"),
@@ -508,7 +509,7 @@ function coreFor(opts: AuthHandlerOptions) {
     rpId: () => rpId,
     origin: (req) => doorOrigin(configured, req.headers.get("host")),
     ceremonyOrigins: (req) => ceremonyOrigins(configured, req.headers.get("host"), android),
-    providers: opts.providers ?? OIDC_PROVIDERS,
+    providers: opts.providers ?? PROVIDERS,
     nativeSchemes: opts.nativeSchemes !== undefined ? nativeSchemesFrom(opts.nativeSchemes) : NATIVE_SCHEMES,
     fetcher: opts.fetcher,
     recovery,

@@ -280,7 +280,7 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 // system's loader, path and certificates, which a secret's value would
 // change or print; and the trusted issuer's settings crud's are interpolated
 // from (PGRST_JWKS among PG*), which the same environment would set.
-#ReservedSecretName: "^(DATABASE_URL|PG[A-Z0-9_]*|MESH_URL|AIRLOCK_[A-Z0-9_]*|TRUSTED_[A-Z0-9_]*|BLOB_URL|ORIGIN|PORT|SAYT_PLATFORM|BAYT_[A-Z0-9_]*|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|DENO_[A-Z0-9_]*|LD_[A-Z0-9_]*|PATH|HOME|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR)$"
+#ReservedSecretName: "^(DATABASE_URL|PG[A-Z0-9_]*|MESH_URL|AIRLOCK_[A-Z0-9_]*|PRONTO_DEPLOYMENT|TRUSTED_[A-Z0-9_]*|BLOB_URL|ORIGIN|PORT|SAYT_PLATFORM|BAYT_[A-Z0-9_]*|HTTP_PROXY|HTTPS_PROXY|ALL_PROXY|NO_PROXY|DENO_[A-Z0-9_]*|LD_[A-Z0-9_]*|PATH|HOME|TMPDIR|SSL_CERT_FILE|SSL_CERT_DIR)$"
 
 #BridgeInstanceType: "lite" | "basic" | "standard-1" | "standard-2" | "standard-3" | "standard-4"
 
@@ -468,6 +468,8 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 
 // The port mecha's AI gateway (services/airlock/tsbifrost.ts) serves its daprd on.
 #TsBifrostPort: 8090
+// The keys tsbifrost calls its providers with.
+#AiProviderKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"]
 
 #AiModality:    "text" | "image"
 #AiTier:        "browser" | "cheap" | "heavy"
@@ -524,22 +526,24 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	}
 }
 
-// An external effect as the cluster places it: its name, the one origin it
-// may reach, the bridge it reaches through, or the AI modality/tier it routes
-// through tsbifrost, and where the app keeps its handler and its binding.
+// An external effect as the cluster places it: its name, the one origin the
+// dev deployment reaches, the bridge it reaches through, or the AI
+// modality/tier it routes through tsbifrost, and where the app keeps its
+// handler. Its daprd endpoint is the running deployment's (meta.config).
 #Effect: {
 	let E = self
 
 	// The rest of the airlock's daprd's resources, in the directory an effect's
-	// endpoint is written to.
+	// endpoint is rendered to.
 	name: =~#EffectName & !="blobs" & !="wall" & !="resiliency"
-	{origin: #Origin} | {bridge: =~#EffectName} | {ai: #AiModality, tier: *"cheap" | #AiBackendTier}
+	// An origin the dev deployment's configuration names from the environment
+	// (services/airlock/expand.ts) is the running deployment's to expand.
+	{origin: #Origin | =~#"\$"#} | {bridge: =~#EffectName} | {ai: #AiModality, tier: *"cheap" | #AiBackendTier}
 
 	// A read is an HTTP GET whose answer is its outcome: no handler
 	// (services/airlock/read.ts).
 	read: *false | bool
 	if !read {handler: *"effects/\(E.name).js" | string}
-	endpoint: *"services/airlock/dapr/\(E.name).yaml" | string
 	// The environment variables whose values the handler is handed.
 	secrets?: [...=~#SecretName & !~#ReservedSecretName]
 	// Its handler is also handed a value a reader typed, which the airlock
@@ -547,7 +551,10 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	secretFields?: true
 	// Its bridge stands in for a sink elsewhere, so the keys it takes are fakes
 	// with a default rather than a refusal to start.
-	simulated?: true
+	standIn?: true
+	// False where the dev deployment does not reach it (a bridge with no
+	// stand-in): the airlock settles it not deployed and reads none of its keys.
+	deployed: *true | false
 }
 
 // The networks around the airlock. `airlock`, internal, holds the airlock, the
@@ -753,10 +760,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// The deployment's OIDC_<NAME>_<SETTING> wins over each, so the program
 		// may name another issuer in the provider's place and an environment
 		// another still; a provider whose client neither gives refuses to start.
-		// A secret is the deployment's alone. Which are on is the deployment's
-		// too (OIDC_PROVIDERS): a release turns on these, a local stack none,
-		// so it signs in by what needs no one else. A provider signs a person
-		// in, so it presupposes `auth`.
+		// A secret is the deployment's alone. Which are on is the running
+		// deployment's section of config.json (meta.config), whose dev section,
+		// where mecha writes it, turns on these. A provider signs a person in,
+		// so it presupposes `auth`.
 		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool}
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
@@ -949,12 +956,11 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	_effects: [for e in X.state.effects {
 		name: [if regexp.Match(#EffectName, e.name) {e.name}][0]
 		if e.handler != _|_ {handler: e.handler}
-		endpoint: e.endpoint
 	}]
 	// The origins and the bridges the effects reach, read from the
 	// declaration as the signing keys are, so a refused origin or a bridge no
 	// one declared fails the export rather than dropping out of a list.
-	_origins: [for e in X.state.effects if e.origin != _|_ {[if regexp.Match(#OriginPattern, e.origin) {e.origin}][0]}]
+	_origins: [for e in X.state.effects if e.origin != _|_ if !strings.Contains(e.origin, "$") {[if regexp.Match(#OriginPattern, e.origin) {e.origin}][0]}]
 	_reached: [for e in X.state.effects if e.bridge != _|_ {[if list.Contains(_bridgeNames, e.bridge) {e.bridge}][0]}]
 	_aiEffects: [for e in X.state.effects if e.ai != _|_ {{
 		modality: [if regexp.Match("^(text|image)$", e.ai) {e.ai}][0]
@@ -972,8 +978,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	// The secrets, each matched like the fields above. Read from the
 	// declaration, so a refused name fails the export instead of silently
 	// leaving the airlock without it.
-	_secrets:          [for e in X.state.effects if e.secrets != _|_ for s in e.secrets {[if regexp.Match(#SecretName, s) if !regexp.Match(#ReservedSecretName, s) {s}][0]}]
-	_simulatedSecrets: {for e in X.state.effects if e.secrets != _|_ if e.simulated != _|_ for s in e.secrets {(s): true}}
+	_secrets: [for e in X.state.effects if e.secrets != _|_ if e.deployed for s in e.secrets {[if regexp.Match(#SecretName, s) if !regexp.Match(#ReservedSecretName, s) {s}][0]}]
+	_standInSecrets: {for e in X.state.effects if e.secrets != _|_ if e.standIn != _|_ for s in e.secrets {(s): true}}
 	_onComplete: {
 		in:  string
 		out: [if regexp.Match(#ComputationRpc, in) {in}, error("onComplete: invalid value \(json.Marshal(in))")][0]
@@ -1339,24 +1345,33 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				}
 			}
 			if X.capabilities.auth {
+				// The running deployment's section of config.json gives the auth
+				// service its providers and broker (services/auth/deployment.ts),
+				// as it gives the airlock its effects: the consumer's (meta.config),
+				// else mecha's own, whose dev section turns on capabilities.signIn.
+				let _own = X.meta.config == null
+				let _ownConfig = json.Marshal({deployments: dev: identity: providers: [for p, _ in X.capabilities.signIn {p}]})
+				let _config = [if _own {"let config = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join $'auth-config-($nu.pid).json'); '\(_ownConfig)' | save -f $config; "}, "let config = ('\(X.meta.config)' | path expand); "][0]
 				"auth": X._image & {
 					"process-compose": {
 						activate: "mise x --"
 						env?:     _
 					}
+					if !_own {srcs: globs: [X.meta.config]}
 					dockerfile: {
 						from: (_from & {in: X.meta.images.auth}).out
 						// deno runs `main.ts` from the working directory, and bayt
 						// sets one per stage.
-						workdir:  "/app"
-						epilogue: ["RUN mkdir -p /monorepo"]
+						workdir: "/app"
+						if !_own {copy: [{srcs: [X.meta.config], dst: "/auth/config.json"}]}
+						epilogue: list.Concat([[if _own {"COPY <<'CONFIG' /auth/config.json\n\(_ownConfig)\nCONFIG"}], ["RUN mkdir -p /monorepo"]])
 					}
 					expose: http: {port: 9999, env: "PORT"}
 					entrypoint: {
-						do:    "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); exec deno run --allow-net --allow-env --config ($app | path join 'deno.json') ($app | path join 'main.ts')"
+						do:    "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); \(_config)with-env {PRONTO_CONFIG: $config} { exec deno run --allow-net --allow-env $\"--allow-read=($config)\" --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"
 						shell: "nu"
 						dockerfile: {
-							do:    "deno run --allow-net --allow-env --config /app/deno.json /app/main.ts"
+							do:    "deno run --allow-net --allow-env --allow-read=/auth/config.json --config /app/deno.json /app/main.ts"
 							shell: "exec"
 						}
 						env: {
@@ -1377,7 +1392,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							WEBAUTHN_ORIGIN:        "${WEBAUTHN_ORIGIN:-https://localhost:*}"
 							ANDROID_APK_KEY_HASHES: "${ANDROID_APK_KEY_HASHES:-}"
 							NATIVE_SCHEMES:         "${NATIVE_SCHEMES:-}"
-							OIDC_PROVIDERS:         "${OIDC_PROVIDERS:-}"
+							// The local stack is the dev deployment.
+							PRONTO_DEPLOYMENT: "dev"
+							for n in X.meta.identityEnv {(n): "${\(n):-}"}
 							// Bluesky's entryway and AppView, Bluesky's own unless a
 							// deployment names others.
 							if X.capabilities.signIn.bluesky != _|_ {
@@ -1393,7 +1410,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						after: X._schemaReady
 					}
-					compose: {}
+					compose: {
+						environment: PRONTO_CONFIG: "/auth/config.json"
+						if !_own {develop: watch: [{action: "sync+restart", path: "../\(X.meta.config)", target: "/auth/config.json"}]}
+					}
 				}
 			}
 			caddy: bayt.healthcheck.http200 & X._image & {
@@ -2239,7 +2259,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 			// worker hears an interpreter's enqueue at the interpreter's commit
 			// (services/airlock/airlock.ts), and the instance is up whenever
 			// the cluster is.
-			if len(X.state.effects) > 0 {
+			if len(X.state.effects) > 0 && X.meta.config == null {
+				airlock: error("effects need meta.config, the config.json whose deployments name each effect's sink")
+			}
+			if len(X.state.effects) > 0 && X.meta.config != null {
 				airlock: bayt.healthcheck.tcp & X._image & {
 					"process-compose": activate: "mise x --"
 					// The port opens once every handler is admitted and the worker
@@ -2254,7 +2277,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					entrypoint: {
 						shell: "nu"
 						do: strings.Join(list.Concat([
-							["let base = ($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir); let dir = ($base | path join $'airlock-($nu.pid)-(random int 1000..9999)'); mkdir ($dir | path join 'effects'); cp -f '\(X.meta.airlock)' ($dir | path join 'effects.json');"],
+							["let base = ($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir); let dir = ($base | path join $'airlock-($nu.pid)-(random int 1000..9999)'); mkdir ($dir | path join 'effects'); cp -f '\(X.meta.airlock)' ($dir | path join 'effects.json'); cp -f '\(X.meta.config)' ($dir | path join 'config.json');"],
 							[for e in X._effects if e.handler != _|_ {"cp -f '\(e.handler)' ($dir | path join 'effects/\(e.name).js');"}],
 							["let app = (if (($env.AIRLOCK_APP_DIR? | default '') != '') { $env.AIRLOCK_APP_DIR } else if ('services/airlock/main.ts' | path exists) { 'services/airlock' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/airlock') }); with-env { AIRLOCK_DIR: $dir } { exec deno run --frozen --unstable-worker-options --allow-net --allow-read --allow-env --allow-sys --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"],
 						]), " ")
@@ -2267,7 +2290,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// The door's own origin, which a handler names to a sink
 							// that calls or links back (handler.ts's sink.origin).
 							ORIGIN: origin
-							if len(X.state.bridges) > 0 {AIRLOCK_TARGET: "local"}
+							// The local stack is the dev deployment, whatever the
+							// caller's environment names.
+							PRONTO_DEPLOYMENT: "dev"
 
 							// An answer's bytes go to the blob plane, served by imgproxy
 							// (services/airlock/blobs.ts).
@@ -2287,21 +2312,22 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// it rather than hand a handler a guessable one.
 							for k in X._secrets {
 								"\(k)": [
-									if X._simulatedSecrets[k] != _|_ {"${\(k):-simulator}"},
+									if X._standInSecrets[k] != _|_ {"${\(k):-simulator}"},
 									"${\(k):?\(k) is required: an effect declares it}",
 								][0]
 							}
 						}
 						after: {X._schemaReady, "airlock-mesh": "healthy"}
 					}
-					srcs: globs: list.Concat([[X.meta.airlock], [for e in X._effects if e.handler != _|_ {e.handler}]])
+					srcs: globs: list.Concat([[X.meta.airlock, X.meta.config], [for e in X._effects if e.handler != _|_ {e.handler}]])
 					dockerfile: {
 						from:    (_from & {in: X.meta.images.airlock}).out
 						workdir: "/app/airlock"
 						// Delivered where the manifest names them: AIRLOCK_DIR's
-						// effects.json, and effects/<name>.js beside it.
+						// effects.json, and effects/<name>.js beside it; and the
+						// configuration it was built with beside them.
 						copy: list.Concat([
-							[{srcs: [X.meta.airlock], dst: "/airlock/effects.json"}],
+							[{srcs: [X.meta.airlock], dst: "/airlock/effects.json"}, {srcs: [X.meta.config], dst: "/airlock/config.json"}],
 							[for e in X._effects if e.handler != _|_ {srcs: [e.handler], dst: "/airlock/effects/\(e.name).js"}],
 						])
 						// Its own reach, besides the network's: the database, its
@@ -2315,26 +2341,23 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						networks: ["airlock", "airlock-wake"]
 						restart:  "on-failure"
 						develop: watch: list.Concat([
-							[{action: "sync+restart", path: "../\(X.meta.airlock)", target: "/airlock/effects.json"}],
+							[{action: "sync+restart", path: "../\(X.meta.airlock)", target: "/airlock/effects.json"}, {action: "sync+restart", path: "../\(X.meta.config)", target: "/airlock/config.json"}],
 							[for e in X._effects if e.handler != _|_ {action: "sync+restart", path: "../\(e.handler)", target: "/airlock/effects/\(e.name).js"}],
 						])
 					}
 				}
 				// The airlock's daprd: one HTTPEndpoint per effect behind the wall,
 				// no Redis component, and a breaker with no retry, so a call is
-				// made once and the ledger's `entered` counts every attempt.
+				// made once and the ledger's `entered` counts every attempt. The
+				// endpoints are the running deployment's, which render.ts writes
+				// from meta.config before daprd starts, filling each bridge's and
+				// the gateway's address from its environment; so the daprd runs on
+				// the airlock's image, which has the Deno to render them.
 				"airlock-mesh": bayt.healthcheck.tcp & X._image & {
 					let names = [for e in X._effects {e.name}]
-
-					// Longest first, so a bridge's action URL is replaced before its
-					// container's bare one.
-					let _peerUrls = list.Sort(list.Concat([
-						[for b in X.state.bridges {
-							at:  "http://\(b.container):\(b.port)\([if b.action != _|_ {"/actions/\(b.action)"}, ""][0])"
-							env: "BRIDGE_\(strings.ToUpper(strings.Replace(b.name, "-", "_", -1)))_URL"
-						}],
-						[if X._aiOn {at: "http://tsbifrost:\(#TsBifrostPort)", env: "TSBIFROST_URL"}],
-					]), {x: _, y: _, less: len(x.at) > len(y.at)})
+					let render = "--no-config --allow-read --allow-env"
+					// What the stack sets this daprd itself.
+					let _own = list.Concat([["PRONTO_DEPLOYMENT", "AIRLOCK_ORIGINS", "AIRLOCK_BRIDGES", "TSBIFROST_URL", "BLOBS_S3_URL"], [for b in X._bridges {"BRIDGE_\(strings.ToUpper(strings.Replace(b.name, "-", "_", -1)))_URL"}]])
 					healthcheck: {
 						port:           3500
 						interval:       "5s"
@@ -2356,15 +2379,15 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								"'\(base64.Encode(null, (#AirlockResiliency & {effects: names}).out))' | decode base64 | decode utf-8 | save -f ($dir | path join 'airlock/resiliency.yaml');",
 							],
 							[if X.capabilities.blobs {"'\(base64.Encode(null, _blobsBinding))' | decode base64 | decode utf-8 | save -f ($dir | path join 'airlock/blobs.yaml');"}],
-							// An endpoint names a peer by its container address; on the
-							// host each peer is where its URL variable (env below) says.
-							[for e in X._effects {"open --raw '\(e.endpoint)'\(strings.Join([for u in _peerUrls {" | str replace --all '\(u.at)' $env.\(u.env)"}], "")) | save -f ($dir | path join 'airlock/\(e.name).yaml');"}],
-							["exec daprd --app-id airlock --dapr-listen-addresses 127.0.0.1 --dapr-internal-grpc-listen-address 127.0.0.1 --resources-path ($dir | path join 'airlock') --config ($dir | path join 'config.yaml') --dapr-http-port $env.DAPR_HTTP_PORT --dapr-grpc-port $env.DAPR_GRPC_PORT --dapr-internal-grpc-port $env.DAPR_INTERNAL_GRPC_PORT --metrics-port 0 --profile-port 0 --max-body-size 64Mi --log-level info"],
+							["^deno run \(render) $\"--allow-write=($dir | path join 'airlock' 'effects')\" ($app | path join 'render.ts') '\(X.meta.config)' ($dir | path join 'airlock' 'effects') compose;"],
+							["exec daprd --app-id airlock --dapr-listen-addresses 127.0.0.1 --dapr-internal-grpc-listen-address 127.0.0.1 --resources-path ($dir | path join 'airlock') --resources-path ($dir | path join 'airlock' 'effects') --config ($dir | path join 'config.yaml') --dapr-http-port $env.DAPR_HTTP_PORT --dapr-grpc-port $env.DAPR_GRPC_PORT --dapr-internal-grpc-port $env.DAPR_INTERNAL_GRPC_PORT --metrics-port 0 --profile-port 0 --max-body-size 64Mi --log-level info"],
 						]), " ")
 						// What this daprd may reach, on the container where an operator
 						// looks (daprd reads neither): the declared origins and bridges.
 						env: {
-							AIRLOCK_ORIGINS: strings.Join(X._origins, " ")
+							for n in X.meta.configEnv if !list.Contains(_own, n) {(n): "${\(n):-}"}
+							PRONTO_DEPLOYMENT: "dev"
+							AIRLOCK_ORIGINS:   strings.Join(X._origins, " ")
 							AIRLOCK_BRIDGES: strings.Join(list.Concat([[for b in X._bridges {b.name}], [if X._aiOn {"tsbifrost"}]]), " ")
 							if X._aiOn {
 								TSBIFROST_URL: {peer: "tsbifrost", port: "http", prefix: "http://"}
@@ -2380,23 +2403,20 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 									if b.action != _|_ {suffix: "/actions/\(b.action)"}
 								}
 							}
-							for b in X.state.bridges if b.simulator == _|_ {
-								let _act = [if b.action != _|_ {"/actions/\(b.action)"}, ""][0]
-								("BRIDGE_\(strings.ToUpper(strings.Replace(b.name, "-", "_", -1)))_URL"): "http://\(b.container):\(b.port)\(_act)"
-							}
 						}
 						after: {
 							for b in X._bridges if list.Contains(X._reached, b.name) {(b.container): "started"}
 							if X._aiOn {tsbifrost: "started"}
 						}
 					}
-					srcs: globs: [for e in X._effects {e.endpoint}]
+					srcs: globs: [X.meta.config]
 					dockerfile: {
-						from: (_from & {in: X.meta.images.mesh}).out
-						copy: list.Concat([
-							[{from: (_from & {in: X.meta.images.airlock}).out, srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml"}],
-							[for e in X._effects {srcs: [e.endpoint], dst: "/dapr/airlock/\(e.name).yaml"}],
-						])
+						from: (_from & {in: X.meta.images.airlock}).out
+						copy: [
+							{from: (_from & {in: X.meta.images.mesh}).out, srcs: ["/daprd"], dst: "/daprd"},
+							{from: (_from & {in: X.meta.images.airlock}).out, srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml"},
+							{srcs: [X.meta.config], dst: "/airlock/config.json"},
+						]
 						// The blob plane's binding (services/airlock/blobs.ts): rclone-s3
 						// takes any credentials, and the airlock sends bytes as base64.
 						preamble: list.Concat([
@@ -2407,12 +2427,12 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							[if X.capabilities.blobs {"COPY <<'BLOBS' /dapr/airlock/blobs.yaml\n\(_blobsBinding)\nBLOBS"}],
 						])
 						// An answer's pictures outgrow daprd's default 4Mi.
-						entrypoint: ["/daprd", "--app-id", "airlock", "--dapr-listen-addresses", "0.0.0.0", "--resources-path", "/dapr/airlock", "--config", "/dapr/config.yaml", "--dapr-http-port", "3500", "--max-body-size", "64Mi", "--log-level", "info"]
+						entrypoint: ["sh", "-c", "deno run \(render) --allow-write=/dapr/airlock/effects /app/airlock/render.ts /airlock/config.json /dapr/airlock/effects compose && exec /daprd --app-id airlock --dapr-listen-addresses 0.0.0.0 --resources-path /dapr/airlock --resources-path /dapr/airlock/effects --config /dapr/config.yaml --dapr-http-port 3500 --max-body-size 64Mi --log-level info"]
 					}
 					compose: {
 						networks: ["airlock", "airlock-out", "airlock-egress"]
 						restart:  "on-failure"
-						develop: watch: [for e in X._effects {action: "sync+restart", path: "../\(e.endpoint)", target: "/dapr/airlock/\(e.name).yaml"}]
+						develop: watch: [{action: "sync+restart", path: "../\(X.meta.config)", target: "/airlock/config.json"}]
 					}
 				}
 				// Mecha's AI gateway (services/airlock/tsbifrost.ts): normalizes
@@ -2439,9 +2459,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								AI_LOCAL_SDCPP_HOST:  *"${AI_LOCAL_SDCPP_HOST:-http://127.0.0.1:8000}" | bayt.#envValue
 								CF_ACCOUNT_ID:        "${CF_ACCOUNT_ID:-}"
 								CF_API_TOKEN:         "${CF_API_TOKEN:-}"
-								GEMINI_API_KEY:       "${GEMINI_API_KEY:-}"
-								GOOGLE_API_KEY:       "${GOOGLE_API_KEY:-}"
-								OPENAI_API_KEY:       "${OPENAI_API_KEY:-}"
+								for k in #AiProviderKeys {(k): "${\(k):-}"}
 								if X.capabilities.ai != _|_ {
 									AI_MODELS: json.Marshal(X.capabilities.ai)
 								}
@@ -2642,6 +2660,17 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// The program's effects.json (services/airlock/README.md), relative to
 		// the app dir.
 		airlock: *"services/airlock/effects.json" | string
+		// Every deployment's runtime configuration, which the airlock, its
+		// daprd and the auth service read the running one's section of
+		// (services/airlock/config.ts), relative to the app dir; null where the
+		// consumer has none, and the auth service reads mecha's own.
+		config: *null | string
+		// The variables the dev deployment's configuration references, which
+		// its daprd takes from the caller's environment where the stack sets
+		// none, for render.ts to expand.
+		configEnv: *[] | [...=~"^[A-Za-z_][A-Za-z0-9_]*$"]
+		// Those its sign-in names, which the auth service expands.
+		identityEnv: *[] | [...=~"^[A-Za-z_][A-Za-z0-9_]*$"]
 		// The consumer's bounds on the clients mecha's services hold, in
 		// milliseconds: auth's statements, which run as the owner and so under
 		// no role's setting, and each ticker call to crud, which has to outlast

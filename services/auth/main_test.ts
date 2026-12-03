@@ -1558,15 +1558,30 @@ Deno.test({
   },
 });
 
-Deno.test("a provider named without its client is refused at startup", async () => {
+const startup = async (env: Record<string, string>) => {
   const { success, stderr } = await new Deno.Command(Deno.execPath(), {
     args: ["run", "-A", "--frozen", fileURLToPath(new URL("./main.ts", import.meta.url))],
-    env: { OIDC_PROVIDERS: "google" },
+    env,
     stdout: "null",
     stderr: "piped",
   }).output();
   assert(!success);
-  assertStringIncludes(new TextDecoder().decode(stderr), "OIDC_GOOGLE_CLIENT_ID is required");
+  return new TextDecoder().decode(stderr);
+};
+
+Deno.test("a provider its deployment names without its client is refused at startup", async () => {
+  const config = await Deno.makeTempFile({ suffix: ".json" });
+  await Deno.writeTextFile(config, JSON.stringify({ deployments: { dev: { identity: { providers: ["google"] } } } }));
+  assertStringIncludes(await startup({ PRONTO_CONFIG: config, PRONTO_DEPLOYMENT: "dev" }), "OIDC_GOOGLE_CLIENT_ID is required");
+});
+
+// Outside pronto the service read OIDC_PROVIDERS where it was told no
+// config.json: two sources of providers, one of them silent when unset.
+Deno.test("an auth service told no config.json, or no deployment of it, is refused at startup", async () => {
+  assertStringIncludes(await startup({ PRONTO_CONFIG: "", PRONTO_DEPLOYMENT: "dev" }), "PRONTO_CONFIG is not set");
+  const config = await Deno.makeTempFile({ suffix: ".json" });
+  await Deno.writeTextFile(config, JSON.stringify({ deployments: { dev: {} } }));
+  assertStringIncludes(await startup({ PRONTO_CONFIG: config, PRONTO_DEPLOYMENT: "" }), "PRONTO_DEPLOYMENT is not set");
 });
 
 Deno.test({
@@ -1756,7 +1771,7 @@ Deno.test({
       throw new Error(`unexpected fetch: ${url}`);
     };
 
-    const providers = providersFrom((k) => ({ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin" }[k]));
+    const providers = providersFrom((k) => ({ OIDC_GOOGLE_CLIENT_ID: "origin" }[k]), { providers: ["google"] });
     const serve = createHandler({
       rpId: "localhost",
       origin: "https://localhost:54321",
@@ -2290,7 +2305,7 @@ Deno.test({
       way: { kind: "provider", provider: "google", issuer: profile.issuer, sub: profile.sub },
       since: time, exp: time + 3600 }) };
     const serve = createHandler({ rpId: "localhost", origin: `https://${door}`,
-      providers: providersFrom((k) => ({ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin" }[k])) });
+      providers: providersFrom((k) => ({ OIDC_GOOGLE_CLIENT_ID: "origin" }[k]), { providers: ["google"] }) });
     const at = (path: string, body: unknown) => serve(atDoor(`/auth/${path}`, body, door, undefined, jar, `https://${door}`));
     const first = await at("ways/passkey", {});
     assertEquals(first.status, 200);
@@ -2310,8 +2325,8 @@ Deno.test({
   },
 });
 
-const adminProviders = providersFrom(k => ({ OIDC_PROVIDERS: "email", OIDC_EMAIL_CLIENT_ID: "origin", OIDC_EMAIL_ISSUER: "https://id.example.test" }[k]));
-const googleProviders = providersFrom(k => ({ OIDC_PROVIDERS: "google,other", OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_OTHER_CLIENT_ID: "origin", OIDC_OTHER_ISSUER: "https://other.example.test" }[k]));
+const adminProviders = providersFrom(k => ({ OIDC_EMAIL_CLIENT_ID: "origin", OIDC_EMAIL_ISSUER: "https://id.example.test" }[k]), { providers: ["email"] });
+const googleProviders = providersFrom(k => ({ OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_OTHER_CLIENT_ID: "origin", OIDC_OTHER_ISSUER: "https://other.example.test" }[k]), { providers: ["google", "other"] });
 const memberColumns = { group: "group_id", user: "user_id" };
 /** A passkey account's standing session, signed in a day ago with no step-up
  * since, carrying a display email no provider verified. */
@@ -2418,7 +2433,7 @@ Deno.test({
     // left every operator refused.
     await sql`create table admin_brokered_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
     const admin = { emails: ["operator@example.test"], membership: { table: "admin_brokered_member", ...memberColumns } };
-    const brokered = providersFrom(k => ({ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_ISSUER: "https://broker.example.test" }[k]));
+    const brokered = providersFrom(() => undefined, { providers: ["google"], broker: "https://broker.example.test" });
     const serve = createHandler({ providers: brokered, admin });
     const time = Math.floor(Date.now() / 1000);
     const signedIn = async (email: string | null) => {

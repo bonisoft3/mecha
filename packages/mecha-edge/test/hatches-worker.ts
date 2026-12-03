@@ -1,4 +1,5 @@
 import { edgeObject, type EdgeEnv } from '../src/object.ts'
+import { config } from './deployment.ts'
 import { edgeWorker } from '../src/worker.ts'
 import type { EdgeHatch } from '../src/hatches.ts'
 import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
@@ -45,7 +46,7 @@ const hatch: EdgeHatch = {
     }
   },
 }
-export const Cluster = edgeObject({ assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'], hatches: [hatch] })
+export const Cluster = edgeObject({ config, assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'], hatches: [hatch] })
 export default {
   fetch(req: Request, env: EdgeEnv, ctx: ExecutionContext) {
     const path = new URL(req.url).pathname

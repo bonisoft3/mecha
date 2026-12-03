@@ -1,7 +1,11 @@
 import type { EdgeEffects } from '../src/dispatch.ts'
+import type { Config } from '../../../services/airlock/config.ts'
 
 // The stub origin the test serves; each run's answer is chosen by its input.
+// The deployment names it by an https origin, as every deployment's is, which
+// the dispatcher's fetch reaches over plain HTTP on loopback.
 export const STUB_PORT = 18766
+export const STUB_ORIGIN = 'https://stub.example.test'
 const declaration = (attempts: number) => ({
   table: 'effect_row', field: 'status', state: 'running', onDone: 'done', onError: 'failed',
   row: ['id'], key: ['id'], idempotent: true, attempts, handler: 'effects/stub.js',
@@ -20,15 +24,26 @@ const pinned = async (input: unknown, sink: { fetch(path: unknown, init?: unknow
   return { done: res.body }
 }
 export const effects: EdgeEffects = {
-  pinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, target: { kind: 'origin', url: `http://127.0.0.1:${STUB_PORT}` }, issue: pinned },
+  pinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, issue: pinned },
   // Two more effects naming the same field of the same rows.
-  repinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, target: { kind: 'origin', url: `http://127.0.0.1:${STUB_PORT}` }, issue: pinned },
-  latepin: { declaration: { ...declaration(1), secretFields: ['pin'] }, target: { kind: 'origin', url: `http://127.0.0.1:${STUB_PORT}` }, issue: pinned },
-  stub: { declaration: declaration(3), target: { kind: 'origin', url: `http://127.0.0.1:${STUB_PORT}` }, issue },
-  once: { declaration: declaration(1), target: { kind: 'origin', url: `http://127.0.0.1:${STUB_PORT}` }, issue },
+  repinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, issue: pinned },
+  latepin: { declaration: { ...declaration(1), secretFields: ['pin'] }, issue: pinned },
+  stub: { declaration: declaration(3), issue },
+  once: { declaration: declaration(1), issue },
   bridged: {
-    declaration: { ...declaration(3), idempotent: false, reentry: 'repeat', bridge: { name: 'fixture', targets: [], simulated: true } },
-    target: { kind: 'bridge', bridge: 'fixture' },
+    declaration: { ...declaration(3), idempotent: false, reentry: 'repeat' },
     issue: () => { throw new Error('a bridge not deployed here is never issued') },
+  },
+}
+
+// The release's config.json: one deployment on cloudflare, which both
+// Workers' PRONTO_DEPLOYMENT names.
+export const config: Config = {
+  deployments: {
+    test: {
+      tier: 'production',
+      target: 'cloudflare',
+      effects: { ...Object.fromEntries(['pinned', 'repinned', 'latepin', 'stub', 'once'].map((n) => [n, { origin: STUB_ORIGIN }])), bridged: { bridge: 'fixture', deployed: false } },
+    },
   },
 }

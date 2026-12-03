@@ -1,6 +1,7 @@
 // The fixture cluster exposes eviction, scheduled timers, and public reads
 // to cluster_test.ts. A pending timer keeps an object awake.
 import { edgeObject, DataDirectoryLoading, type EdgeEnv } from '../src/object.ts'
+import { config } from './deployment.ts'
 import { edgeWorker } from '../src/worker.ts'
 import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
 import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
@@ -17,7 +18,7 @@ globalThis.setTimeout = ((fn: (...a: unknown[]) => void, ms?: number, ...a: unkn
 }) as typeof setTimeout
 globalThis.clearTimeout = ((id: Parameters<typeof clearTimeout>[0]) => { timers.delete(id); realClearTimeout(id) }) as typeof clearTimeout
 
-const Base = edgeObject({ assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'] })
+const Base = edgeObject({ config, assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'] })
 
 export class Cluster extends Base {
   readonly bornAt = new Date().toISOString()

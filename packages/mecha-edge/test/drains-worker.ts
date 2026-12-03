@@ -2,6 +2,7 @@
 // notes, recomputed whole as the service role, one whose function the test
 // breaks, and one over a table a release may yet have to create.
 import { edgeObject, type EdgeEnv } from '../src/object.ts'
+import { config } from './deployment.ts'
 import { edgeWorker } from '../src/worker.ts'
 import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
 import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
@@ -9,6 +10,7 @@ import pgliteData from '../../pglite-workerd/dist/pglite.data'
 import icu from '../../pglite-workerd/dist/icu-root.tgz'
 
 const Base = edgeObject({
+  config,
   assets: { pgliteWasm, initdbWasm, pgliteData, icu },
   tables: ['note', 'board'],
   drains: [

@@ -28,7 +28,8 @@
   },
   "vars": {
     "JWT_SECRET": "test-secret",
-    "IMPORT_TOKEN": "test-import"
+    "IMPORT_TOKEN": "test-import",
+    "PRONTO_DEPLOYMENT": "test"
   },
   "rules": [
     {

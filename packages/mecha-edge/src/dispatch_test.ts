@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { type EdgeEffect, type EdgeSink, performEffect } from './dispatch.ts'
+import { edgeDeployment, type EdgeEffect, type EdgeHandler, type EdgeSink, edgeTarget, performEffect } from './dispatch.ts'
 
 const AT = '2026-11-27T10:00:00.000Z'
 
@@ -7,7 +7,6 @@ const acquire = (issue: EdgeEffect['issue']): EdgeEffect => ({
   declaration: {
     table: 'sofa_request', field: 'status', state: 'acquiring', onDone: 'applied', onError: 'failed',
     row: ['id'], key: ['id'], idempotent: false, reentry: 'repeat', attempts: 5, handler: 'effects/acquire.js',
-    bridge: { name: 'sofascore', targets: ['cloudflare'], simulated: true },
   },
   target: { kind: 'container', bridge: 'sofascore', binding: 'BRIDGE_SOFASCORE' },
   issue,
@@ -70,7 +69,6 @@ const render = (issue: EdgeEffect['issue']): EdgeEffect => ({
   declaration: {
     table: 'receipt', field: 'status', state: 'rendering', onDone: 'rendered', onError: 'failed',
     row: ['id'], key: ['id'], idempotent: false, reentry: 'repeat', attempts: 3, handler: 'effects/render.js',
-    bridge: { name: 'pdf', targets: ['cloudflare'], simulated: false },
   },
   target: { kind: 'isolate', bridge: 'pdf', binding: 'BRIDGE_PDF' },
   issue,
@@ -101,24 +99,36 @@ Deno.test('an isolate target is called through its service binding, as the conta
   )
 })
 
-const quote = (secret: string): EdgeEffect => ({
+const quote: EdgeHandler = {
   declaration: {
     table: 'print_order', field: 'status', state: 'quoting', onDone: 'quoted', onError: 'failed',
     row: ['id'], key: ['id'], idempotent: true, attempts: 5, handler: 'effects/quote.js',
     credential: { header: 'X-API-Key', secret: 'VENDOR_KEY' },
   },
-  target: { kind: 'origin', secret },
   issue: async (_input, sink) => ({ done: (await sink.fetch('/v4.0/quotes', { method: 'POST', body: {} })).body }),
-})
+}
+
+// One config.json, as pronto generates it: production names its vendor's
+// origin by a Worker secret, its sandbox the vendor's sandbox outright.
+const config = {
+  deployments: {
+    dev: { tier: 'dev', target: 'compose', effects: { quote: { origin: 'https://api.sandbox.vendor.example' }, acquire: { bridge: 'sofascore', url: 'http://sofascore:8080' } } },
+    shop: { tier: 'production', target: 'cloudflare', effects: { quote: { origin: '${VENDOR_ORIGIN}' }, acquire: { bridge: 'sofascore', url: '${BRIDGE_SOFASCORE_URL:-http://sofascore:8080}' }, render: { bridge: 'pdf', url: 'http://pdf:8080' }, draw: { ai: 'image', tier: 'heavy', url: '${TSBIFROST_URL:-http://tsbifrost:8090}' } } },
+    'shop-staging': { tier: 'sandbox', target: 'cloudflare', effects: { quote: { origin: 'https://api.sandbox.vendor.example' }, acquire: { bridge: 'sofascore', deployed: false }, render: null } },
+  },
+}
+const bridges = { sofascore: { binding: 'BRIDGE_SOFASCORE', isolate: false }, pdf: { binding: 'BRIDGE_PDF', isolate: true } }
 
 // Regression: the origin was compiled into the release, so staging and
 // production could not reach a vendor's sandbox and its live API from one
-// tree. A named origin is this deployment's, read at each run.
-Deno.test("an origin named by a secret is this deployment's, read at the run", async () => {
+// tree. Each Worker reads the section its PRONTO_DEPLOYMENT names, and an
+// origin a reference names is read from its environment at the run.
+Deno.test("each deployment calls the sink its section names, a reference read from the Worker's environment at the run", async () => {
   const asked: string[] = []
   const fetcher = ((url: string) => { asked.push(url); return Promise.resolve(new Response('{"ok":true}')) }) as unknown as typeof fetch
-  for (const origin of ['https://api.sandbox.vendor.example', 'https://api.vendor.example']) {
-    const got = await performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1, at: AT }, {}, { env: { VENDOR_ORIGIN: origin, VENDOR_KEY: 'k' }, fetcher, log: () => {} })
+  for (const [name, env] of [['shop-staging', { VENDOR_KEY: 'k' }], ['shop', { VENDOR_KEY: 'k', VENDOR_ORIGIN: 'https://api.vendor.example' }]] as const) {
+    const deployment = edgeDeployment(config, { PRONTO_DEPLOYMENT: name, ...env })
+    const got = await performEffect({ ...quote, target: edgeTarget(deployment, 'quote', bridges, env) }, { key: 'quote:o1', entered: 1, at: AT }, {}, { env, fetcher, log: () => {} })
     assert.deepEqual(got, { target: 'quoted', kind: 'done', data: { ok: true }, reconciled: false })
   }
   assert.deepEqual(asked, ['https://api.sandbox.vendor.example/v4.0/quotes', 'https://api.vendor.example/v4.0/quotes'])
@@ -127,13 +137,32 @@ Deno.test("an origin named by a secret is this deployment's, read at the run", a
 // An unset or malformed origin fails the run before the handler calls
 // anywhere, and the value is never echoed: a key set in the wrong secret
 // would otherwise land in the log.
-Deno.test("an origin secret unset, or no https origin without a path, is the run's error before any call", async () => {
-  const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
-  const run = (env: Record<string, string>) => performEffect(quote('VENDOR_ORIGIN'), { key: 'quote:o1', entered: 1, at: AT }, {}, { env: { VENDOR_KEY: 'k', ...env }, fetcher, log: () => {} })
-  await assert.rejects(run({}), /origin secret VENDOR_ORIGIN is not set on this deployment/)
+Deno.test("an origin's reference unset, or expanding to no https origin without a path, is the run's error before any call", () => {
+  const shop = edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop' })
+  assert.throws(() => edgeTarget(shop, 'quote', bridges, {}), /VENDOR_ORIGIN is not set/)
   for (const bad of ['http://api.vendor.example', 'https://api.vendor.example/', 'https://api.vendor.example/v4.0', 'sk_live_leaked']) {
-    await assert.rejects(run({ VENDOR_ORIGIN: bad }), (e: Error) => /VENDOR_ORIGIN is not an https origin without a path/.test(e.message) && !e.message.includes(bad))
+    assert.throws(() => edgeTarget(shop, 'quote', bridges, { VENDOR_ORIGIN: bad }), (e: Error) => /expands to no https origin without a path/.test(e.message) && !e.message.includes(bad))
   }
+})
+
+// A bridge's address is the compose stack's; on cloudflare the dispatcher
+// calls the binding the release bound for it, and one it did not bind, or an
+// effect the deployment does not reach, is no call.
+Deno.test('a bridge is called through the binding the release bound, and an effect the deployment does not reach is never called', () => {
+  const shop = edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop' })
+  assert.deepEqual(edgeTarget(shop, 'acquire', bridges, {}), { kind: 'container', bridge: 'sofascore', binding: 'BRIDGE_SOFASCORE' })
+  assert.deepEqual(edgeTarget(shop, 'render', bridges, {}), { kind: 'isolate', bridge: 'pdf', binding: 'BRIDGE_PDF' })
+  assert.deepEqual(edgeTarget(shop, 'draw', bridges, {}), { kind: 'tsbifrost', tier: 'heavy' })
+  assert.throws(() => edgeTarget(shop, 'acquire', {}, {}), /the bridge sofascore is not bound to this dispatcher/)
+  const staging = edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop-staging' })
+  for (const effect of ['acquire', 'render']) assert.throws(() => edgeTarget(staging, effect, bridges, {}), /is not deployed on shop-staging/)
+  assert.throws(() => edgeTarget(staging, 'unknown', bridges, {}), /names no sink for effect unknown/)
+})
+
+Deno.test('a Worker runs as the cloudflare deployment its PRONTO_DEPLOYMENT names, and no other', () => {
+  assert.throws(() => edgeDeployment(config, {}), /PRONTO_DEPLOYMENT is not set: name one of the deployments on cloudflare, shop, shop-staging/)
+  assert.throws(() => edgeDeployment(config, { PRONTO_DEPLOYMENT: 'dev' }), /runs on compose, not cloudflare/)
+  assert.throws(() => edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop-prod' }), /which config.json does not/)
 })
 
 const illustrate: EdgeEffect = {
@@ -141,7 +170,7 @@ const illustrate: EdgeEffect = {
     table: 'card', field: 'art', state: 'drawing', onDone: 'drawn', onError: 'failed',
     row: ['id'], key: ['id'], idempotent: true, attempts: 5, handler: 'effects/illustrate.js',
   },
-  target: { kind: 'tsbifrost' },
+  target: { kind: 'tsbifrost', tier: 'heavy' },
   issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: { tier: 'heavy', prompt: 'a paca' } })).body }),
 }
 const routedAi = {
@@ -159,6 +188,29 @@ Deno.test("a routed AI tier calls the route this deployment's setting names", as
   await performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'cloudflare' }, fetcher, log: () => {} })
   await performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env: { AI, AI_IMAGE_HEAVY: 'google', GEMINI_API_KEY: 'k' }, fetcher, log: () => {} })
   assert.deepEqual(drawn, ['@cf/black-forest-labs/flux-1-schnell', 'https://generativelanguage.googleapis.com/v1beta/models/gemini-3.1-flash-lite-image:generateContent'])
+})
+
+// Regression: a layer's AI tier reached config.json and routed nothing: the
+// gateway read the tier from the handler's body. Then the deployment's tier
+// replaced the handler's, and Snapcards' level-2 sketches, which ask cheap of
+// an effect whose sink is heavy, drew on Gemini. A handler's tier stands; a
+// body naming none takes the deployment's.
+Deno.test("a handler's AI tier routes its call, and the deployment's routes a call naming none", async () => {
+  const drawn: string[] = []
+  const AI = { run: (model: string) => (drawn.push(model), Promise.resolve({ image: 'AQID' })) }
+  const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
+  const ai = { image: ['cheap' as const, 'heavy' as const], targets: { cloudflare: { image: { cheap: '@cf/cheap', heavy: '@cf/heavy' } } } }
+  const asking = (asked: string | undefined, tier: string): EdgeEffect => ({
+    ...illustrate,
+    target: { kind: 'tsbifrost', tier },
+    issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: asked === undefined ? { prompt: 'a paca' } : { tier: asked, prompt: 'a paca' } })).body }),
+  })
+  await performEffect(asking('cheap', 'heavy'), { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai, env: { AI }, fetcher, log: () => {} })
+  await performEffect(asking(undefined, 'cheap'), { key: 'illustrate:c2', entered: 1, at: AT }, {}, { ai, env: { AI }, fetcher, log: () => {} })
+  await performEffect(asking(undefined, 'heavy'), { key: 'illustrate:c3', entered: 1, at: AT }, {}, { ai, env: { AI }, fetcher, log: () => {} })
+  assert.deepEqual(drawn, ['@cf/cheap', '@cf/cheap', '@cf/heavy'])
+  const listing: EdgeEffect = { ...illustrate, target: { kind: 'tsbifrost', tier: 'cheap' }, issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: 'a paca' })).body }) }
+  await assert.rejects(performEffect(listing, { key: 'illustrate:c3', entered: 1, at: AT }, {}, { ai, env: { AI }, fetcher, log: () => {} }), /calls the AI gateway, whose body is a JSON object, not string/)
 })
 
 // A deployment with no setting, one naming no route, or a route whose key it
@@ -179,7 +231,7 @@ Deno.test("an unkeyed route refuses only the tier it routes", async () => {
   const drawn: string[] = []
   const AI = { run: (model: string) => (drawn.push(model), Promise.resolve({ image: 'AQID' })) }
   const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
-  const sketch: EdgeEffect = { ...illustrate, issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: { tier: 'cheap', prompt: 'a paca' } })).body }) }
+  const sketch: EdgeEffect = { ...illustrate, target: { kind: 'tsbifrost', tier: 'cheap' }, issue: async (_input, sink) => ({ done: (await sink.fetch('/v1/images/generations', { method: 'POST', body: { tier: 'cheap', prompt: 'a paca' } })).body }) }
   const env = { AI, AI_IMAGE_HEAVY: 'google' }
   await performEffect(sketch, { key: 'sketch:c1', entered: 1, at: AT }, {}, { ai: routedAi, env, fetcher, log: () => {} })
   assert.equal(drawn.length, 1, 'level 2 ran on Workers AI')

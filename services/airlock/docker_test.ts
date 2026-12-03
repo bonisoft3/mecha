@@ -15,6 +15,7 @@ import { assertEquals, assertNotEquals, assertRejects } from "@std/assert";
 import { runMigrations } from "graphile-worker";
 import pg from "pg";
 import { hold, start } from "./airlock.ts";
+import { deploymentNamed, endpoints, type Sink } from "./config.ts";
 import { BreakerOpen, Handler, meshTransport } from "./handler.ts";
 import { base64Of, type Effect } from "./reentry.ts";
 import { multipartBody } from "./multipart.ts";
@@ -170,7 +171,7 @@ const EFFECTS: Record<string, { effect: Effect; source: string }> = {
   dead: { effect: base({ reentry: "reconcile" }), source: RECONCILING },
   broken: { effect: base({ reentry: "reconcile", attempts: 1 }), source: RECONCILING },
   based: { effect: base({ idempotent: true, reentry: undefined }), source: HANDLER },
-  absent: { effect: base({ idempotent: true, reentry: undefined, bridge: { name: "sofascore", targets: ["cloudflare"], simulated: false } }), source: HANDLER },
+  absent: { effect: base({ idempotent: true, reentry: undefined }), source: HANDLER },
   pinned: { effect: base({ idempotent: true, reentry: undefined, secrets: ["PIX_KEY"], secretFields: ["pin"] }), source: PINNED },
   stamped: { effect: base({ idempotent: true, reentry: undefined }), source: `export async function issue(input, sink) { return { done: { at: sink.at } }; }` },
   // A second effect naming the same field of the same table.
@@ -193,12 +194,19 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
   const target = sink();
   const undeclared = sink();
   const components = await Deno.makeTempDir();
-  for (const name of [...Object.keys(EFFECTS), ...Object.keys(READS)]) {
-    await Deno.writeTextFile(`${components}/${name}.yaml`, [
-      "apiVersion: dapr.io/v1alpha1", "kind: HTTPEndpoint", `metadata: {name: ${name}}`,
-      `spec: {baseUrl: "http://host.docker.internal:${target.port}${name === "based" ? "/actions/send" : ""}"}`,
-    ].join("\n"));
-  }
+  // The dev deployment, where the `absent` effect's bridge has no simulator,
+  // so its real container never runs; its endpoints are render.ts's.
+  const deployment = deploymentNamed({
+    deployments: {
+      dev: {
+        effects: Object.fromEntries([...Object.keys(EFFECTS), ...Object.keys(READS)].map((name): [string, Sink] => [
+          name,
+          name === "absent" ? { bridge: "sofascore", deployed: false } : { origin: `http://host.docker.internal:${target.port}${name === "based" ? "/actions/send" : ""}` },
+        ])),
+      },
+    },
+  }, "dev");
+  for (const [file, text] of Object.entries(endpoints(deployment.effects))) await Deno.writeTextFile(`${components}/${file}`, text);
   // The cluster's own wall and policy, for these effects.
   const generated = (of: string) => run("cue", ["export", ".:cluster", "--out", "text", "-e", `(${of}).out`], new URL("../..", import.meta.url).pathname);
   const names = JSON.stringify([...Object.keys(EFFECTS), ...Object.keys(READS)]);
@@ -262,9 +270,7 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
     await db.query(SEAL_TABLES_SQL + READ_JOURNAL_SQL + STASH("pay_pinned"));
     const seal = await sealKeys(await generateSealKey());
     const sealedFor = (table: string, id: string, pin: string) => sealValue(seal.current.public, pin, sealLabel(table, "pin", id));
-    // This airlock stands on the local stack, where the `absent` effect's
-    // bridge has no simulator, so its real container never runs.
-    const airlock = { connectionString, db, effects, handlers, transport: meshTransport(mesh), secrets: { pinned: { PIX_KEY: "pk-7c1e" }, repinned: { PIX_KEY: "pk-7c1e" } }, headers: { vaulted: { Authorization: "Bearer vk-3f9a" } }, target: "local", seal, reads: READS, mesh, cache: new ReadCache() };
+    const airlock = { connectionString, db, effects, handlers, transport: meshTransport(mesh), secrets: { pinned: { PIX_KEY: "pk-7c1e" }, repinned: { PIX_KEY: "pk-7c1e" } }, headers: { vaulted: { Authorization: "Bearer vk-3f9a" } }, deployment, seal, reads: READS, mesh, cache: new ReadCache() };
     await db.query("CREATE TABLE pay_priced (id text PRIMARY KEY, status text NOT NULL, amount int NOT NULL, asked int NOT NULL DEFAULT 1, lineage text NOT NULL DEFAULT 'l1')");
     const charging = async (effect: string, id: string, amount: number) => {
       await db!.query(`INSERT INTO pay_${effect} VALUES ($1, 'pending', $2)`, [id, amount]);
@@ -411,11 +417,11 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
       assertEquals(await settled("charge", "p2"), { status: "failed", entered: 1, kind: "failed", reconciled: false });
     });
 
-    await t.step("a bridge with no simulator settles onError at once on the local stack, calling neither handler nor sink", async () => {
+    await t.step("a bridge the deployment does not run settles onError at once, calling neither handler nor sink", async () => {
       await charging("absent", "p1", 1250);
       assertEquals(await settled("absent", "p1"), { status: "failed", entered: 0, kind: "failed", reconciled: false });
       const { rows: [l] } = await db!.query("SELECT outcome->'data' AS data FROM airlock.external_effect_ledger WHERE key = 'absent:p1'");
-      assertEquals(l.data, { bridge: "sofascore", target: "local", reason: "not deployed" });
+      assertEquals(l.data, { bridge: "sofascore", deployment: "dev", reason: "not deployed" });
       assertEquals(calls("absent:p1"), 0);
     });
 

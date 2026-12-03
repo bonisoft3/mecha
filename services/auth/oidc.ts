@@ -89,16 +89,31 @@ const ATPROTO_PROVIDERS = new Set(["bluesky"]);
 // Set by the flow itself, so a deployment's parameters cannot loosen it.
 const RESERVED = new Set(["client_id", "redirect_uri", "response_type", "scope", "state", "nonce", "code_challenge", "code_challenge_method"]);
 
-/** The enabled providers from OIDC_PROVIDERS and each one's OIDC_<NAME>_*:
- * CLIENT_ID always; ISSUER where no preset names one, or in its place;
- * INTERNAL, CLIENT_SECRET, SCOPE and AUTHORIZE_PARAMS where wanted. Refused at
- * startup when a provider cannot be signed in through. */
-export function providersFrom(env: (name: string) => string | undefined): Record<string, Provider> {
+/** What a deployment's configuration says of sign-in (pronto's config.json):
+ * the providers it offers, and the broker standing in for those it brokers. */
+export type Identity = { providers: string[]; broker?: string };
+
+/** The providers the deployment's `identity` turns on, each with its
+ * OIDC_<NAME>_*: CLIENT_ID always; ISSUER where no preset names one, or in its
+ * place; INTERNAL, CLIENT_SECRET, SCOPE and AUTHORIZE_PARAMS where wanted. The
+ * identity's broker stands in for a provider naming no issuer or brokered by
+ * the origin's client. Refused at startup when a provider cannot be signed in
+ * through. */
+export function providersFrom(env: (name: string) => string | undefined, identity: Identity): Record<string, Provider> {
+  if ((env("OIDC_PROVIDERS") ?? "") !== "") {
+    throw new Error("OIDC_PROVIDERS is set, but the providers are the deployment's identity: unset it");
+  }
+  const source = "the deployment's identity";
   const providers: Record<string, Provider> = {};
-  for (const name of (env("OIDC_PROVIDERS") ?? "").split(",").map((s) => s.trim()).filter((s) => s !== "")) {
-    if (!/^[a-z][a-z0-9]*$/.test(name)) throw new Error(`OIDC_PROVIDERS names ${name}, which is not a lowercase word`);
+  for (const name of identity.providers) {
+    if (!/^[a-z][a-z0-9]*$/.test(name)) throw new Error(`${source} names ${name}, which is not a lowercase word`);
     const key = (k: string) => `OIDC_${name.toUpperCase()}_${k}`;
-    const get = (k: string) => env(key(k)) || undefined;
+    const own = (k: string) => env(key(k)) || undefined;
+    const broker = identity.broker;
+    const brokered = broker !== undefined && !ATPROTO_PROVIDERS.has(name) &&
+      (own("ISSUER") === undefined || (own("CLIENT_ID") === ORIGIN_CLIENT && own("AUTHORIZE_PARAMS") === `provider=${name}`));
+    const stand: Record<string, string> = { ISSUER: broker ?? "", CLIENT_ID: ORIGIN_CLIENT, SCOPE: "openid profile email", AUTHORIZE_PARAMS: `provider=${name}` };
+    const get = (k: string) => brokered ? stand[k] : own(k);
     if (ATPROTO_PROVIDERS.has(name)) {
       // Its client is the origin's metadata document, so a deployment names
       // no client, and a person is no issuer's.
@@ -119,7 +134,7 @@ export function providersFrom(env: (name: string) => string | undefined): Record
     }
     const preset = PRESETS[name];
     const client = get("CLIENT_ID");
-    if (!client) throw new Error(`OIDC_PROVIDERS names ${name}, so ${key("CLIENT_ID")} is required`);
+    if (!client) throw new Error(`${source} names ${name}, so ${key("CLIENT_ID")} is required`);
     const configured = get("ISSUER");
     const issuer = configured ?? preset?.issuer;
     if (!issuer) throw new Error(`${name} is no provider the service knows, so ${key("ISSUER")} is required`);
@@ -915,9 +930,8 @@ go.addEventListener("click", async () => {
 
   return (req) => {
     const path = new URL(req.url).pathname;
-    // The ways in this deployment offers, which the terminal draws: a release
-    // turns its program's on, a local stack none (OIDC_PROVIDERS). A
-    // provider signing in by credential names the client its button asks with.
+    // The ways in this deployment's identity offers, which the terminal draws.
+    // A provider signing in by credential names the client its button asks with.
     if (req.method === "GET" && path === PREFIX) {
       const credential = Object.fromEntries(Object.entries(cfg.providers).filter(([, p]) => p.credential).map(([name, p]) => [name, p.client]));
       return Promise.resolve(Response.json({ providers: Object.keys(cfg.providers), credential }, { headers: { "cache-control": "no-store" } }));

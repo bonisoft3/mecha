@@ -20,7 +20,8 @@
 import { run, type Runner, type Task } from "graphile-worker";
 import { EventEmitter } from "node:events";
 import pg from "pg";
-import { type Answer, type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step, undeployed } from "./reentry.ts";
+import { type Answer, type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step } from "./reentry.ts";
+import { type Deployment, notDeployed } from "./config.ts";
 import { BreakerOpen, type Handler, type Transport } from "./handler.ts";
 import { type BlobStore, stowed } from "./blobs.ts";
 import { expand, get, journalIndexed, journalIndexes, type Read, READ_JOURNAL_SQL, ReadCache, readOutcome, Unparsable, Unsendable } from "./read.ts";
@@ -43,9 +44,9 @@ export type Airlock = {
   blobs?: BlobStore;
   /** The door's origin, a handler's sink.origin. */
   origin?: string;
-  /** The release target this airlock runs on, which a bridge naming its
-   * targets is checked against. */
-  target?: string;
+  /** The deployment this airlock runs as, whose sinks say which effects it
+   * reaches (config.ts). */
+  deployment: Deployment;
   /** The reads (read.ts) and the cache they share. */
   reads?: Record<string, Read>;
   cache?: ReadCache;
@@ -282,9 +283,9 @@ export async function journaled(a: Airlock, job: ReadJob): Promise<ReadSettled |
 /** A machine's read run once: asked of the sink, its answer delivered. A run
  * with no answer is retried on Graphile's backoff; the last one delivers
  * `failed`, since a GET that never answered changed nothing. One that could
- * not be asked (the row's input makes no request, or its bridge is not
- * deployed on this target) or whose answer cannot be read (JSON that is not)
- * is failed at once: asking again changes neither, and the unreadable answer
+ * not be asked (the row's input makes no request, or the deployment does
+ * not reach its sink) or whose answer cannot be read (JSON that is not) is
+ * failed at once: asking again changes neither, and the unreadable answer
  * leaves the cache. In replay the journal answers instead, and a request it
  * never answered stops the run. */
 export async function performRead(a: Airlock, job: ReadJob, last: boolean): Promise<void> {
@@ -295,7 +296,7 @@ export async function performRead(a: Airlock, job: ReadJob, last: boolean): Prom
     await deliverRead(a, job, recorded);
     return;
   }
-  const absent = undeployed({ bridge: read.bridge, onError: read.invoke.onError }, a.target);
+  const absent = notDeployed(a.deployment, job.effect, read.invoke.onError);
   if (absent !== null) {
     await deliverRead(a, job, { target: absent.target, kind: absent.kind, data: absent.data });
     return;
@@ -419,6 +420,7 @@ async function prune(a: Airlock): Promise<void> {
  * before the first fetch and whenever a fetch comes back empty; the dead jobs
  * and old wakes, which cost a scan of the queue, at start and once a minute. */
 export async function start(a: Airlock, key: string, opts: { noHandleSignals?: boolean; housekeepingMs?: number } = {}): Promise<Runner> {
+  if (a.deployment === undefined) throw new Error("the airlock is told no deployment: it settles by its sinks (config.ts)");
   await a.db.query(READ_JOURNAL_SQL);
   await a.db.query(LEDGER_RUN_SQL);
   if (Object.values(a.effects).some((e) => e.secretFields?.length)) {
@@ -459,7 +461,7 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
     );
     if (l === undefined) throw new Error(`airlock.external_effect_ledger holds no ${key}`);
     const effect = a.effects[l.effect] ?? die(`${key}: effect ${l.effect} is not in effects.json`);
-    let settled = l.outcome ?? undeployed(effect, a.target);
+    let settled = l.outcome ?? notDeployed(a.deployment, l.effect, effect.onError);
     const consumed: string[] = [];
     if (settled === null) {
       const { rows: [c] } = await a.db.query(

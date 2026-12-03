@@ -101,10 +101,10 @@ Deno.test({ name: 'edge effects run in the dispatcher Worker and settle in the o
     await claim('c', 'once', 'error')
     assert.deepEqual(await until('c settles', () => row('c'), (r) => r?.status !== 'running'), { status: 'failed', entered: 1, kind: 'unknown', data: null })
 
-    // A bridge not deployed here settles failed in the object, with no run.
+    // A bridge its deployment does not run settles failed in the object, with no run.
     await claim('d', 'bridged', 'ok')
     assert.deepEqual(await until('d settles', () => row('d'), (r) => r?.status !== 'running'), {
-      status: 'failed', entered: 0, kind: 'failed', data: { bridge: 'fixture', target: 'cloudflare', reason: 'not deployed' },
+      status: 'failed', entered: 0, kind: 'failed', data: { bridge: 'fixture', deployment: 'test', reason: 'not deployed' },
     })
     assert.equal(hits.get('d'), undefined)
 

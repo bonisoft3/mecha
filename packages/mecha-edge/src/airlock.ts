@@ -1,6 +1,7 @@
 // The airlock on the edge, the object's half: it claims unsettled rows in
 // airlock.external_effect_ledger through Graphile, settles what needs no
-// network (an outcome already recorded, a bridge not deployed here, a run the
+// network (an outcome already recorded, an effect its deployment does not
+// reach (config.ts notDeployed), a run the
 // reentry policy settles unknown), and hands every other run to the
 // dispatcher Worker (dispatch.ts) under a lease. A run is counted when the
 // dispatcher claims it, not when it is sent, so a send that never arrives
@@ -8,7 +9,8 @@
 // machine here, in the object's database
 // ([[../../../docs/archive/2026-11-06-edge-airlock-dispatcher]]).
 import type { PGlite } from '@electric-sql/pglite'
-import { type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step, undeployed } from '../../../services/airlock/reentry.ts'
+import { type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step } from '../../../services/airlock/reentry.ts'
+import { type Deployment, notDeployed } from '../../../services/airlock/config.ts'
 import { Logger, runOnce } from 'graphile-worker'
 import type { EventEmitter } from 'node:events'
 import { GraphilePool } from './graphile-pool.ts'
@@ -17,14 +19,17 @@ import { type ClaimedRun, die, type DispatchedRun, type EdgeEffect, HANDLER_TIME
 export { die } from './dispatch.ts'
 export type { EdgeEffect, EdgeEffects, EdgeSink } from './dispatch.ts'
 
-/** What the object knows of an effect: its declaration and target, never its
- * handler, which only the dispatcher Worker loads. */
-export type EdgeEffectDeclarations = Record<string, Pick<EdgeEffect, 'declaration' | 'target'>>
+/** What the object knows of an effect: its declaration, never its handler,
+ * which only the dispatcher Worker loads. */
+export type EdgeEffectDeclarations = Record<string, Pick<EdgeEffect, 'declaration'>>
 
 export interface EdgeAirlockConfig {
   db: PGlite
   serialize: <T>(fn: () => Promise<T>, priority?: 'high' | 'low') => Promise<T>
   effects: EdgeEffectDeclarations
+  /** The deployment the object runs as, whose sinks say which effects it
+   * reaches; none where it declares no effect. */
+  deployment?: Deployment
   /** Hands one run to the dispatcher; resolves once the run is enqueued, never
    * once it ran. Called after the commit that leased it, never inside one. */
   dispatch: (run: DispatchedRun) => Promise<void>
@@ -71,7 +76,7 @@ const q = (name: string) => `"${name.replaceAll('"', '""')}"`
 const backoffSeconds = (entered: number) => Math.round(Math.exp(Math.min(entered, 10)))
 
 export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
-  const { db, serialize, effects, dispatch, log = console.error, retry, leaseMs = LEASE_MS, leaseCapMs = LEASE_CAP_MS, handlerTimeoutMs = HANDLER_TIMEOUT_MS } = cfg
+  const { db, serialize, effects, deployment, dispatch, log = console.error, retry, leaseMs = LEASE_MS, leaseCapMs = LEASE_CAP_MS, handlerTimeoutMs = HANDLER_TIMEOUT_MS } = cfg
   const pool = new GraphilePool(db, serialize)
   const failed = (e: unknown) => log(`graphile's pool: ${e instanceof Error ? e.message : String(e)}`)
   pool.on('error', failed)
@@ -237,7 +242,7 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
               'SELECT effect, row, entered, outcome FROM airlock.external_effect_ledger WHERE key = $1', [key]), 'low')
           if (l === undefined) throw new Error(`airlock.external_effect_ledger holds no ${key}`)
           const declaration = spec(key, l.effect).declaration
-          const known = l.outcome ?? undeployed(declaration, 'cloudflare') ?? beyond(declaration, l.entered + 1)
+          const known = l.outcome ?? notDeployed(deployment ?? die(`${key}: the object runs as no deployment, which says whether it reaches ${l.effect}`), l.effect, declaration.onError) ?? beyond(declaration, l.entered + 1)
           if (known !== null) {
             await serialize(() => settle(key, l.row, declaration, known), 'low')
             settled++

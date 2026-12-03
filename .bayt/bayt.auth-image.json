@@ -16,6 +16,7 @@
           "services/auth/atproto.ts",
           "services/auth/claims.ts",
           "services/auth/core.ts",
+          "services/auth/deployment.ts",
           "services/auth/handles.ts",
           "services/auth/jwt.ts",
           "services/auth/main.ts",
@@ -26,6 +27,28 @@
           "services/auth/where.ts"
         ],
         "dst": "/app/",
+        "link": true,
+        "parents": false,
+        "exclude": []
+      },
+      {
+        "from": null,
+        "srcs": [
+          "services/airlock/config.ts",
+          "services/airlock/expand.ts",
+          "services/airlock/reentry.ts"
+        ],
+        "dst": "/airlock/",
+        "link": true,
+        "parents": false,
+        "exclude": []
+      },
+      {
+        "from": null,
+        "srcs": [
+          "services/compute/language.ts"
+        ],
+        "dst": "/compute/",
         "link": true,
         "parents": false,
         "exclude": []
@@ -60,6 +83,7 @@
       "services/auth/atproto.ts",
       "services/auth/claims.ts",
       "services/auth/core.ts",
+      "services/auth/deployment.ts",
       "services/auth/handles.ts",
       "services/auth/jwt.ts",
       "services/auth/main.ts",
@@ -67,7 +91,11 @@
       "services/auth/oidc.ts",
       "services/auth/schema.ts",
       "services/auth/session.ts",
-      "services/auth/where.ts"
+      "services/auth/where.ts",
+      "services/airlock/config.ts",
+      "services/airlock/expand.ts",
+      "services/airlock/reentry.ts",
+      "services/compute/language.ts"
     ],
     "exclude": []
   },
@@ -159,6 +187,7 @@
           "services/auth/atproto.ts",
           "services/auth/claims.ts",
           "services/auth/core.ts",
+          "services/auth/deployment.ts",
           "services/auth/handles.ts",
           "services/auth/jwt.ts",
           "services/auth/main.ts",
@@ -166,7 +195,11 @@
           "services/auth/oidc.ts",
           "services/auth/schema.ts",
           "services/auth/session.ts",
-          "services/auth/where.ts"
+          "services/auth/where.ts",
+          "services/airlock/config.ts",
+          "services/airlock/expand.ts",
+          "services/airlock/reentry.ts",
+          "services/compute/language.ts"
         ],
         "exclude": []
       },
@@ -205,6 +238,7 @@
           "services/auth/atproto.ts",
           "services/auth/claims.ts",
           "services/auth/core.ts",
+          "services/auth/deployment.ts",
           "services/auth/handles.ts",
           "services/auth/jwt.ts",
           "services/auth/main.ts",
@@ -212,7 +246,11 @@
           "services/auth/oidc.ts",
           "services/auth/schema.ts",
           "services/auth/session.ts",
-          "services/auth/where.ts"
+          "services/auth/where.ts",
+          "services/airlock/config.ts",
+          "services/airlock/expand.ts",
+          "services/airlock/reentry.ts",
+          "services/compute/language.ts"
         ],
         "exclude": [],
         "defaultGlobs": null,

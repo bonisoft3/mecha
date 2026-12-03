@@ -9,7 +9,7 @@ import { ENDOWABLE } from "./services/compute/language.ts";
 
 const MECHA = fileURLToPath(new URL(".", import.meta.url));
 
-type Effect = { name: string; origin?: string; bridge?: string; ai?: "text" | "image"; tier?: "cheap" | "heavy"; handler?: string; endpoint?: string; secrets?: string[]; simulated?: true };
+type Effect = { name: string; origin?: string; bridge?: string; ai?: "text" | "image"; tier?: "cheap" | "heavy"; handler?: string; secrets?: string[]; standIn?: true; deployed?: false };
 type Bridge = { name: string; container: string; port?: number; action?: string; targets?: string[]; instance_type?: string; simulator?: Record<string, unknown>; appliance?: Record<string, unknown> };
 type State = {
   migrations: string[];
@@ -24,14 +24,16 @@ type State = {
   bridges?: Bridge[];
 };
 
-const cluster = (state: Partial<State>, capabilities: Record<string, unknown>) => {
+const cluster = (state: Partial<State>, capabilities: Record<string, unknown>, meta: Record<string, unknown> = {}) => {
   const given: State = { migrations: [], pipelines: [], schedules: [], computations: [], ...(state.effects?.length ? { effectInterpreters: "SELECT 1;" } : {}), ...state };
-  return `#Cluster & {meta: {app: "t", images: [string]: name: "img", bounds: {authStatementMs: 5000, tickerCallMs: 35000}}, state: ${JSON.stringify(given)}, capabilities: ${JSON.stringify(capabilities)}}`;
+  // Effects name their sinks in a consumer's config.json.
+  const config = state.effects?.length ? { config: "config.json" } : {};
+  return `#Cluster & {meta: {app: "t", images: [string]: name: "img", bounds: {authStatementMs: 5000, tickerCallMs: 35000}} & ${JSON.stringify({ ...config, ...meta })}, state: ${JSON.stringify(given)}, capabilities: ${JSON.stringify(capabilities)}}`;
 };
 
 /** `field` of a cluster given `state` and `capabilities`, as `cue export` answers it. */
-async function exported(state: Partial<State>, field: string, capabilities: Record<string, unknown> = {}) {
-  return await evaluated(`(${cluster(state, capabilities)}).${field}`);
+async function exported(state: Partial<State>, field: string, capabilities: Record<string, unknown> = {}, meta: Record<string, unknown> = {}) {
+  return await evaluated(`(${cluster(state, capabilities, meta)}).${field}`);
 }
 
 /** `field` of the cluster lowered into a bayt project named `p`. */
@@ -221,8 +223,8 @@ type Targets = Record<string, {
   compose: { depends_on?: Record<string, unknown>; environment?: Record<string, string>; networks?: unknown };
 }>;
 
-async function targets(state: Partial<State>): Promise<Targets> {
-  const got = await exported(state, "surface.targets");
+async function targets(state: Partial<State>, meta: Record<string, unknown> = {}): Promise<Targets> {
+  const got = await evaluated(`(${cluster(state, {}, meta)}).surface.targets`);
   assert.equal(got.ok, true, got.stderr);
   return got.value;
 }
@@ -253,22 +255,27 @@ Deno.test("an effect places the airlock and its daprd, and the ticker and clock 
   assert.equal(t.ticker.compose.environment?.WAKE_URLS, "http://airlock:9997/healthz");
   assert.equal((await targets({ schedules: ["tick"] })).ticker.compose.environment?.WAKE_URLS, "http://mesh-events:3500/v1.0/healthz/outbound");
   assert.equal((await targets({ schedules: ["tick"], effects: [PROBE] })).ticker.compose.environment?.WAKE_URLS, "http://mesh-events:3500/v1.0/healthz/outbound,http://airlock:9997/healthz");
-  assert.deepEqual(Object.keys(t.airlock.compose.environment ?? {}).sort(), ["AIRLOCK_DIR", "DATABASE_URL", "MESH_URL", "ORIGIN"]);
+  assert.deepEqual(Object.keys(t.airlock.compose.environment ?? {}).sort(), ["AIRLOCK_DIR", "DATABASE_URL", "MESH_URL", "ORIGIN", "PRONTO_DEPLOYMENT"]);
   assert.deepEqual(t.airlock.dockerfile.cmd, [
     "run", "--frozen", "--unstable-worker-options", "--allow-net=database:5432,airlock-mesh:3500,0.0.0.0:9997",
     "--allow-read", "--allow-env", "--allow-sys", "main.ts",
   ]);
   assert.deepEqual(t.airlock.dockerfile.copy, [
     { srcs: ["services/airlock/effects.json"], dst: "/airlock/effects.json" },
+    { srcs: ["config.json"], dst: "/airlock/config.json" },
     { srcs: ["effects/probe.js"], dst: "/airlock/effects/probe.js" },
   ]);
-  // The daprd holds the program's bindings and mecha's bindings-only allowlist,
-  // and runs under it.
+  // The daprd holds mecha's bindings-only allowlist and runs under it, on the
+  // airlock's image, which renders the running deployment's endpoints from
+  // the configuration it was built with before daprd starts.
   assert.deepEqual(t["airlock-mesh"].dockerfile.copy?.map(({ srcs, dst, from }) => ({ srcs, dst, from: from !== undefined })), [
+    { srcs: ["/daprd"], dst: "/daprd", from: true },
     { srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml", from: true },
-    { srcs: ["services/airlock/dapr/probe.yaml"], dst: "/dapr/airlock/probe.yaml", from: false },
+    { srcs: ["config.json"], dst: "/airlock/config.json", from: false },
   ]);
-  assert.ok((t["airlock-mesh"].dockerfile.entrypoint ?? []).join(" ").includes("--config /dapr/config.yaml"));
+  const meshStart = (t["airlock-mesh"].dockerfile.entrypoint ?? []).join(" ");
+  assert.match(meshStart, /render\.ts \/airlock\/config\.json \/dapr\/airlock\/effects compose && exec \/daprd /);
+  assert.ok(meshStart.includes("--config /dapr/config.yaml"));
   assert.equal(t["airlock-mesh"].compose.environment?.AIRLOCK_ORIGINS, "https://sink.example.test");
   const staged = (t.database.dockerfile.copy ?? []).filter((c) => c.from !== undefined);
   // The schedule table rides inside 012 (bayt.cue), ahead of a caller's steps.
@@ -361,8 +368,8 @@ Deno.test("an effect whose name is not a DNS label is refused", async () => {
 });
 
 Deno.test("a key a simulator takes has a default, since no account stands behind it", async () => {
-  const t = await targets({ effects: [{ ...PROBE, simulated: true, secrets: ["SIMULATED_KEY"] }, { ...PROBE, name: "other", secrets: ["REAL_KEY"] }] });
-  assert.equal(t.airlock.compose.environment?.SIMULATED_KEY, "${SIMULATED_KEY:-simulator}");
+  const t = await targets({ effects: [{ ...PROBE, standIn: true, secrets: ["STAND_IN_KEY"] }, { ...PROBE, name: "other", secrets: ["REAL_KEY"] }] });
+  assert.equal(t.airlock.compose.environment?.STAND_IN_KEY, "${STAND_IN_KEY:-simulator}");
   assert.equal(t.airlock.compose.environment?.REAL_KEY, "${REAL_KEY:?REAL_KEY is required: an effect declares it}");
 });
 
@@ -379,10 +386,50 @@ Deno.test("a secret reaches the airlock as a required variable, with no default,
 // A release tells a secret from the airlock's wiring by name, so one named as
 // the wiring would be written into a manifest as wiring.
 Deno.test("an effect's secret is never named as the airlock's own environment", async () => {
-  for (const secret of ["BLOB_URL", "PORT", "ORIGIN", "AIRLOCK_TARGET", "AIRLOCK_DIR", "MESH_URL", "DATABASE_URL", "PGPASSWORD", "PGOPTIONS", "AIRLOCK_APP_DIR", "BAYT_LOCAL_WORK_DIR", "SAYT_PLATFORM", "HTTPS_PROXY", "DENO_DIR", "LD_PRELOAD", "PATH"]) {
+  for (const secret of ["BLOB_URL", "PORT", "ORIGIN", "PRONTO_DEPLOYMENT", "AIRLOCK_DIR", "MESH_URL", "DATABASE_URL", "PGPASSWORD", "PGOPTIONS", "AIRLOCK_APP_DIR", "BAYT_LOCAL_WORK_DIR", "SAYT_PLATFORM", "HTTPS_PROXY", "DENO_DIR", "LD_PRELOAD", "PATH"]) {
     const got = await exported({ effects: [{ ...PROBE, secrets: [secret] }] }, "surface.targets");
     assert.equal(got.ok, false, secret);
   }
+});
+
+// A shell left naming a release's deployment sent the local stack's effects
+// to that deployment's vendors: launch on the host inherits the caller's
+// environment, and render.ts ran the deployment it named.
+Deno.test("the local stack's airlock and its daprd run the dev deployment, whatever the caller's environment names", async () => {
+  const t = await targets({ effects: [PROBE] });
+  for (const n of ["airlock", "airlock-mesh"]) assert.equal(t[n].compose.environment?.PRONTO_DEPLOYMENT, "dev", n);
+  assert.match((t["airlock-mesh"].dockerfile.entrypoint ?? []).join(" "), /render\.ts \/airlock\/config\.json \/dapr\/airlock\/effects compose && exec \/daprd /);
+  const host = await exported({ effects: [PROBE] }, `surface.targets["airlock-mesh"].entrypoint.do`);
+  assert.ok(String(host.value).includes("render.ts') 'config.json' ($dir | path join 'airlock' 'effects') compose;"), host.value);
+});
+
+// An effect's endpoint renders into a directory of its own, made afresh at
+// each start: one the deployment no longer reaches stayed behind and daprd
+// kept serving it.
+Deno.test("the daprd loads its fixed resources and the effects' endpoints from directories of their own", async () => {
+  const t = await targets({ effects: [PROBE] });
+  const start = (t["airlock-mesh"].dockerfile.entrypoint ?? []).join(" ");
+  assert.ok(start.includes("--resources-path /dapr/airlock --resources-path /dapr/airlock/effects"), start);
+  const host = String((await exported({ effects: [PROBE] }, `surface.targets["airlock-mesh"].entrypoint.do`)).value);
+  assert.ok(host.includes("--resources-path ($dir | path join 'airlock') --resources-path ($dir | path join 'airlock' 'effects')"), host);
+});
+
+// A dev section's reference to a variable compose's daprd was never handed
+// rendered its default in compose while the host honoured it.
+Deno.test("the daprd takes each variable the dev deployment's configuration names from the caller, where the stack sets none", async () => {
+  const t = await targets({ effects: [PROBE] }, { configEnv: ["ACQUIRER_ORIGIN", "TSBIFROST_URL"] });
+  const env = t["airlock-mesh"].compose.environment ?? {};
+  assert.equal(env.ACQUIRER_ORIGIN, "${ACQUIRER_ORIGIN:-}");
+  assert.equal(env.TSBIFROST_URL, undefined, "a variable the stack sets is its own");
+  assert.equal(t.airlock.compose.environment?.ACQUIRER_ORIGIN, undefined, "the airlock reads no sink");
+});
+
+// A dev start stopped for the key of an effect the dev deployment settles not
+// deployed, whose bridge has no stand-in.
+Deno.test("a key of an effect the dev deployment does not reach is not required of the local stack", async () => {
+  const t = await targets({ effects: [{ ...PROBE, secrets: ["PROBE_KEY"] }, { ...PROBE, name: "other", secrets: ["UNREACHED_KEY"], deployed: false }] });
+  assert.equal(t.airlock.compose.environment?.PROBE_KEY, "${PROBE_KEY:?PROBE_KEY is required: an effect declares it}");
+  assert.equal(t.airlock.compose.environment?.UNREACHED_KEY, undefined);
 });
 
 // `{}`: the container itself is the local stand-in, as for a runner whose
@@ -418,10 +465,7 @@ Deno.test("Activepieces is an ordinary container serving an Airlock bridge", asy
   assert.equal(t["airlock-mesh"].compose.environment.AIRLOCK_ORIGINS, "https://sink.example.test");
 });
 
-Deno.test("the local stack runs a bridge only as its simulator, and tells the airlock it stands on local", async () => {
-  const live = await runtimeWith({effects: [PROBE, CONFIRM], bridges: [MAIL]}, `{smtp: ${activepiecesTarget()}}`);
-  assert.equal(live.ok, true, live.stderr);
-  assert.equal(live.value.airlock.compose.environment.AIRLOCK_TARGET, "local");
+Deno.test("the local stack runs a bridge only as its simulator", async () => {
   // A simulator replaces the fields it names and keeps the rest of the
   // container: its name, port, environment and bridge networks.
   const stub = await runtimeWith(
@@ -439,10 +483,6 @@ Deno.test("the local stack runs a bridge only as its simulator, and tells the ai
   assert.equal(bare.value.smtp, undefined);
   assert.equal(bare.value["airlock-mesh"].compose.environment.AIRLOCK_BRIDGES, "");
   assert.deepEqual(bare.value["airlock-mesh"].compose.depends_on, {});
-  assert.equal(bare.value.airlock.compose.environment.AIRLOCK_TARGET, "local");
-  const none = await runtimeWith({effects: [PROBE]}, "{}");
-  assert.equal(none.ok, true, none.stderr);
-  assert.equal(none.value.airlock.compose.environment.AIRLOCK_TARGET, undefined);
 });
 
 Deno.test("Activepieces container requires valid secret names", async () => {
@@ -807,25 +847,44 @@ Deno.test("#DuckdbWorkerd is a valid pinned release image", async () => {
 });
 
 // A provider's settings are the deployment's, over defaults the program may
-// give: a compose run inside a container that is handed no environment still
-// starts, with no provider on, and one turned on whose client nobody gives
-// fails at the auth service's start.
+// give; one turned on whose client nobody gives fails at the auth service's
+// start (services/auth/oidc.ts).
 Deno.test("a sign-in provider turns auth on and reaches it as one the deployment turns on, and an unknown one is refused", async () => {
   const on = await exported({}, "surface.targets.auth.compose.environment", { signIn: { google: {} } });
   assert.equal(on.ok, true, on.stderr);
-  // Off until the deployment turns it on, as a release does; then the
-  // service refuses to start without its client (services/auth/oidc.ts).
-  assert.equal(on.value.OIDC_PROVIDERS, "${OIDC_PROVIDERS:-}");
   assert.equal(on.value.OIDC_GOOGLE_CLIENT_ID, "${OIDC_GOOGLE_CLIENT_ID:-}");
   // The rest are the deployment's to set or leave, an issuer in Google's place among them.
   assert.equal(on.value.OIDC_GOOGLE_ISSUER, "${OIDC_GOOGLE_ISSUER:-}");
   assert.equal(on.value.OIDC_GOOGLE_AUTHORIZE_PARAMS, "${OIDC_GOOGLE_AUTHORIZE_PARAMS:-}");
   const off = await exported({}, "surface.targets.auth.compose.environment", { auth: true });
   assert.equal(off.ok, true, off.stderr);
-  assert.equal(off.value.OIDC_PROVIDERS, "${OIDC_PROVIDERS:-}");
   assert.equal("OIDC_GOOGLE_CLIENT_ID" in off.value, false);
   assert.equal((await exported({}, "capabilities", { signIn: { google: {} }, auth: false })).ok, false);
   assert.equal((await exported({}, "capabilities", { signIn: { myspace: {} } })).ok, false);
+});
+
+// A cluster outside pronto turned its providers on from OIDC_PROVIDERS, a
+// second source beside config.json: every auth service reads its
+// deployment's section, mecha's own config.json where its consumer gives none.
+Deno.test("auth reads its deployment's section of config.json: the consumer's, else mecha's own of its sign-in", async () => {
+  for (const env of [
+    await exported({}, "surface.targets.auth.compose.environment", { signIn: { google: {} } }),
+    await exported({}, "surface.targets.auth.compose.environment", { signIn: { google: {} } }, { config: "config.json" }),
+  ]) {
+    assert.equal(env.ok, true, env.stderr);
+    assert.deepEqual([env.value.PRONTO_CONFIG, env.value.PRONTO_DEPLOYMENT, "OIDC_PROVIDERS" in env.value], ["/auth/config.json", "dev", false]);
+  }
+  const own = await exported({}, "surface.targets.auth", { signIn: { google: {}, bluesky: {} } });
+  assert.equal(own.ok, true, own.stderr);
+  const body = '{"deployments":{"dev":{"identity":{"providers":["google","bluesky"]}}}}';
+  assert.equal(own.value.dockerfile.epilogue[0], `COPY <<'CONFIG' /auth/config.json\n${body}\nCONFIG`);
+  assert.equal(own.value.srcs, undefined);
+  assert.match(own.value.entrypoint.do, new RegExp(`'${body.replace(/[[\]{}]/g, "\\$&")}' \\| save -f \\$config; with-env \\{PRONTO_CONFIG: \\$config\\}`));
+  const given = await exported({}, "surface.targets.auth", { auth: true }, { config: "config.json" });
+  assert.equal(given.ok, true, given.stderr);
+  assert.deepEqual(given.value.dockerfile.copy, [{ srcs: ["config.json"], dst: "/auth/config.json" }]);
+  assert.deepEqual(given.value.srcs.globs, ["config.json"]);
+  assert.match(given.value.entrypoint.do, /let config = \('config\.json' \| path expand\); with-env \{PRONTO_CONFIG: \$config\}/);
 });
 
 Deno.test("a provider's program defaults stand until the deployment sets its own, and a secret is never one", async () => {

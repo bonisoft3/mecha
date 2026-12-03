@@ -1,14 +1,15 @@
 // Airlock: loads effects.json and admits every handler, dying on one it
-// refuses, holds this process's liveness, and runs every external effect a
-// guard enqueues to an outcome (airlock.ts). Port 9997 opens once all of that
-// is up: the cluster's healthcheck, and the ticker's wake, which GETs /healthz
-// so that a cluster scaled to zero brings this process up for what a guard
-// enqueued meanwhile.
+// refuses, reads the deployment it runs as (config.ts), holds this process's
+// liveness, and runs every external effect a guard enqueues to an outcome
+// (airlock.ts). Port 9997 opens once all of that is up: the cluster's
+// healthcheck, and the ticker's wake, which GETs /healthz so that a cluster
+// scaled to zero brings this process up for what a guard enqueued meanwhile.
 
 import pg from "pg";
 import { hold, start } from "./airlock.ts";
 import { daprBlobs } from "./blobs.ts";
-import { admitAll, meshTransport } from "./handler.ts";
+import { load, reaches } from "./config.ts";
+import { admitAll, meshTransport, tieredTransport } from "./handler.ts";
 import { parseReads } from "./read.ts";
 import { refuseDevKey, sealKeys, sealLocal } from "./seal.ts";
 
@@ -24,12 +25,19 @@ if (import.meta.main) {
   const dir = required("AIRLOCK_DIR");
   const { effects, handlers } = await admitAll(`${dir}/effects.json`, dir);
   const reads = parseReads(await Deno.readTextFile(`${dir}/effects.json`));
-  // Where a bridge names its targets, the release names this one.
-  const target = [...Object.values(effects), ...Object.values(reads)].some((e) => e.bridge !== undefined) ? required("AIRLOCK_TARGET") : undefined;
+  // The deployment this airlock runs as, whose sinks settle an effect it does
+  // not reach: every effect and read is held to naming one here, not at its
+  // first run.
+  const deployment = await load(`${dir}/config.json`, Deno.env.toObject());
+  for (const name of [...Object.keys(effects), ...Object.keys(reads)]) {
+    if (!Object.hasOwn(deployment.effects, name)) throw new Error(`deployment ${deployment.name} names no sink for effect ${name}: generate the app`);
+  }
   // Read once here and handed to the handler at each call; written nowhere, not
-  // the manifest and not the ledger.
+  // the manifest and not the ledger. An effect the deployment does not reach
+  // settles without a call, so a sandbox holds none of its keys.
+  const reached = <T>(all: Record<string, T>) => Object.entries(all).filter(([name]) => reaches(deployment, name));
   const secrets = Object.fromEntries(
-    Object.entries(effects).map(([name, e]) => [name, Object.fromEntries((e.secrets ?? []).map((s) => [s, required(s)]))]),
+    reached(effects).map(([name, e]) => [name, Object.fromEntries((e.secrets ?? []).map((s) => [s, required(s)]))]),
   );
   // The credential a sink reads from a header: read here, added by the host
   // to each call, and handed to no handler.
@@ -39,7 +47,7 @@ if (import.meta.main) {
     return value;
   };
   const headers = Object.fromEntries(
-    [...Object.entries(effects), ...Object.entries(reads)].map(([name, e]) => [
+    [...reached(effects), ...reached(reads)].map(([name, e]) => [
       name,
       e.credential === undefined ? {} : { [e.credential.header]: `${e.credential.scheme === undefined ? "" : e.credential.scheme + " "}${headerValue(e.credential.secret)}` },
     ]),
@@ -56,7 +64,7 @@ if (import.meta.main) {
   const blobs = blobUrl === undefined ? undefined : daprBlobs(mesh, blobUrl);
   // A release with no origin yet runs every effect that does not link back.
   const origin = Deno.env.get("ORIGIN");
-  const runner = await start({ connectionString, db, effects, handlers, transport: meshTransport(mesh), secrets, headers, blobs, origin, target, reads, mesh, seal }, key);
+  const runner = await start({ connectionString, db, effects, handlers, transport: tieredTransport(deployment, meshTransport(mesh)), secrets, headers, blobs, origin, deployment, reads, mesh, seal }, key);
   Deno.serve({ hostname: Deno.env.get("SAYT_PLATFORM") === "host" ? "127.0.0.1" : "0.0.0.0", port: Number(Deno.env.get("PORT") || 9997), onListen() {} }, (req) => new Response(null, { status: new URL(req.url).pathname === "/healthz" ? 204 : 404 }));
   await runner.promise;
   // On a signal Graphile returns its jobs and ends the process itself; a

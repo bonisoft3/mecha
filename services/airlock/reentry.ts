@@ -52,21 +52,6 @@ export type Effect = {
    * body already encoded, as a string; or multipart/form-data, whose handler
    * sends a list of parts the airlock encodes (multipart.ts). */
   contentType?: string;
-  /** The origin the edge's airlock calls, or the dispatcher's secret that
-   * holds it, for a sink each deployment points elsewhere; the compose
-   * airlock's daprd holds its own. */
-  edgeOrigin?: string | { secret: string };
-  /** The bridge the edge's airlock calls where the sink there is a bridge
-   * other than `bridge`'s. */
-  edgeBridge?: string;
-  /** The edge's airlock calls the AI gateway, where `bridge` is another
-   * target's sink. */
-  edgeAi?: true;
-  /** The sink's default bridge, the release targets where the effect's sink
-   * is reachable (an origin, or a bridge that target runs), and whether the
-   * local stack runs a simulator in its place. Anywhere else no call is made
-   * and the effect fails. */
-  bridge?: { name: string; targets: string[]; simulated: boolean };
 };
 
 export type Step = "issue" | "reconcile" | "unknown";
@@ -106,21 +91,6 @@ export function outcome(effect: Effect, answer: Answer | "unknown", reconciled: 
 /** The outcome of a run whose precondition did not hold: done, skipped, and
  * no handler called. */
 export const skipped = (effect: Effect): Outcome => outcome(effect, { done: { skipped: effect.precondition!.skip } }, false);
-
-/** The target the local stack's airlock stands on: launch's and the checks'. */
-export const LOCAL = "local";
-
-/** The outcome of an effect whose bridge is not deployed on `target`, or
- * null where it is: a permanent failure, settled without a handler or sink
- * call, so it spends no run and leaves no dead letter. On the local stack a
- * bridge is deployed as its simulator; on a release target, where it names
- * that target. */
-export function undeployed(effect: Pick<Effect, "bridge" | "onError">, target: string | undefined): Outcome | null {
-  if (effect.bridge === undefined) return null;
-  if (target === undefined) throw new Error(`the bridge ${effect.bridge.name} names its targets, and this airlock is told none`);
-  if (target === LOCAL ? effect.bridge.simulated : effect.bridge.targets.includes(target)) return null;
-  return { target: effect.onError, kind: "failed", data: { bridge: effect.bridge.name, target, reason: "not deployed" }, reconciled: false };
-}
 
 /** A name the shell quotes into SQL: what the manifest may hold, and nothing
  * the quoting would have to escape. */
@@ -242,7 +212,6 @@ export function parseManifest(text: string): Record<string, Effect> {
     }
     if (!Number.isInteger(e.attempts) || e.attempts < 1) bad("attempts is not a positive integer");
     if (e.endowments !== undefined) endowable(e.endowments, `effects.json: effect ${name}`);
-    if (e.bridge !== undefined && !bridgeChecked(e.bridge)) bad(BRIDGE);
     if (e.secrets !== undefined && (!Array.isArray(e.secrets) || !e.secrets.every((s) => typeof s === "string" && SECRET.test(s)))) {
       bad("secrets is not a list of environment variables' names");
     }
@@ -255,18 +224,6 @@ export function parseManifest(text: string): Record<string, Effect> {
     ) {
       bad("contentType is not a media type other than JSON, which is the default, and of the multipart family only multipart/form-data, whose boundary the airlock picks");
     }
-    if (e.edgeBridge !== undefined && (typeof e.edgeBridge !== "string" || !ENDPOINT.test(e.edgeBridge))) {
-      bad("edgeBridge is not a bridge's name, a DNS label");
-    }
-    if (e.edgeAi !== undefined && (e.edgeAi !== true || e.edgeBridge !== undefined || e.edgeOrigin !== undefined)) {
-      bad("edgeAi is not true alone");
-    }
-    if (e.edgeOrigin !== undefined) {
-      const o = e.edgeOrigin;
-      if (typeof o === "string" ? !ORIGIN.test(o) : typeof o !== "object" || o === null || Object.keys(o).length !== 1 || typeof o.secret !== "string" || !SECRET.test(o.secret)) {
-        bad("edgeOrigin is neither an https origin nor {secret}, an environment variable's name");
-      }
-    }
     if (e.credential !== undefined && !credentialChecked(e.credential)) bad(CREDENTIAL);
     if (e.precondition !== undefined) {
       const p = e.precondition;
@@ -276,17 +233,6 @@ export function parseManifest(text: string): Record<string, Effect> {
     }
   }
   return effects;
-}
-
-export const BRIDGE = "bridge is not {name, targets, simulated}: DNS labels, release targets only, and a boolean";
-
-/** Where an effect's bridge can be called as the manifest spells it, for
- * writes and reads alike. */
-export function bridgeChecked(b: unknown): b is NonNullable<Effect["bridge"]> {
-  if (typeof b !== "object" || b === null) return false;
-  const { name, targets, simulated } = b as Record<string, unknown>;
-  return typeof name === "string" && ENDPOINT.test(name) && typeof simulated === "boolean" &&
-    Array.isArray(targets) && targets.every((t) => typeof t === "string" && ENDPOINT.test(t) && t !== LOCAL);
 }
 
 export const CREDENTIAL = "credential is not {header, scheme?, secret}: a header name daprd forwards (uppercase first) that is neither the host's nor HTTP's own, a scheme word and an environment variable's name";

@@ -28,6 +28,8 @@ function sink(answer: (req: Request, n: number) => Response | Promise<Response>)
 
 const rate: Read = { request: { method: "GET", path: "/rates/{currency}{?date}" }, invoke: { table: "expense", field: "status", state: "pricing", onDone: "priced", onError: "unpriced", row: ["id"], count: "pricings", incarnation: "lineage" } };
 const fast = { retry: { backoffLimit: 10 }, timeout: { request: 2_000 } };
+/** A deployment reaching the read's sink. */
+const reaching = { name: "dev", section: {}, effects: { rate: { origin: "https://rates.example" } } };
 
 Deno.test("a read's path is its RFC 6570 template expanded over the input, and checked as a sink path", () => {
   assertEquals(expand("/rates/{currency}{?date,limit}", { currency: "USD", date: "2026-11-16" }), "/rates/USD?date=2026-11-16");
@@ -54,8 +56,6 @@ Deno.test("a manifest's read the airlock would misread is refused", () => {
   const manifest = (r: Record<string, unknown>) => JSON.stringify({ effects: {}, reads: { rate: r } });
   assertEquals(Object.keys(parseReads(manifest(rate as unknown as Record<string, unknown>))), ["rate"]);
   assertEquals(parseReads(JSON.stringify({ effects: {} })), {});
-  const bridge = { name: "rates", targets: ["k8s"], simulated: true };
-  assertEquals(parseReads(manifest({ ...rate, bridge })).rate.bridge, bridge);
   for (
     const [r, why] of [
       [{ ...rate, request: { method: "POST", path: "/rates" } }, "request"],
@@ -71,8 +71,8 @@ Deno.test("a manifest's read the airlock would misread is refused", () => {
       [{ ...rate, got: { retry: { calculateDelay: 1 } } }, "got"],
       [{ ...rate, got: { hooks: {} } }, "got"],
       [{ ...rate, credential: { header: "Authorization", secret: "lower" } }, "credential"],
-      [{ ...rate, bridge: { name: "rates", targets: ["local"], simulated: true } }, "bridge"],
-      [{ ...rate, bridge: { name: "rates", targets: [] } }, "bridge"],
+      // A read's sink is its deployment's (config.ts), never the manifest's.
+      [{ ...rate, bridge: { name: "rates", targets: ["k8s"] } }, "bridge is no word of a read"],
     ] as const
   ) {
     assertThrows(() => parseReads(manifest(r as Record<string, unknown>)), Error, why);
@@ -264,7 +264,7 @@ Deno.test("a read delivers its answer as the row's move on the entry it was aske
   const s = sink(() => Response.json({ usd: 5.3 }));
   try {
     const { queries, db } = recordingDb();
-    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base } as unknown as Airlock;
+    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, deployment: reaching } as unknown as Airlock;
     await performRead(a, job, false);
     assertEquals(s.asked[0].path, "/rates/USD");
     assertEquals(verbs(queries), ["BEGIN", "SELECT", "UPDATE", "INSERT", "DELETE", "COMMIT"]);
@@ -284,7 +284,7 @@ Deno.test("a read with no answer is retried, and on its last run is failed into 
   const s = sink(() => new Response("down", { status: 503 }));
   try {
     const { queries, db } = recordingDb();
-    const a = { db, reads: { rate: { ...rate, got: { retry: { limit: 0 } } } }, headers: {}, mesh: s.base } as unknown as Airlock;
+    const a = { db, reads: { rate: { ...rate, got: { retry: { limit: 0 } } } }, headers: {}, mesh: s.base, deployment: reaching } as unknown as Airlock;
     // A 503 is the sink's answer, so it is the outcome, failed with its status.
     await performRead(a, job, false);
     assertEquals(JSON.parse(queries[1].values![0] as string).data, { status: 503, body: "down" });
@@ -301,34 +301,32 @@ Deno.test("a read with no answer is retried, and on its last run is failed into 
   }
 });
 
-// A bridge the target does not run answers nothing however often it is
+// A bridge the deployment does not run answers nothing however often it is
 // asked: the read is failed on its first run, through the delivery every
 // answer takes, so the row moves on the entry it waits on and replay finds
 // the outcome in the journal.
-Deno.test("a read whose bridge is not deployed on this target is failed at once, delivered and journaled, and its sink never asked", async () => {
+Deno.test("a read whose bridge the deployment does not run is failed at once, delivered and journaled, and its sink never asked", async () => {
   const s = sink(() => Response.json({ usd: 5.3 }));
   try {
-    const bridged = { ...rate, got: fast, bridge: { name: "rates", targets: ["k8s"], simulated: false } };
-    const absent = { target: "unpriced", kind: "failed", data: { bridge: "rates", target: "local", reason: "not deployed" } };
+    const absent = { target: "unpriced", kind: "failed", data: { bridge: "rates", deployment: "live", reason: "not deployed" } };
     const { queries, db } = recordingDb();
-    const a = { db, reads: { rate: bridged }, headers: {}, mesh: s.base, target: "local" } as unknown as Airlock;
+    const live = { name: "live", section: {}, effects: { rate: { bridge: "rates", deployed: false } } };
+    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, deployment: live } as unknown as Airlock;
     await performRead(a, job, false);
     assertEquals(s.asked.length, 0);
     assertEquals(verbs(queries), ["BEGIN", "SELECT", "UPDATE", "INSERT", "DELETE", "COMMIT"]);
     assertEquals(JSON.parse(queries[1].values![0] as string), { effect: "rate", row: { id: "e1" }, incarnation: "i1", n: 3, ...absent });
     assertEquals(queries[3].values!.at(-1), JSON.stringify(absent));
-    // On a release target, where the bridge names it: asked. Locally, where
-    // the stack runs its simulator: asked.
-    await performRead({ ...a, target: "k8s" } as Airlock, job, false);
-    await performRead({ ...a, reads: { rate: { ...bridged, bridge: { ...bridged.bridge, simulated: true } } } } as Airlock, job, false);
-    assertEquals(s.asked.map((q) => q.path), ["/rates/USD", "/rates/USD"]);
-    // A bridge that names its targets cannot be judged by an airlock told none.
-    await assertRejects(() => performRead({ ...a, target: undefined } as Airlock, job, true), Error, "told none");
-    // Replay answers from the journal where the bridge is deployed or not.
+    // Where the deployment runs it: asked.
+    await performRead({ ...a, deployment: { ...live, effects: { rate: { bridge: "rates", url: s.base } } } } as unknown as Airlock, job, false);
+    assertEquals(s.asked.map((q) => q.path), ["/rates/USD"]);
+    // A read the deployment names no sink for is refused, not called.
+    await assertRejects(() => performRead({ ...a, deployment: { ...live, effects: {} } } as unknown as Airlock, job, true), Error, "deployment live names no sink for effect rate");
+    // Replay answers from the journal whether the deployment reaches it or not.
     const replayed = recordingDb(1, { "rate:e1:i1:3": { digest: "d1", outcome: absent } });
-    await performRead({ ...a, db: replayed.db, target: "k8s", replay: true } as unknown as Airlock, job, false);
+    await performRead({ ...a, db: replayed.db, deployment: reaching, replay: true } as unknown as Airlock, job, false);
     assertEquals(JSON.parse(replayed.queries.find((q) => q.text.startsWith("SELECT set_config"))!.values![0] as string).data, absent.data);
-    assertEquals(s.asked.length, 2);
+    assertEquals(s.asked.length, 1);
   } finally {
     await s.close();
   }
@@ -342,7 +340,7 @@ Deno.test("a read that cannot be asked, or whose answer cannot be read, is faile
   try {
     const { queries, db } = recordingDb();
     const cache = new ReadCache();
-    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, cache } as unknown as Airlock;
+    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, cache, deployment: reaching } as unknown as Airlock;
     await performRead(a, { ...job, input: {} }, false);
     assertEquals(s.asked.length, 0);
     const unsent = JSON.parse(queries[1].values![0] as string);
@@ -382,7 +380,7 @@ Deno.test("the cache's answers hold no more bytes together than its bound", () =
 
 Deno.test("an answer to an entry the row no longer waits on moves nothing and journals nothing", async () => {
   const { queries, db } = recordingDb(0);
-  const a = { db, reads: { rate }, headers: {} } as unknown as Airlock;
+  const a = { db, reads: { rate }, headers: {}, deployment: reaching } as unknown as Airlock;
   assertEquals(await deliverRead(a, job, { target: "priced", kind: "done", data: {} }), false);
   assertEquals(verbs(queries), ["BEGIN", "SELECT", "UPDATE", "COMMIT"]);
 });
@@ -392,7 +390,7 @@ Deno.test("in replay the journal answers, never the sink; a request it holds und
   try {
     const recorded = { target: "priced", kind: "done", data: { usd: 5.3 } };
     const { queries, db } = recordingDb(1, { "rate:e1:i1:3": { digest: "d1", outcome: recorded } });
-    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, replay: true } as unknown as Airlock;
+    const a = { db, reads: { rate: { ...rate, got: fast } }, headers: {}, mesh: s.base, replay: true, deployment: reaching } as unknown as Airlock;
     await performRead(a, job, false);
     assertEquals(s.asked.length, 0);
     assertEquals(JSON.parse(queries.find((q) => q.text.startsWith("SELECT set_config"))!.values![0] as string), { effect: "rate", row: { id: "e1" }, incarnation: "i1", n: 3, ...recorded });

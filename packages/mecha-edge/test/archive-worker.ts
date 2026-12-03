@@ -1,11 +1,12 @@
 import { edgeObject, type EdgeEnv } from '../src/object.ts'
+import { config } from './deployment.ts'
 import { edgeWorker } from '../src/worker.ts'
 import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
 import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
 import pgliteData from '../../pglite-workerd/dist/pglite.data'
 import icu from '../../pglite-workerd/dist/icu-root.tgz'
 
-const Base = edgeObject({ assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: [], clock: 'disabled' })
+const Base = edgeObject({ config, assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: [], clock: 'disabled' })
 export class Cluster extends Base {
   override async fetch(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname

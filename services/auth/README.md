@@ -124,9 +124,9 @@ authorization code flow with PKCE, by redirect, so no provider script runs in
 a page the door serves:
 
 - `GET /auth/oidc` answers `{"providers": [...], "credential": {...}}`: the
-  providers this deployment turns on (`OIDC_PROVIDERS`), the ways in the
-  terminal draws (a release turns on its program's, a local stack none), and
-  for each signing in by its own button, the client the button asks with.
+  providers this deployment's identity turns on, the ways in the terminal
+  draws, and for each signing in by its own button, the client the button asks
+  with.
 - **A provider's FedCM sign-in with redirect fallback** (`OIDC_<NAME>_CREDENTIAL=true`,
   Google's native Web FedCM): signs in on the page with no redirect when the
   browser supports FedCM, and falls back to `/auth/oidc/<name>/start` otherwise.
@@ -146,7 +146,7 @@ a page the door serves:
   cannot run, it posts `{fallback: "redirect", provider, add}` so the terminal
   continues via the OIDC redirect flow. Its client is one registered to the
   page's origins, never `origin`.
-- **Bluesky** (`OIDC_PROVIDERS` naming `bluesky`, `atproto.ts`) signs in by
+- **Bluesky** (an identity naming `bluesky`, `atproto.ts`) signs in by
   AT Protocol's OAuth through `@atproto/oauth-client`, not OpenID Connect: a
   public client whose id is this origin's
   `GET /auth/oidc/bluesky/client-metadata.json`, asking for the `atproto`
@@ -343,8 +343,15 @@ Not built yet: unified broker-method management (Kratos email/password changes).
   Nothing moves between them; left alone, the ticket expires and the guest
   stays. An app sends no guest token for a guest that wrote nothing.
 
-`OIDC_PROVIDERS` names the providers on, a deployment's alone: the cluster
-leaves it empty, and a release sets it to its program's. A provider is found
+The providers on are the deployment's alone, read from `config.json` as the
+airlock reads its effects (`deployment.ts`): `PRONTO_CONFIG` is the file,
+`PRONTO_DEPLOYMENT` the section (`dev` in the local stack), whose
+`identity.providers` are on and whose `identity.broker` stands in for every
+provider naming no issuer or brokered by the origin's client. The service
+refuses to start without either variable, and with `OIDC_PROVIDERS` set. A
+cluster outside pronto is given a `config.json` whose `dev` section names its
+`capabilities.signIn` (mecha's `cluster.cue`); the edge object reads the same
+section of the `config.json` its release embeds. A provider is found
 by its discovery document. Each setting is `signIn`'s
 default for the provider (`issuer`, `internal`, `client`, `scope`, `params`),
 which the deployment's variable overrides; a secret is the deployment's alone,

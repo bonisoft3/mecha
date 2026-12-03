@@ -1,8 +1,9 @@
 import assert from 'node:assert/strict'
 import type { PGlite } from '@electric-sql/pglite'
 import { createDatabase } from '../../mecha-browser/src/database.ts'
-import { createEdgeAirlock, type EdgeAirlock, type EdgeEffects } from './airlock.ts'
-import { type ClaimedRun, type DispatchedRun, dispatchRun, HANDLER_TIMEOUT_MS, type PerformConfig, runBoundMs } from './dispatch.ts'
+import { createEdgeAirlock, type EdgeAirlock } from './airlock.ts'
+import { type ClaimedRun, type DispatchedRun, dispatchRun, type EdgeBridges, type EdgeEffect, HANDLER_TIMEOUT_MS, type PerformConfig, runBoundMs } from './dispatch.ts'
+import type { Deployment, Sink } from '../../../services/airlock/config.ts'
 
 const sql = (file: string) => Deno.readTextFile(new URL(`../../../services/${file}`, import.meta.url))
 
@@ -25,15 +26,34 @@ function serialized(priorities: string[] = []) {
   }
 }
 
+/** Each effect bound where its run calls, as a release's config.json and
+ * bridges would bind it. */
+type Effects = Record<string, EdgeEffect>
+
+/** The deployment and the bridges a release would generate for `effects`'
+ * targets, with `sinks` in place of theirs. */
+function released(effects: Effects, sinks: Record<string, Sink> = {}): { deployment: Deployment; bridges: EdgeBridges } {
+  const bridges: EdgeBridges = {}
+  const sinkOf = ({ target }: EdgeEffect): Sink => {
+    if (target.kind === 'origin') return { origin: target.url }
+    if (target.kind === 'tsbifrost') return { ai: 'text', tier: target.tier, url: 'http://tsbifrost:8090' }
+    bridges[target.bridge] = { binding: target.binding, isolate: target.kind === 'isolate' }
+    return { bridge: target.bridge, url: `http://${target.bridge}:8080` }
+  }
+  const effectSinks = Object.fromEntries(Object.entries(effects).map(([n, e]) => [n, Object.hasOwn(sinks, n) ? sinks[n] : sinkOf(e)]))
+  return { deployment: { name: 'shop', section: {}, effects: effectSinks }, bridges }
+}
+
 // The object enqueues; this plays the dispatcher Worker, reaching the object
 // through the same two calls its RPC stub makes.
-function harness(db: PGlite, effects: EdgeEffects, cfg: PerformConfig = {}, gate?: Promise<void>, lease: { leaseMs?: number; leaseCapMs?: number; handlerTimeoutMs?: number; send?: (run: DispatchedRun) => void } = {}) {
+function harness(db: PGlite, effects: Effects, cfg: PerformConfig = {}, gate?: Promise<void>, lease: { leaseMs?: number; leaseCapMs?: number; handlerTimeoutMs?: number; send?: (run: DispatchedRun) => void } = {}, sinks: Record<string, Sink> = {}) {
+  const { deployment, bridges } = released(effects, sinks)
   const queued: DispatchedRun[] = []
   const lines: string[] = []
   const priorities: string[] = []
   let retried = 0
   const airlock: EdgeAirlock = createEdgeAirlock({
-    db, serialize: serialized(priorities), effects,
+    db, serialize: serialized(priorities), effects, deployment,
     dispatch: async (run) => {
       await gate
       lease.send?.(run)
@@ -48,7 +68,7 @@ function harness(db: PGlite, effects: EdgeEffects, cfg: PerformConfig = {}, gate
   const cluster = { effectClaim: airlock.claim, effectAnswer: airlock.answer }
   const deliver = async () => {
     const runs = queued.splice(0)
-    return await Promise.all(runs.map(run => dispatchRun(cluster, effects, run, { log: (l) => lines.push(l), ...cfg })))
+    return await Promise.all(runs.map(run => dispatchRun(cluster, effects, run, deployment, bridges, { log: (l) => lines.push(l), ...cfg })))
   }
   return { airlock, queued, lines, priorities, deliver, retried: () => retried }
 }
@@ -67,14 +87,16 @@ const entered = async (db: PGlite, key: string) =>
 const job = async (db: PGlite, key: string) =>
   (await db.query<{ attempts: number; later: boolean }>(`SELECT attempts, run_at > now() AS later FROM graphile_worker._private_jobs WHERE payload->>'key' = $1`, [key])).rows[0]
 
-const draft = (attempts: number, issue: EdgeEffects[string]['issue'], extra: Partial<EdgeEffects[string]['declaration']> = {}): EdgeEffects[string] => ({
+const draft = (attempts: number, issue: Effects[string]['issue'], extra: Partial<Effects[string]['declaration']> = {}): Effects[string] => ({
   declaration: {
     table: 'generation_draft', field: 'status', state: 'drafting', onDone: 'done', onError: 'failed',
     row: ['id'], key: ['id'], idempotent: true, attempts, handler: 'effects/draft.js', ...extra,
   },
-  target: { kind: 'tsbifrost' },
+  target: { kind: 'tsbifrost', tier: 'cheap' },
   issue,
 })
+/** A deployment calling the AI gateway for `e`, as dispatchRun's own tests run it. */
+const DRAFTING: Deployment = { name: 'shop', section: {}, effects: { e: { ai: 'text', tier: 'cheap', url: 'http://tsbifrost:8090' } } }
 const ONE_DRAFT = `
   CREATE TABLE generation_draft (id text PRIMARY KEY, status text NOT NULL DEFAULT 'drafting');
   INSERT INTO generation_draft (id) VALUES ('d1');
@@ -94,7 +116,7 @@ Deno.test('the object hands each run to the dispatcher and settles its answer: W
   `)
   try {
     const aiCalls: string[] = []
-    const effects: EdgeEffects = {
+    const effects: Effects = {
       'smollm3-draft': {
         ...draft(3, async (input, sink) => {
           const res = await sink.fetch('/v1/chat/completions', { method: 'POST', body: { tier: 'cheap', messages: [{ role: 'user', content: `Topic: ${(input as { topic: string }).topic}` }] } })
@@ -106,6 +128,7 @@ Deno.test('the object hands each run to the dispatcher and settles its answer: W
           const res = await sink.fetch('/v1/images/generations', { method: 'POST', body: { tier: 'heavy', prompt: 'Jaguar in white background', size: '1024x1024', steps: 4 } })
           return { done: { image_url: `data:image/png;base64,${(res.body as { data: Array<{ b64_json: string }> }).data[0].b64_json}` } }
         }, { state: 'illustrating' }),
+        target: { kind: 'tsbifrost', tier: 'heavy' },
       },
     }
     const ai = {
@@ -333,7 +356,7 @@ Deno.test('an answer\'s bytes go to the blob plane, and the ledger and the row h
   try {
     const objects = new Map<string, Uint8Array>()
     const pdfBytes = new TextEncoder().encode('%PDF-1.4')
-    const effects: EdgeEffects = {
+    const effects: Effects = {
       draw: {
         ...draft(3, () => ({
           done: {
@@ -596,35 +619,37 @@ Deno.test('a claim asked again of a run counted without entered_at stamps it onc
   }
 })
 
-// A bridge is a container the edge does not run: its effect settles failed at
-// once, saying which bridge is not deployed here, and nothing is dispatched.
-Deno.test('a bridge not deployed on cloudflare settles onError without dispatch', async () => {
+// An effect its deployment does not reach (a bridge its target does not run,
+// or a conversion a sandbox never sends) settles failed at once, saying so
+// and on which deployment, and nothing is dispatched.
+Deno.test('an effect its deployment does not reach settles onError without dispatch', async () => {
   const db = await ledger(`
     CREATE TABLE sofa_request (id text PRIMARY KEY, status text NOT NULL DEFAULT 'acquiring');
-    INSERT INTO sofa_request (id) VALUES ('r1');
-    INSERT INTO airlock.external_effect_ledger (key, effect, row, input) VALUES ('acquire:r1', 'acquire', '{"id":"r1"}', '{}');
-    SELECT graphile_worker.add_job('external_effect', json_build_object('key', 'acquire:r1'), job_key => airlock.job_key('acquire:r1'));
+    INSERT INTO sofa_request (id) VALUES ('r1'), ('r2');
+    INSERT INTO airlock.external_effect_ledger (key, effect, row, input) VALUES ('acquire:r1', 'acquire', '{"id":"r1"}', '{}'), ('conversion-google-ads:r2', 'conversion-google-ads', '{"id":"r2"}', '{}');
+    SELECT graphile_worker.add_job('external_effect', json_build_object('key', k), job_key => airlock.job_key(k)) FROM unnest(ARRAY['acquire:r1', 'conversion-google-ads:r2']) k;
   `)
   try {
-    const effects: EdgeEffects = {
-      acquire: {
-        declaration: {
-          table: 'sofa_request', field: 'status', state: 'acquiring', onDone: 'applied', onError: 'failed',
-          row: ['id'], key: ['id'], idempotent: false, reentry: 'repeat', attempts: 5, handler: 'effects/acquire.js',
-          bridge: { name: 'sofascore', targets: [], simulated: true },
-        },
-        target: { kind: 'bridge', bridge: 'sofascore' },
-        issue: () => { throw new Error('never issued') },
+    const never = (name: string): EdgeEffect => ({
+      declaration: {
+        table: 'sofa_request', field: 'status', state: 'acquiring', onDone: 'applied', onError: 'failed',
+        row: ['id'], key: ['id'], idempotent: false, reentry: 'repeat', attempts: 5, handler: `effects/${name}.js`,
       },
-    }
-    const { airlock, queued } = harness(db, effects)
-    assert.equal(await airlock.drain(), 1)
+      target: { kind: 'origin', url: 'https://never.example.test' },
+      issue: () => { throw new Error('never issued') },
+    })
+    const effects: Effects = { acquire: never('acquire'), 'conversion-google-ads': never('conversion-google-ads') }
+    const { airlock, queued } = harness(db, effects, {}, undefined, {}, { acquire: { bridge: 'sofascore', deployed: false }, 'conversion-google-ads': null })
+    assert.equal(await airlock.drain(), 2)
     assert.deepEqual(queued, [])
-    const { rows: [row] } = await db.query<{ status: string; entered: number; kind: string; data: unknown }>(
+    const { rows } = await db.query<{ status: string; entered: number; kind: string; data: unknown }>(
       `SELECT r.status, l.entered, l.outcome->>'kind' AS kind, l.outcome->'data' AS data
-         FROM sofa_request r JOIN airlock.external_effect_ledger l ON l.key = 'acquire:' || r.id WHERE r.id = 'r1'`,
+         FROM sofa_request r JOIN airlock.external_effect_ledger l ON l.row->>'id' = r.id ORDER BY r.id`,
     )
-    assert.deepEqual(row, { status: 'failed', entered: 0, kind: 'failed', data: { bridge: 'sofascore', target: 'cloudflare', reason: 'not deployed' } })
+    assert.deepEqual(rows, [
+      { status: 'failed', entered: 0, kind: 'failed', data: { bridge: 'sofascore', deployment: 'shop', reason: 'not deployed' } },
+      { status: 'failed', entered: 0, kind: 'failed', data: { deployment: 'shop', reason: 'not deployed' } },
+    ])
   } finally {
     await db.close()
   }
@@ -638,12 +663,11 @@ const SOFA_REQUEST = `
   INSERT INTO airlock.external_effect_ledger (key, effect, row, input) VALUES ('acquire:r1', 'acquire', '{"id":"r1"}', '{}');
   SELECT graphile_worker.add_job('external_effect', json_build_object('key', 'acquire:r1'), job_key => airlock.job_key('acquire:r1'));
 `
-const acquire = (attempts: number, issue: EdgeEffects[string]['issue']): EdgeEffects => ({
+const acquire = (attempts: number, issue: Effects[string]['issue']): Effects => ({
   acquire: {
     declaration: {
       table: 'sofa_request', field: 'status', state: 'acquiring', onDone: 'applied', onError: 'failed',
       row: ['id'], key: ['id'], idempotent: false, reentry: 'repeat', attempts, handler: 'effects/acquire.js',
-      bridge: { name: 'sofascore', targets: ['cloudflare'], simulated: true },
     },
     target: { kind: 'container', bridge: 'sofascore', binding: 'BRIDGE_SOFASCORE' },
     issue,
@@ -653,7 +677,7 @@ const acquire = (attempts: number, issue: EdgeEffects[string]['issue']): EdgeEff
 const stub = (answer: () => Promise<Response>, asked: string[] = []) => ({
   getByName: (name: string) => ({ fetch: (request: Request) => { asked.push(`${name} ${request.method} ${request.url}`); return answer() } }),
 })
-const judge: EdgeEffects[string]['issue'] = async (_input, sink) => {
+const judge: Effects[string]['issue'] = async (_input, sink) => {
   const res = await sink.fetch('/acquire', { method: 'POST', body: { path: '/x' } })
   return res.status === 200 ? { done: res.body } : { failed: { status: res.status } }
 }
@@ -865,12 +889,12 @@ Deno.test("the dispatcher retries reaching the object on what Cloudflare marks r
     },
     effectAnswer: async (_k: string, _n: number, a: unknown) => { answers.push(a) },
   }
-  assert.equal(await dispatchRun(cluster, { e: draft(3, () => ({ done: { ok: true } })) }, { key: 'e:d1', token: '1:0' }, { rpcBackoffMs: 1 }), 'answered')
+  assert.equal(await dispatchRun(cluster, { e: draft(3, () => ({ done: { ok: true } })) }, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1 }), 'answered')
   assert.equal(claims, 3)
   assert.equal(answers.length, 1)
   let refused = 0
   const refusing = { ...cluster, effectClaim: async () => { refused++; throw new Error('the data directory is loading') } }
-  await assert.rejects(dispatchRun(refusing, {}, { key: 'e:d1', token: '1:0' }, { rpcBackoffMs: 1 }), /loading/)
+  await assert.rejects(dispatchRun(refusing, {}, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1 }), /loading/)
   assert.equal(refused, 1)
 })
 
@@ -883,7 +907,7 @@ Deno.test("an effect the dispatcher does not know is answered as the run's error
     effectClaim: async () => ({ effect: 'new', input: {}, row: {}, entered: 1, at: '2026-11-27T10:00:00.000Z', until: Infinity }),
     effectAnswer: async (_k: string, _n: number, a: unknown) => { answers.push(a) },
   }
-  assert.equal(await dispatchRun(cluster, {}, { key: 'e:d1', token: '1:0' }), 'answered')
+  assert.equal(await dispatchRun(cluster, {}, { key: 'e:d1', token: '1:0' }, DRAFTING, {}), 'answered')
   assert.match((answers[0] as { error: string }).error, /not in this dispatcher's effects\.json/)
 })
 
@@ -995,9 +1019,9 @@ Deno.test('an answer refused while the directory loads is held until the run\'s 
       answers.push(a)
     },
   }
-  assert.equal(await dispatchRun(cluster, { e: draft(3, () => ({ done: { ok: true } })) }, { key: 'e:d1', token: '1:0' }, { rpcBackoffMs: 1, now: () => now }), 'answered')
+  assert.equal(await dispatchRun(cluster, { e: draft(3, () => ({ done: { ok: true } })) }, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1, now: () => now }), 'answered')
   assert.equal(answers.length, 1)
   const stuck = { ...cluster, effectAnswer: async () => { now += 400; throw loading() } }
   now = 0
-  await assert.rejects(dispatchRun(stuck, { e: draft(3, () => ({ done: {} })) }, { key: 'e:d1', token: '1:0' }, { rpcBackoffMs: 1, now: () => now }), /loading/)
+  await assert.rejects(dispatchRun(stuck, { e: draft(3, () => ({ done: {} })) }, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1, now: () => now }), /loading/)
 })

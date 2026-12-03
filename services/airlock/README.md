@@ -31,8 +31,12 @@ This file is the contract.
   network it has.
 - [airlock.ts](airlock.ts): Graphile's long-lived worker over the queue, and
   the process's liveness its crash recovery reads.
-- [main.ts](main.ts): the shell. It loads, admits, holds its liveness and runs
-  the worker.
+- [main.ts](main.ts): the shell. It loads, admits, reads its deployment, holds
+  its liveness and runs the worker.
+- [config.ts](config.ts): the running deployment's configuration, pronto's
+  `config.json`, read in layers; [render.ts](render.ts) writes the daprd's
+  endpoints from it before daprd starts; [expand.ts](expand.ts) fills its
+  references from the environment.
 - [read.ts](read.ts): a read, an effect that is an HTTP GET: its request,
   got and its cache, and its outcome.
 - [admit.ts](admit.ts): the admission alone, as pronto's `lint` runs it, so a
@@ -66,10 +70,33 @@ Environment, all required:
 |---|---|
 | `DATABASE_URL` | Postgres as the owner of the ledger and of `graphile_worker`. The ledger is closed to every other role, `service` included, and Graphile's migrate check, which runs at every start, alters its schema after an upgrade. |
 | `MESH_URL` | The airlock's daprd. |
-| `AIRLOCK_DIR` | The program's `services/airlock/effects.json` and the handlers it names. |
+| `AIRLOCK_DIR` | The program's `services/airlock/effects.json`, the handlers it names, and `config.json`, every deployment's configuration. |
+| `PRONTO_DEPLOYMENT` | The deployment it runs as: `dev` in the local stack, the one its release names elsewhere. |
 
 At startup the airlock parses `effects.json` and admits every handler, and it dies on
 one it refuses; `admit.ts <effects.json> <dir>` runs the same admission and exits.
+
+## A deployment's configuration
+
+Pronto's `config.json` holds a complete section per deployment
+([[../../../../plugins/pronto/docs/release-targets#Deployments|Deployments]]).
+The airlock and its daprd read the running one in layers
+([config.ts](config.ts)): the file the image was built with; the section
+`PRONTO_DEPLOYMENT` names, which every runtime is told, none set or one
+`config.json` does not name refused; and the environment, which fills the
+`$NAME`, `${NAME}` and `${NAME:-default}` its reader expands
+([expand.ts](expand.ts)), an unset one
+with no default stopping it.
+
+Each effect's sink there is `{origin}`, `{bridge, url}`, `{ai, tier, url}`,
+`{bridge, deployed: false}` for a bridge the deployment does not run, or
+`null` for none. Before its daprd starts, `render.ts <config.json> <dir>
+[target]` writes one HTTPEndpoint per effect the deployment reaches into
+`<dir>`, made afresh and loaded by daprd beside its fixed resources, at the
+origin or the URL, expanded from the daprd's environment, which names where
+each bridge and the AI gateway is (`BRIDGE_<NAME>_URL`, `TSBIFROST_URL`): an
+origin must expand to an https origin without a path, a URL to an absolute
+http(s) one. The local stack always runs `dev`, on target `compose`.
 
 ## A handler
 
@@ -163,7 +190,8 @@ export async function reconcile(input, sink) {
   reached the sink is a throw too.
 - The third argument holds the values of the environment variables the effect declares
   in `secrets`, read by the host at startup and written nowhere, not the manifest and
-  not the ledger; the cluster refuses to start the airlock without them. It also holds,
+  not the ledger; the airlock refuses to start without those of the effects its
+  deployment reaches, and reads none of the others'. It also holds,
   under the field's name, the value of each `secretFields` entry: a secret field of the
   invoking row, which its writer typed (a PIN), opened in memory just before the call
   ([sealed values](#sealed-values)).
@@ -258,9 +286,9 @@ by writing the row whose state invokes it, and sees the answer land in that row.
   a run with no answer throws, and the last delivers `failed` with the error. A run
   that cannot be asked (the input makes no path) or whose answer cannot be read (it says
   JSON and is not) delivers `failed` with the error at once, since asking again changes
-  neither, and the unreadable answer leaves the cache. A read whose `bridge` is
-  [not deployed](#a-bridge-not-deployed) on the airlock's target delivers `failed` with
-  `{bridge, target, reason: "not deployed"}` at once too, asking nothing. A job
+  neither, and the unreadable answer leaves the cache. A read whose sink is
+  [not deployed](#a-bridge-not-deployed) in the airlock's deployment delivers `failed`
+  with `{bridge, deployment, reason: "not deployed"}` at once too, asking nothing. A job
   Graphile gave up on is delivered `failed` with its last error at the next sweep, and
   completed.
 - Delivery (`deliverRead` in [airlock.ts](airlock.ts)) is one transaction: it sets
@@ -337,28 +365,22 @@ the dispatcher's key (pronto's `bundle/edge-seal.ts`).
 
 ## A bridge not deployed
 
-An effect whose sink is a bridge, its own or the one it names for
-cloudflare, k8s or the compose stack, carries where it can be called in `effects.json`
-(`bridge: {name, targets, simulated}`): the release targets where its sink
-is reachable, which are those the bridge's container is deployed on and
-those where the effect names an origin or another deployed bridge in its
-place, and whether the local stack calls it, an origin or a bridge it runs a
-simulator of. A read whose sink is a bridge carries the same in `reads`. The
-airlock knows its own target: `AIRLOCK_TARGET` in a cluster, which compose sets to
-`local`, and `cloudflare` at the edge. An airlock told none refuses to start
-where any bridge names its targets. Locally a bridge is deployed as its
-simulator; on a release target, where it names that target: as a process of
-the docker appliance, as a Deployment the airlock's daprd calls on k8s, or as
-a Cloudflare Container of the edge's dispatcher Worker, called through its
-binding
+Every airlock reads whether it reaches an effect from its deployment's sink
+([a deployment's configuration](#a-deployments-configuration)), the edge's
+among them: a bridge the deployment does not run is `{bridge, deployed: false}`.
+The dev deployment runs a bridge as its simulator, as does any dev-tier
+deployment; a release of another tier, where the bridge names its target: as a
+process of the docker appliance, as a Deployment the airlock's daprd calls on
+k8s, or as a Cloudflare Container of the edge's dispatcher Worker
 ([container bridges](../../../../plugins/pronto/docs/container-bridges.md#targets)).
-Where it is not, a claimed effect settles at once, before its run is counted:
-outcome `failed`, data `{bridge, target, reason: "not deployed"}`, target
-`onError`. Neither handler nor sink is called, the ledger's `entered` stays 0
-and no dead letter follows (`undeployed` in [reentry.ts](reentry.ts)). A read
-settles the same outcome on its first run, through its delivery: the row moves
-on the entry it waits on, the outcome is journaled, and a replay answers it
-from the journal.
+Where it is not run, or the deployment names no sink, a claimed effect settles
+at once, before its run is counted: outcome `failed`, data `{bridge, deployment,
+reason: "not deployed"}`, target `onError`. Neither handler nor sink is called,
+the ledger's `entered` stays 0 and no dead letter follows (`notDeployed` in
+[config.ts](config.ts)). An effect the deployment names no sink for at all is
+refused at startup. A read settles the same outcome on its first run, through
+its delivery: the row moves on the entry it waits on, the outcome is
+journaled, and a replay answers it from the journal.
 
 ## After a crash
 

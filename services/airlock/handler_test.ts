@@ -3,7 +3,7 @@
 // answers are accepted.
 
 import { assertEquals, assertRejects, assertThrows } from "@std/assert";
-import { BreakerOpen, Handler, meshTransport, sinkPath, type Transport } from "./handler.ts";
+import { BreakerOpen, Handler, meshTransport, sinkPath, tieredTransport, type Transport } from "./handler.ts";
 import { base64Of, type Effect, encodedBody } from "./reentry.ts";
 import type { BlobStore } from "./blobs.ts";
 
@@ -53,6 +53,34 @@ export async function reconcile(input, sink) {
   return r.status === 404 ? { absent: true } : { done: r.body };
 }
 `;
+
+// Regression: a layer's AI tier reached config.json and routed nothing: the
+// gateway read the tier from the handler's body. Then the deployment's tier
+// replaced the handler's, and Snapcards' level-2 sketches, which ask cheap of
+// an effect whose sink is heavy, drew on the heavy model. A handler's tier
+// stands; a body naming none takes the deployment's, as the edge's does.
+Deno.test("an AI sink's call keeps the handler's tier and takes the deployment's where it names none; other sinks' bodies pass as asked", async () => {
+  const DRAW = `export async function issue(input, sink) {
+  await sink.fetch("/v1/images/generations", { method: "POST", body: { tier: "cheap", prompt: "a sketch" } });
+  return { done: (await sink.fetch("/v1/images/generations", { method: "POST", body: { prompt: "a paca" } })).body };
+}
+export async function reconcile() { return { absent: true }; }`;
+  const deployment = {
+    name: "staging",
+    section: {},
+    effects: { draw: { ai: "image", tier: "heavy", url: "http://tsbifrost:8090" }, charge: { origin: "https://api.acquirer.example" } },
+  };
+  const { calls, transport } = recording(() => ({ status: 200, body: {} }));
+  const tiered = tieredTransport(deployment, transport);
+  await (await Handler.admit("draw", await file(DRAW), effect)).call("issue", {}, "draw:c1", tiered);
+  await (await Handler.admit("charge", await file(CHARGE), effect)).call("issue", { amount: 1 }, "charge:p1", tiered);
+  assertEquals(calls.map((c) => c.init.body), [{ tier: "cheap", prompt: "a sketch" }, { prompt: "a paca", tier: "heavy" }, { amount: 1, key: "charge:p1" }]);
+  await assertRejects(
+    () => tiered("draw", "/v1/images/generations", { method: "POST", body: "a paca" }, "draw:c2", {}),
+    Error,
+    "effect draw calls the AI gateway, whose body is a JSON object, not string",
+  );
+});
 
 Deno.test("a handler reaches its sink only through the transport, by path, with the ledger key", async () => {
   const h = await Handler.admit("charge", await file(CHARGE), effect);

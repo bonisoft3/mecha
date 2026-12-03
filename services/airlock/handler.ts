@@ -10,6 +10,7 @@
 
 import { compile } from "../compute/workers.ts";
 import { endowable } from "../compute/language.ts";
+import { type Deployment, tieredBody } from "./config.ts";
 import { type Answer, CALL_TIMEOUT_MS, type Effect, encodedBody, parseManifest, sinkHeaders, sinkMethod } from "./reentry.ts";
 import { type BlobStore, contentBlob } from "./blobs.ts";
 import { MULTIPART, multipartBody } from "./multipart.ts";
@@ -51,6 +52,17 @@ export type Place = { blobs?: BlobStore; origin?: string; at?: string };
 
 /** The sink's breaker is open: daprd called nothing, so this is no run. */
 export class BreakerOpen extends Error {}
+
+/** `transport` as `deployment` calls: an effect reaching the AI gateway
+ * sends its sink's tier where the handler names none (config.ts tieredBody),
+ * as the edge's dispatcher does. */
+export function tieredTransport(deployment: Deployment, transport: Transport): Transport {
+  return async (endpoint, path, init, key, headers) => {
+    const sink = deployment.effects[endpoint];
+    if (sink === undefined || sink === null || !("ai" in sink)) return await transport(endpoint, path, init, key, headers);
+    return await transport(endpoint, path, { ...init, body: tieredBody(endpoint, sink.tier, init.body) }, key, headers);
+  };
+}
 
 /**
  * The real transport: the effect's HTTPEndpoint on the airlock's daprd, which

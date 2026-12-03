@@ -95,10 +95,35 @@ async function batched(tx: PublicationClient, relation: string, write: (where: s
  * A sink with no staged fields received no rows. With `deletions`, a delta
  * removes exactly those staged ids instead, and a sink absent from them none.
  */
+/** The sinks, parents before the children whose foreign keys reference them;
+ * among sinks ready together, the earliest declared goes first. A key checked
+ * at commit orders nothing, and a key on a leaf partition is its root's. */
+async function parentFirst(tx: PublicationClient, sinks: readonly string[]): Promise<string[]> {
+  const { rows } = await tx.query<{ child: string, parent: string }>(
+    `SELECT DISTINCT c.relname AS child, p.relname AS parent FROM pg_constraint k
+      JOIN pg_class c ON c.oid=coalesce(pg_partition_root(k.conrelid),k.conrelid)
+      JOIN pg_class p ON p.oid=coalesce(pg_partition_root(k.confrelid),k.confrelid)
+      WHERE k.contype='f' AND NOT k.condeferred AND c.oid<>p.oid
+        AND c.oid=ANY($1::regclass[]) AND p.oid=ANY($1::regclass[])`,
+    [sinks.map(target)])
+  const order: string[] = []
+  while (order.length < sinks.length) {
+    const ready = sinks.find(sink => !order.includes(sink) &&
+      rows.every(r => r.child !== sink || order.includes(r.parent)))
+    if (ready === undefined) {
+      throw new Error(`sink foreign keys checked immediately form a cycle among ${sinks.filter(s => !order.includes(s)).join(', ')}`)
+    }
+    order.push(ready)
+  }
+  return order
+}
+
 export async function applyPublication(tx: PublicationClient, spec: { to: readonly string[]; sinkWrites?: SinkWrites; onComplete?: string },
   staged: Record<string, PublishedSink>, deletions?: Record<string, string>): Promise<PublicationSummary> {
   const summary: PublicationSummary = Object.fromEntries(spec.to.map(sink => [sink, { upserted: 0, deleted: 0 }]))
-  for (const sink of spec.to) {
+  // Upserts insert a parent before its child; deletes remove a child first.
+  const ordered = await parentFirst(tx, spec.to)
+  for (const sink of ordered) {
     const { relation, fields } = staged[sink]
     if (!fields.length) continue
     const rest = fields.filter(field => field !== 'id')
@@ -113,7 +138,7 @@ export async function applyPublication(tx: PublicationClient, spec: { to: readon
         WHERE ${where} AND NOT EXISTS (SELECT 1 FROM ${target(sink)} existing WHERE existing.id=incoming.id ${unchanged})
         ON CONFLICT(id) ${conflict}`, params)).affectedRows ?? 0)
   }
-  for (const sink of spec.to) {
+  for (const sink of [...ordered].reverse()) {
     if (spec.sinkWrites?.[sink] === 'upsert') continue
     if (deletions) {
       if (deletions[sink]) {

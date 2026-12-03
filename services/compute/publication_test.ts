@@ -156,6 +156,46 @@ pgTest(
 );
 
 pgTest(
+  "a delta deletes a child before the parent it references, whatever the declaration order",
+  async () => {
+    await using db = await fixture(`
+    CREATE TABLE a (id text PRIMARY KEY);
+    CREATE TABLE b (id text PRIMARY KEY, a_id text REFERENCES a(id));
+    INSERT INTO a VALUES ('gone'),('kept'); INSERT INTO b VALUES ('b', 'gone');
+    GRANT ALL ON a, b TO service;`);
+    // Declared parent-first, then child-first: the foreign key decides.
+    await db.applyDelta({ name: "stats", to: ["a", "b"] }, {
+      a: { upserts: [], deletes: ["gone"] },
+      b: { upserts: [], deletes: ["b"] },
+    });
+    assertEquals((await db.client.query("SELECT * FROM a")).rows, [{ id: "kept" }]);
+    assertEquals((await db.client.query("SELECT * FROM b")).rows, []);
+    await db.client.query("INSERT INTO b VALUES ('c', 'kept')");
+    await db.applyDelta({ name: "stats", to: ["b", "a"] }, {
+      b: { upserts: [], deletes: ["c"] },
+      a: { upserts: [], deletes: ["kept"] },
+    });
+    assertEquals((await db.client.query("SELECT * FROM a")).rows, []);
+  },
+);
+
+pgTest(
+  "sinks referencing each other through keys checked at commit still publish together",
+  async () => {
+    await using db = await fixture(`
+    CREATE TABLE a (id text PRIMARY KEY, b_id text);
+    CREATE TABLE b (id text PRIMARY KEY, a_id text REFERENCES a(id) DEFERRABLE INITIALLY DEFERRED);
+    ALTER TABLE a ADD FOREIGN KEY (b_id) REFERENCES b(id) DEFERRABLE INITIALLY DEFERRED;
+    GRANT ALL ON a, b TO service;`);
+    await db.apply({ name: "stats", to: ["a", "b"] }, {
+      a: [{ id: "a", b_id: "b" }],
+      b: [{ id: "b", a_id: "a" }],
+    });
+    assertEquals((await db.client.query("SELECT count(*)::int AS n FROM a JOIN b ON b.a_id=a.id AND a.b_id=b.id")).rows, [{ n: 1 }]);
+  },
+);
+
+pgTest(
   "publication enforces RLS, claims and pre-request under the service role, then restores authority",
   async () => {
     await using db = await fixture(`

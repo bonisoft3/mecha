@@ -79,18 +79,37 @@ An AI effect or capability turns on **tsbifrost**
 own TypeScript gateway, on `airlock-out` at port 8090. Handlers speak one
 OpenAI-shaped contract to it (`/v1/chat/completions` — plain string or
 multimodal `text` + `image_url` content parts — and `/v1/images/generations`
-with a `tier`), and it resolves `(target, modality, tier)` to a provider and
-model: Ollama and sd.cpp in compose and host, Workers AI on Cloudflare (the
-binding inside mecha-edge, REST elsewhere), Gemini (translating multimodal
+with a `tier`), and it resolves `(modality, tier)` to a provider and model:
+Ollama and sd.cpp in compose and host, Workers AI on Cloudflare (the binding
+inside mecha-edge, REST elsewhere), Gemini (translating multimodal
 `image_url` parts to `inlineData`/`fileData` and filtering `thought` parts) and
 Imagen on GCP, any OpenAI-compatible endpoint by override.
+
+The models are the running deployment's: its section of `config.json`, which
+`PRONTO_DEPLOYMENT` names, carries its `ai`, the tiers it declares and its
+overrides ([`ai-models.ts`](../services/airlock/ai-models.ts)). They apply over
+the defaults of its target, or for a dev-tier deployment, which reaches the
+stand-ins, over those of the stack it runs in, `compose` or `host` by
+`SAYT_PLATFORM`: the one thing the gateway's environment chooses. The
+host's backend models are the developer's machine's, so each is a setting of
+its environment, unset its default:
+
+| Setting | Default |
+|---|---|
+| `AI_HOST_TEXT_CHEAP` | `gemma4:e4b` |
+| `AI_HOST_TEXT_HEAVY` | `gemma4:26b` |
+| `AI_HOST_IMAGE_CHEAP` | `sd-turbo-q8_0` |
+| `AI_HOST_IMAGE_HEAVY` | `flux1-schnell-q4_k` |
+
+A machine that runs lighter models sets them (`AI_HOST_TEXT_CHEAP=gemma3:1b
+sayt launch@host`); an app states none.
 
 A field only one provider knows goes one of two ways, and the head of
 `tsbifrost.ts` gives the order they merge in:
 
-- **A model's `params`** in `capabilities.ai`, beside the model they belong to
-  (`targets: cloudflare: image: heavy: {model: "@cf/leonardo/phoenix-1.0",
-  params: guidance: 4}`). They ride to that model alone: an override or a
+- **A model's `params`** in its override, beside the model they belong to
+  (`ai: image: heavy: {model: "@cf/leonardo/phoenix-1.0", params: guidance:
+  4}`). They ride to that model alone: an override or a
   request that names another model leaves them behind. A handler's tier
   resolves to a different provider on each target, and Google answers a field
   it does not know with a 400, so this is where a provider's own knob belongs.
@@ -103,8 +122,8 @@ A field only one provider knows goes one of two ways, and the head of
 A field either one names wins over the one tsbifrost builds, and
 `extra_params` win over `params`.
 
-On Cloudflare a backend tier may be **routed**: `targets: cloudflare: image:
-heavy: {secret: "AI_IMAGE_HEAVY", routes: {google: {...}, cloudflare: {...}}}`.
+A cloudflare deployment's backend tier may be **routed**: `ai: image: heavy:
+{secret: "AI_IMAGE_HEAVY", routes: {google: {...}, cloudflare: {...}}}`.
 One release then serves deployments that differ by a setting, not a build:
 the dispatcher reads `AI_IMAGE_HEAVY` from its environment before each AI run
 and calls the route it names, refusing the run when it is unset, names no

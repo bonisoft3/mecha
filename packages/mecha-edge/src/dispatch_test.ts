@@ -175,7 +175,7 @@ const illustrate: EdgeEffect = {
 }
 const routedAi = {
   image: ['cheap' as const, 'heavy' as const],
-  targets: { cloudflare: { image: { heavy: { secret: 'AI_IMAGE_HEAVY', routes: { google: { provider: 'google' as const, model: 'gemini-3.1-flash-lite-image' }, cloudflare: { provider: 'cloudflare' as const, model: '@cf/black-forest-labs/flux-1-schnell' } } } } } },
+  models: { image: { heavy: { secret: 'AI_IMAGE_HEAVY', routes: { google: { provider: 'google' as const, model: 'gemini-3.1-flash-lite-image' }, cloudflare: { provider: 'cloudflare' as const, model: '@cf/black-forest-labs/flux-1-schnell' } } } } },
 }
 
 // Regression: level 3 was compiled to Gemini, so staging called Gemini with
@@ -199,7 +199,7 @@ Deno.test("a handler's AI tier routes its call, and the deployment's routes a ca
   const drawn: string[] = []
   const AI = { run: (model: string) => (drawn.push(model), Promise.resolve({ image: 'AQID' })) }
   const fetcher = (() => { throw new Error('called') }) as unknown as typeof fetch
-  const ai = { image: ['cheap' as const, 'heavy' as const], targets: { cloudflare: { image: { cheap: '@cf/cheap', heavy: '@cf/heavy' } } } }
+  const ai = { image: ['cheap' as const, 'heavy' as const], models: { image: { cheap: '@cf/cheap', heavy: '@cf/heavy' } } }
   const asking = (asked: string | undefined, tier: string): EdgeEffect => ({
     ...illustrate,
     target: { kind: 'tsbifrost', tier },

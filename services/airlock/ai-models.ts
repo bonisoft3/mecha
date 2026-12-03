@@ -1,11 +1,21 @@
-// The models an app's AI tiers resolve to, per release target, and the keys
+// The models an app's AI tiers resolve to, per table of defaults, and the keys
 // each provider reads: what tsbifrost.ts calls with, and what a release reads
 // to know which secrets its effects need, without loading the gateway.
+//
+// A deployment's section of config.json carries its `ai` (pronto's
+// deployments.cue): the tiers it declares and the overrides its program and
+// layers state. They apply over the defaults of its target, or for a dev-tier
+// deployment, which reaches the stand-ins, of the stack it runs in: `compose`
+// or `host` (aiTable).
+
+import { expandString } from "./expand.ts";
 
 export type AiModality = "text" | "image";
-export type AiTier = "browser" | "cheap" | "heavy";
+export type AiTier = "device" | "cheap" | "heavy";
 export type AiBackendTier = "cheap" | "heavy";
-export type AiTarget = "browser" | "pages" | "docker" | "local" | "cloudflare" | "gcp" | "k8s" | "aws";
+/** Where a deployment's defaults come from: its release target, or the dev
+ * stack it runs in. */
+export type AiTable = "pages" | "compose" | "host" | "cloudflare" | "gcp" | "k8s" | "aws";
 export type AiProvider = "browser" | "ollama" | "sdcpp" | "cloudflare" | "google" | "openai";
 
 export type AiModelSpec = {
@@ -22,7 +32,7 @@ export type AiModelSpec = {
 export type AiModelOverride = string | Partial<AiModelSpec>;
 
 export type AiTierMap<T = AiModelSpec> = {
-  browser?: T;
+  device?: T;
   cheap?: T;
   heavy?: T;
 };
@@ -32,115 +42,120 @@ export type AiModalityMap<T = AiModelSpec> = {
   image?: AiTierMap<T>;
 };
 
-export type AiCapabilitiesConfig = {
-  text?: AiTier[];
-  image?: AiTier[];
-  models?: AiModalityMap<AiModelOverride>;
-  targets?: Partial<Record<AiTarget, AiModalityMap<AiModelOverride | AiRoutedOverride>>>;
-};
-
 /** A deployment's choice among declared models: `env[secret]` names one of
  * `routes` at each call, so one release calls Gemini from production and
- * Workers AI from staging. */
+ * Workers AI from staging. Only cloudflare's dispatcher reads its environment
+ * per call, so only a cloudflare deployment routes. */
 export type AiRoutedOverride = { secret: string; routes: Record<string, AiModelOverride> };
+
+/** A deployment's `ai`, as its section of config.json carries it. */
+export type AiDeploymentConfig = {
+  text?: AiTier[];
+  image?: AiTier[];
+  models?: AiModalityMap<AiModelOverride | AiRoutedOverride>;
+};
+
+/** The table a deployment's defaults come from: a dev-tier one reaches the
+ * stand-ins of the stack it runs in, which SAYT_PLATFORM names (kind's
+ * tsbifrost runs compose's), any other its target's. */
+export function aiTable(section: { tier?: unknown; target?: unknown }, env: Record<string, string | undefined>): AiTable {
+  if (section.tier === "dev") {
+    const platform = env.SAYT_PLATFORM;
+    if (platform === "compose" || platform === "host") return platform;
+    throw new Error(`a dev-tier deployment's AI defaults are the stack's it runs in, and SAYT_PLATFORM is ${platform === undefined ? "not set" : platform}: compose or host`);
+  }
+  const target = section.target;
+  if (typeof target === "string" && Object.hasOwn(DEFAULT_AI_MODELS, target)) return target as AiTable;
+  throw new Error(`a deployment on ${String(target)} runs no AI gateway: its target has no AI defaults`);
+}
 
 const GEMMA_4_NO_THINKING = { chat_template_kwargs: { enable_thinking: false } };
 
-export const DEFAULT_AI_MODELS: Record<AiTarget, Record<AiModality, Record<AiTier, AiModelSpec>>> = {
-  browser: {
-    text: {
-      browser: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
-      cheap: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
-      heavy: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
-    },
-    image: {
-      browser: { provider: "browser", model: "procedural-svg", size: "256x256", steps: 1 },
-      cheap: { provider: "browser", model: "procedural-svg", size: "256x256", steps: 1 },
-      heavy: { provider: "browser", model: "procedural-svg", size: "512x512", steps: 2 },
-    },
-  },
+// The host's models are the developer's machine's, so each backend tier's is a
+// setting of its environment in expand.ts's grammar, AI_HOST_<MODALITY>_<TIER>.
+export const DEFAULT_AI_MODELS: Record<AiTable, Record<AiModality, Record<AiTier, AiModelSpec>>> = {
   pages: {
     text: {
-      browser: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
+      device: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
       cheap: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
       heavy: { provider: "browser", model: "HuggingFaceTB/SmolLM2-135M-Instruct" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg", size: "256x256", steps: 1 },
       cheap: { provider: "browser", model: "procedural-svg", size: "256x256", steps: 1 },
       heavy: { provider: "browser", model: "procedural-svg", size: "512x512", steps: 2 },
     },
   },
-  docker: {
+  compose: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
       cheap: { provider: "ollama", model: "smollm3:latest", endpoint: "http://smollm3:11434" },
       heavy: { provider: "ollama", model: "smollm3:latest", endpoint: "http://smollm3:11434" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
       cheap: { provider: "sdcpp", model: "sd-turbo-q4_0", endpoint: "http://diffusion:8000", size: "256x256", steps: 1 },
       heavy: { provider: "sdcpp", model: "sd-turbo-q8_0", endpoint: "http://diffusion:8000", size: "512x512", steps: 2 },
     },
   },
-  local: {
+  host: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
-      cheap: { provider: "ollama", model: "gemma4:e4b", endpoint: "http://127.0.0.1:11434" },
-      heavy: { provider: "ollama", model: "gemma4:26b", endpoint: "http://127.0.0.1:11434" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      cheap: { provider: "ollama", model: "${AI_HOST_TEXT_CHEAP:-gemma4:e4b}", endpoint: "http://127.0.0.1:11434" },
+      heavy: { provider: "ollama", model: "${AI_HOST_TEXT_HEAVY:-gemma4:26b}", endpoint: "http://127.0.0.1:11434" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
-      cheap: { provider: "sdcpp", model: "sd-turbo-q8_0", endpoint: "http://127.0.0.1:8000", size: "512x512", steps: 1 },
-      heavy: { provider: "sdcpp", model: "flux1-schnell-q4_k", endpoint: "http://127.0.0.1:8000", size: "512x512", steps: 4 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      cheap: { provider: "sdcpp", model: "${AI_HOST_IMAGE_CHEAP:-sd-turbo-q8_0}", endpoint: "http://127.0.0.1:8000", size: "512x512", steps: 1 },
+      heavy: { provider: "sdcpp", model: "${AI_HOST_IMAGE_HEAVY:-flux1-schnell-q4_k}", endpoint: "http://127.0.0.1:8000", size: "512x512", steps: 4 },
     },
   },
   cloudflare: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
       // Thinking, Gemma 4 spent its whole budget before answering: a deck's words took 32 s
       // where they take 5 s without, past the airlock's 45 s bound once the deck is long.
       cheap: { provider: "cloudflare", model: "@cf/google/gemma-4-26b-a4b-it", params: GEMMA_4_NO_THINKING },
       heavy: { provider: "cloudflare", model: "@cf/google/gemma-4-26b-a4b-it", params: GEMMA_4_NO_THINKING },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
       cheap: { provider: "cloudflare", model: "@cf/black-forest-labs/flux-1-schnell", size: "512x512", steps: 2 },
       heavy: { provider: "cloudflare", model: "@cf/leonardo/phoenix-1.0", size: "512x512", steps: 20 },
     },
   },
   gcp: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
       cheap: { provider: "google", model: "gemma-4-26b-a4b-it" },
       heavy: { provider: "google", model: "gemma-4-31b-it" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
       cheap: { provider: "google", model: "imagen-4.0-fast-generate-001", size: "512x512", steps: 2 },
       heavy: { provider: "google", model: "imagen-4.0-ultra-generate-001", size: "1024x1024", steps: 4 },
     },
   },
   k8s: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
       cheap: { provider: "google", model: "gemma-4-26b-a4b-it" },
       heavy: { provider: "google", model: "gemma-4-31b-it" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
       cheap: { provider: "google", model: "imagen-4.0-fast-generate-001", size: "512x512", steps: 2 },
       heavy: { provider: "google", model: "imagen-4.0-ultra-generate-001", size: "1024x1024", steps: 4 },
     },
   },
   aws: {
     text: {
-      browser: { provider: "browser", model: "google/gemma-4-e2b-it" },
+      device: { provider: "browser", model: "google/gemma-4-e2b-it" },
       cheap: { provider: "google", model: "gemma-4-26b-a4b-it" },
       heavy: { provider: "google", model: "gemma-4-31b-it" },
     },
     image: {
-      browser: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
+      device: { provider: "browser", model: "procedural-svg-sketch", size: "256x256", steps: 1 },
       cheap: { provider: "google", model: "imagen-4.0-fast-generate-001", size: "512x512", steps: 2 },
       heavy: { provider: "google", model: "imagen-4.0-ultra-generate-001", size: "1024x1024", steps: 4 },
     },
@@ -181,36 +196,30 @@ function routed(override: AiModelOverride | AiRoutedOverride | undefined, env: R
   return override.routes[value];
 }
 
-/** Resolves the concrete model specification for `(target, modality, tier)`
- * after layering global tier overrides (`config.models`), release-target
- * overrides (`config.targets[target]`, a routed one by the deployment's
- * setting in `env`), and environment overrides. */
+/** Resolves the concrete model specification for `(table, modality, tier)`:
+ * the table's default under the deployment's override (`config.models`), a
+ * routed one by the deployment's setting in `env`, its model and endpoint
+ * expanded from `env` (expand.ts), as the host's defaults name theirs. */
 export function resolveModelSpec(
-  config: AiCapabilitiesConfig | undefined,
-  target: AiTarget,
+  config: AiDeploymentConfig | undefined,
+  table: AiTable,
   modality: AiModality,
   tier: AiTier,
   env: Record<string, string | undefined> = {},
 ): AiModelSpec {
-  const targetTable = DEFAULT_AI_MODELS[target] ?? DEFAULT_AI_MODELS.docker;
-  const base = targetTable[modality][tier];
-  const withGlobal = applyOverride(base, config?.models?.[modality]?.[tier]);
-  const withTarget = applyOverride(withGlobal, routed(config?.targets?.[target]?.[modality]?.[tier], env));
-
-  const envPrefix = `AI_${modality.toUpperCase()}_${tier.toUpperCase()}`;
-  const envModel = env[`${envPrefix}_MODEL`];
-  const envEndpoint = env[`${envPrefix}_ENDPOINT`];
-  const envProvider = env[`${envPrefix}_PROVIDER`] as AiProvider | undefined;
-  const envSize = env[`${envPrefix}_SIZE`];
-  const envSteps = env[`${envPrefix}_STEPS`];
-
+  const spec = unexpanded(config, table, modality, tier, env);
+  const at = `ai.${modality}.${tier}`;
   return {
-    ...forModel(withTarget, envModel || withTarget.model),
-    ...(envProvider ? { provider: envProvider } : {}),
-    ...(envEndpoint ? { endpoint: envEndpoint } : {}),
-    ...(envSize ? { size: envSize } : {}),
-    ...(envSteps && Number.isInteger(Number(envSteps)) ? { steps: Number(envSteps) } : {}),
+    ...spec,
+    model: expandString(spec.model, env, `${at}.model`),
+    ...(spec.endpoint !== undefined ? { endpoint: expandString(spec.endpoint, env, `${at}.endpoint`) } : {}),
   };
+}
+
+/** A tier's spec before its references are expanded: what names its provider,
+ * which a release reads without the deployment's environment. */
+function unexpanded(config: AiDeploymentConfig | undefined, table: AiTable, modality: AiModality, tier: AiTier, env: Record<string, string | undefined>): AiModelSpec {
+  return applyOverride(DEFAULT_AI_MODELS[table][modality][tier], routed(config?.models?.[modality]?.[tier], env));
 }
 
 /** The environment a provider's key is read from, the first set name
@@ -226,9 +235,9 @@ export function providerKey(provider: AiProvider, env: Record<string, string | u
   return "";
 }
 
-function backendTiers(config: AiCapabilitiesConfig | undefined): [AiModality, AiBackendTier][] {
+function backendTiers(config: AiDeploymentConfig | undefined): [AiModality, AiBackendTier][] {
   return (["text", "image"] as const).flatMap((modality) =>
-    (config?.[modality] ?? []).flatMap((tier): [AiModality, AiBackendTier][] => tier === "browser" ? [] : [[modality, tier]])
+    (config?.[modality] ?? []).flatMap((tier): [AiModality, AiBackendTier][] => tier === "device" ? [] : [[modality, tier]])
   );
 }
 
@@ -238,24 +247,24 @@ function keyGroups(specs: AiModelSpec[]): string[][] {
   return [...groups.values()];
 }
 
-/** The keys a target's calls read whatever its deployment selects, as
+/** The keys a deployment's calls read whatever it selects, as
  * resolveModelSpec resolves every backend tier the config declares and no
  * setting routes: one group per provider, any of whose names serves. */
-export function providerKeyGroups(config: AiCapabilitiesConfig | undefined, target: AiTarget): string[][] {
+export function providerKeyGroups(config: AiDeploymentConfig | undefined, table: AiTable): string[][] {
   return keyGroups(
     backendTiers(config)
-      .filter(([modality, tier]) => !isRouted(config?.targets?.[target]?.[modality]?.[tier]))
-      .map(([modality, tier]) => resolveModelSpec(config, target, modality, tier)),
+      .filter(([modality, tier]) => !isRouted(config?.models?.[modality]?.[tier]))
+      .map(([modality, tier]) => unexpanded(config, table, modality, tier, {})),
   );
 }
 
-/** Each setting a target's routed tiers read, and the key groups each of its
- * routes needs. A setting shared by tiers declares the same routes in each,
- * or a value one accepts the other refuses. */
-export function routedSettings(config: AiCapabilitiesConfig | undefined, target: AiTarget): Record<string, Record<string, string[][]>> {
+/** Each setting a deployment's routed tiers read, and the key groups each of
+ * its routes needs. A setting shared by tiers declares the same routes in
+ * each, or a value one accepts the other refuses. */
+export function routedSettings(config: AiDeploymentConfig | undefined, table: AiTable): Record<string, Record<string, string[][]>> {
   const settings = new Map<string, Map<string, AiModelSpec[]>>();
   for (const [modality, tier] of backendTiers(config)) {
-    const override = config?.targets?.[target]?.[modality]?.[tier];
+    const override = config?.models?.[modality]?.[tier];
     if (!isRouted(override)) continue;
     const names = Object.keys(override.routes).sort();
     if (names.length === 0) throw new Error(`AI setting ${override.secret} routes ${modality} ${tier} nowhere`);
@@ -264,7 +273,7 @@ export function routedSettings(config: AiCapabilitiesConfig | undefined, target:
       throw new Error(`AI setting ${override.secret} routes ${modality} ${tier} by ${names.join(", ")} and another tier by ${[...known.keys()].join(", ")}`);
     }
     const routes = known ?? new Map(names.map((name) => [name, [] as AiModelSpec[]]));
-    for (const name of names) routes.get(name)!.push(resolveModelSpec(config, target, modality, tier, { [override.secret]: name }));
+    for (const name of names) routes.get(name)!.push(unexpanded(config, table, modality, tier, { [override.secret]: name }));
     settings.set(override.secret, routes);
   }
   return Object.fromEntries([...settings].map(([secret, routes]) => [secret, Object.fromEntries([...routes].map(([name, specs]) => [name, keyGroups(specs)]))]));
@@ -274,14 +283,14 @@ export function routedSettings(config: AiCapabilitiesConfig | undefined, target:
  * setting routes that tier to a provider whose key it does not hold: read for
  * the call alone, so an unkeyed route blocks only the work that takes it. */
 export function resolveCallSpec(
-  config: AiCapabilitiesConfig | undefined,
-  target: AiTarget,
+  config: AiDeploymentConfig | undefined,
+  table: AiTable,
   modality: AiModality,
   tier: AiTier,
   env: Record<string, string | undefined>,
 ): AiModelSpec {
-  const spec = resolveModelSpec(config, target, modality, tier, env);
-  const override = tier === "browser" ? undefined : config?.targets?.[target]?.[modality]?.[tier];
+  const spec = resolveModelSpec(config, table, modality, tier, env);
+  const override = config?.models?.[modality]?.[tier];
   const keys = PROVIDER_KEYS[spec.provider];
   if (isRouted(override) && keys && !keys.some((name) => env[name])) {
     throw new Error(`AI setting ${override.secret} routes ${modality} ${tier} to ${spec.provider}, which reads ${keys.join(" or ")}, and this deployment holds none`);

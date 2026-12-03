@@ -1,12 +1,12 @@
 import { whiteBackgroundBase64 } from "./white-background.ts";
 import {
   type AiBackendTier,
-  type AiCapabilitiesConfig,
+  type AiDeploymentConfig,
   type AiModality,
   type AiModelSpec,
-  type AiTarget,
+  type AiTable,
   type AiTier,
-  DEFAULT_AI_MODELS,
+  aiTable,
   providerKey,
   resolveCallSpec,
   resolveModelSpec,
@@ -16,15 +16,15 @@ export * from "./ai-models.ts";
 // The AI gateway bridge (tsbifrost): OpenAI-compatible HTTP from the airlock's
 // daprd in, tier-and-target-routed model calls out.
 //
-// An app declares its modalities and tiers in `capabilities.ai`, with optional
-// per-tier or per-target model overrides. Effect handlers inside the airlock
-// cage speak a single normalized contract:
+// An app declares its modalities and tiers in `capabilities.ai`, and each
+// deployment's models in its section of config.json (ai-models.ts). Effect
+// handlers inside the airlock cage speak a single normalized contract:
 //   - POST /v1/chat/completions   ({ tier: "cheap" | "heavy", messages, ... })
 //   - POST /v1/images/generations ({ tier: "cheap" | "heavy", prompt, ... })
 //   - GET  /v1/models
 //   - GET  /healthz
 //
-// tsbifrost resolves (target, modality, tier) to the concrete provider, model,
+// tsbifrost resolves (table, modality, tier) to the concrete provider, model,
 // endpoint, image dimensions, and step budget, translates the wire payload for
 // Ollama, sd.cpp, Cloudflare Workers AI, Google Gemini / Imagen, or OpenAI,
 // and returns a normalized OpenAI-shaped response with `model` and `tier`.
@@ -32,7 +32,7 @@ export * from "./ai-models.ts";
 // What the provider is sent, each layer merged into the one before it
 // (mergeExtra: objects field by field, anything else replaced):
 //   1. the body tsbifrost builds from the request's normalized fields;
-//   2. the model's `params` from `capabilities.ai`, provider-specific fields
+//   2. the model's `params` from the deployment's models, provider-specific fields
 //      (Phoenix's `guidance`) declared beside the model they belong to;
 //   3. the request's `extra_params`, only under the header
 //      `x-bf-passthrough-extra-params: true`, Bifrost's own contract
@@ -48,8 +48,10 @@ export interface CloudflareAiBinding {
 }
 
 export type TsBifrostOptions = {
-  target?: AiTarget;
-  config?: AiCapabilitiesConfig;
+  /** The defaults the deployment's models apply over (aiTable). */
+  target: AiTable;
+  /** The deployment's `ai` from its section of config.json. */
+  config?: AiDeploymentConfig;
   env?: Record<string, string | undefined>;
   fetcher?: typeof fetch;
   aiBinding?: CloudflareAiBinding;
@@ -97,15 +99,23 @@ export function mergeExtra(base: Extra, extra: Extra): Extra {
   return out;
 }
 
-// The sayt platforms whose name differs from the AI target they run on.
-const SAYT_PLATFORM_TARGETS: Record<string, AiTarget> = { host: "local", compose: "docker" };
+/** What a running gateway calls with: the section of the config.json at
+ * PRONTO_CONFIG that PRONTO_DEPLOYMENT names, its `ai`, and the table its
+ * defaults come from. */
+export function deploymentModels(configText: string, env: Record<string, string | undefined>): { target: AiTable; config: AiDeploymentConfig } {
+  const config = JSON.parse(configText) as { deployments?: Record<string, { tier?: unknown; target?: unknown; ai?: AiDeploymentConfig }> };
+  const name = env.PRONTO_DEPLOYMENT;
+  if (!name) throw new Error("PRONTO_DEPLOYMENT is not set: the gateway calls the models of the deployment it names");
+  const section = config.deployments?.[name];
+  if (section === undefined) throw new Error(`PRONTO_DEPLOYMENT names ${name}, which config.json does not: generate the app`);
+  if (section.ai === undefined) throw new Error(`deployment ${name} declares no AI: its section of config.json carries no ai`);
+  return { target: aiTable(section, env), config: section.ai };
+}
 
-export function createTsBifrost(opts: TsBifrostOptions = {}): (req: Request) => Promise<Response> {
+export function createTsBifrost(opts: TsBifrostOptions): (req: Request) => Promise<Response> {
   const env = opts.env ?? (typeof Deno !== "undefined" ? Deno.env.toObject() : {});
-  const rawPlatform = opts.target ?? env.AI_TARGET ?? env.SAYT_PLATFORM ?? "docker";
-  const rawTarget = (SAYT_PLATFORM_TARGETS[rawPlatform] ?? rawPlatform) as AiTarget;
-  const target: AiTarget = rawTarget in DEFAULT_AI_MODELS ? rawTarget : "docker";
-  const config: AiCapabilitiesConfig = opts.config ?? (env.AI_MODELS ? JSON.parse(env.AI_MODELS) : {});
+  const target = opts.target;
+  const config: AiDeploymentConfig = opts.config ?? {};
   const fetcher = opts.fetcher ?? fetch;
   const aiBinding = opts.aiBinding;
 
@@ -124,7 +134,7 @@ export function createTsBifrost(opts: TsBifrostOptions = {}): (req: Request) => 
     }
 
     if (req.method === "GET" && url.pathname === "/v1/models") {
-      const tiers: AiTier[] = ["browser", "cheap", "heavy"];
+      const tiers: AiTier[] = ["device", "cheap", "heavy"];
       const modalities: AiModality[] = ["text", "image"];
       const data = modalities.flatMap((modality) =>
         tiers.map((tier) => {
@@ -296,7 +306,7 @@ function googleParts(content: ChatMessageContent): Array<Record<string, unknown>
 }
 
 async function dispatchText(
-  target: AiTarget,
+  target: AiTable,
   spec: AiModelSpec,
   model: string,
   messages: Array<{ role: string; content: ChatMessageContent }>,
@@ -319,7 +329,7 @@ async function dispatchText(
   if (spec.provider === "ollama") {
     const rawEndpoint = spec.endpoint ?? env.OLLAMA_HOST ?? "http://smollm3:11434";
     const endpoint = (
-      target === "local" && env.AI_LOCAL_OLLAMA_HOST && rawEndpoint.includes("127.0.0.1")
+      target === "host" && env.AI_LOCAL_OLLAMA_HOST && rawEndpoint.includes("127.0.0.1")
         ? env.AI_LOCAL_OLLAMA_HOST
         : rawEndpoint
     ).replace(/\/$/, "");
@@ -513,7 +523,7 @@ async function dispatchText(
 }
 
 async function dispatchImage(
-  target: AiTarget,
+  target: AiTable,
   spec: AiModelSpec,
   model: string,
   prompt: string,
@@ -664,7 +674,7 @@ async function dispatchImage(
   // sd.cpp / OpenAI-compatible /v1/images/generations
   const rawEndpoint = spec.endpoint ?? env.SDCPP_HOST ?? "http://diffusion:8000";
   const endpoint = (
-    target === "local" && env.AI_LOCAL_SDCPP_HOST && rawEndpoint.includes("127.0.0.1")
+    target === "host" && env.AI_LOCAL_SDCPP_HOST && rawEndpoint.includes("127.0.0.1")
       ? env.AI_LOCAL_SDCPP_HOST
       : rawEndpoint
   ).replace(/\/$/, "");
@@ -697,7 +707,9 @@ async function dispatchImage(
 }
 
 if (import.meta.main) {
-  const port = Number(Deno.env.get("TSBIFROST_PORT") ?? TSBIFROST_PORT);
-  const plat = Deno.env.get("SAYT_PLATFORM");
-  Deno.serve({ hostname: plat === "host" ? "127.0.0.1" : "0.0.0.0", port }, createTsBifrost());
+  const env = Deno.env.toObject();
+  const port = Number(env.TSBIFROST_PORT ?? TSBIFROST_PORT);
+  if (!env.PRONTO_CONFIG) throw new Error("PRONTO_CONFIG is not set: the gateway reads its deployment's models from config.json");
+  const models = deploymentModels(await Deno.readTextFile(env.PRONTO_CONFIG), env);
+  Deno.serve({ hostname: env.SAYT_PLATFORM === "host" ? "127.0.0.1" : "0.0.0.0", port }, createTsBifrost({ ...models, env }));
 }

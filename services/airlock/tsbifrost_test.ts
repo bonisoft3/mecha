@@ -1,6 +1,8 @@
 import assert from "node:assert/strict";
 import {
-  type AiCapabilitiesConfig,
+  type AiDeploymentConfig,
+  aiTable,
+  deploymentModels,
   resolveCallSpec,
   createTsBifrost,
   DEFAULT_AI_MODELS,
@@ -12,27 +14,26 @@ import {
   routedSettings,
 } from "./tsbifrost.ts";
 
-Deno.test("default 3-tier model lineup resolves per release target", () => {
-  // pages / browser: CPU-friendly SmolLM2-135M + procedural SVG
-  assert.equal(resolveModelSpec(undefined, "pages", "text", "browser").model, "HuggingFaceTB/SmolLM2-135M-Instruct");
-  assert.equal(resolveModelSpec(undefined, "browser", "text", "browser").model, "HuggingFaceTB/SmolLM2-135M-Instruct");
-  assert.equal(resolveModelSpec(undefined, "pages", "image", "browser").model, "procedural-svg");
+Deno.test("default 3-tier model lineup resolves per table", () => {
+  // pages: CPU-friendly SmolLM2-135M + procedural SVG
+  assert.equal(resolveModelSpec(undefined, "pages", "text", "device").model, "HuggingFaceTB/SmolLM2-135M-Instruct");
+  assert.equal(resolveModelSpec(undefined, "pages", "image", "device").model, "procedural-svg");
 
-  // docker: Gemma-4-E2B in browser, smollm3 in container, degraded sd-turbo-q4_0 (cheap) & sd-turbo-q8_0 (heavy)
-  assert.equal(resolveModelSpec(undefined, "docker", "text", "browser").model, "google/gemma-4-e2b-it");
-  assert.equal(resolveModelSpec(undefined, "docker", "text", "cheap").model, "smollm3:latest");
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "cheap").model, "sd-turbo-q4_0");
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "cheap").size, "256x256");
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "cheap").steps, 1);
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "heavy").model, "sd-turbo-q8_0");
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "heavy").size, "512x512");
-  assert.equal(resolveModelSpec(undefined, "docker", "image", "heavy").steps, 2);
+  // compose: Gemma-4-E2B on the device, smollm3 in container, degraded sd-turbo-q4_0 (cheap) & sd-turbo-q8_0 (heavy)
+  assert.equal(resolveModelSpec(undefined, "compose", "text", "device").model, "google/gemma-4-e2b-it");
+  assert.equal(resolveModelSpec(undefined, "compose", "text", "cheap").model, "smollm3:latest");
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "cheap").model, "sd-turbo-q4_0");
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "cheap").size, "256x256");
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "cheap").steps, 1);
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "heavy").model, "sd-turbo-q8_0");
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "heavy").size, "512x512");
+  assert.equal(resolveModelSpec(undefined, "compose", "image", "heavy").steps, 2);
 
-  // local: host Metal Ollama (gemma4:e4b / gemma4:26b) + Metal sd.cpp (sd-turbo-q8_0 / flux1-schnell-q4_k)
-  assert.equal(resolveModelSpec(undefined, "local", "text", "cheap").model, "gemma4:e4b");
-  assert.equal(resolveModelSpec(undefined, "local", "text", "heavy").model, "gemma4:26b");
-  assert.equal(resolveModelSpec(undefined, "local", "image", "cheap").model, "sd-turbo-q8_0");
-  assert.equal(resolveModelSpec(undefined, "local", "image", "heavy").model, "flux1-schnell-q4_k");
+  // host: Metal Ollama (gemma4:e4b / gemma4:26b) + Metal sd.cpp (sd-turbo-q8_0 / flux1-schnell-q4_k)
+  assert.equal(resolveModelSpec(undefined, "host", "text", "cheap").model, "gemma4:e4b");
+  assert.equal(resolveModelSpec(undefined, "host", "text", "heavy").model, "gemma4:26b");
+  assert.equal(resolveModelSpec(undefined, "host", "image", "cheap").model, "sd-turbo-q8_0");
+  assert.equal(resolveModelSpec(undefined, "host", "image", "heavy").model, "flux1-schnell-q4_k");
 
   // cloudflare: Workers AI gemma-4-26b-a4b-it + flux-1-schnell (cheap) / phoenix-1.0 (heavy)
   assert.equal(resolveModelSpec(undefined, "cloudflare", "text", "cheap").model, "@cf/google/gemma-4-26b-a4b-it");
@@ -46,46 +47,55 @@ Deno.test("default 3-tier model lineup resolves per release target", () => {
   assert.equal(resolveModelSpec(undefined, "gcp", "image", "heavy").model, "imagen-4.0-ultra-generate-001");
 });
 
-Deno.test("global tier overrides, release-target overrides, and env overrides layer in priority order", () => {
-  const config: AiCapabilitiesConfig = {
+// Iris and Snapcards each overrode the host's models with lighter ones in the
+// program, which a compose stack serving neither would have been sent. The
+// host's are the developer's machine's: a setting of its environment.
+Deno.test("the host's models are its environment's settings, its defaults where unset", () => {
+  const env = { AI_HOST_TEXT_CHEAP: "gemma3:1b", AI_HOST_IMAGE_HEAVY: "" };
+  assert.equal(resolveModelSpec(undefined, "host", "text", "cheap", env).model, "gemma3:1b");
+  assert.equal(resolveModelSpec(undefined, "host", "text", "heavy", env).model, "gemma4:26b");
+  assert.equal(resolveModelSpec(undefined, "host", "image", "heavy", env).model, "flux1-schnell-q4_k");
+  assert.equal(resolveModelSpec({ models: { text: { cheap: "gemma3:4b" } } }, "host", "text", "cheap", env).model, "gemma3:4b", "a deployment's own model is its own");
+});
+
+Deno.test("a deployment's overrides apply over its table's defaults", () => {
+  const config: AiDeploymentConfig = {
     models: {
-      text: {
-        heavy: "gemma4:31b-global",
-      },
-      image: {
-        cheap: { model: "custom-sd-fast", size: "384x384", steps: 2 },
-      },
-    },
-    targets: {
-      local: {
-        text: {
-          heavy: { model: "gemma4:31b-metal", endpoint: "http://127.0.0.1:11435" },
-        },
-      },
+      text: { heavy: { model: "gemma4:31b-metal", endpoint: "http://127.0.0.1:11435" } },
+      image: { cheap: { model: "custom-sd-fast", size: "384x384", steps: 2 } },
     },
   };
+  const heavy = resolveModelSpec(config, "compose", "text", "heavy");
+  assert.equal(heavy.model, "gemma4:31b-metal");
+  assert.equal(heavy.provider, "ollama");
+  assert.equal(heavy.endpoint, "http://127.0.0.1:11435");
+  const cheapImg = resolveModelSpec(config, "compose", "image", "cheap");
+  assert.deepEqual([cheapImg.model, cheapImg.size, cheapImg.steps], ["custom-sd-fast", "384x384", 2]);
+  assert.equal(resolveModelSpec(config, "compose", "text", "cheap").model, "smollm3:latest");
+});
 
-  // Global override applies on docker
-  const dockerHeavy = resolveModelSpec(config, "docker", "text", "heavy");
-  assert.equal(dockerHeavy.model, "gemma4:31b-global");
-  assert.equal(dockerHeavy.provider, "ollama");
-
-  const dockerCheapImg = resolveModelSpec(config, "docker", "image", "cheap");
-  assert.equal(dockerCheapImg.model, "custom-sd-fast");
-  assert.equal(dockerCheapImg.size, "384x384");
-  assert.equal(dockerCheapImg.steps, 2);
-
-  // Target override wins over global override on local
-  const localHeavy = resolveModelSpec(config, "local", "text", "heavy");
-  assert.equal(localHeavy.model, "gemma4:31b-metal");
-  assert.equal(localHeavy.endpoint, "http://127.0.0.1:11435");
-
-  // Environment variable override wins over both
-  const envOverridden = resolveModelSpec(config, "local", "text", "heavy", {
-    AI_TEXT_HEAVY_MODEL: "gemma4:env-override",
+// AI_TARGET, defaulting to SAYT_PLATFORM, picked the defaults and AI_MODELS,
+// the program's whole `capabilities.ai`, the overrides of every target at
+// once. A gateway now calls its deployment's: the section PRONTO_DEPLOYMENT
+// names, over its target's defaults, or the stack's for a dev-tier one.
+Deno.test("a gateway calls its deployment's models, over its target's or its stack's defaults", () => {
+  const config = JSON.stringify({
+    deployments: {
+      dev: { tier: "dev", target: "compose", ai: { text: ["cheap"], models: { text: { cheap: "gemma3:4b" } } } },
+      kind: { tier: "dev", target: "k8s", ai: { text: ["cheap"] } },
+      live: { tier: "production", target: "gcp", ai: { text: ["cheap"] } },
+      shop: { tier: "production", target: "docker" },
+    },
   });
-  assert.equal(envOverridden.model, "gemma4:env-override");
-  assert.equal(envOverridden.endpoint, "http://127.0.0.1:11435");
+  assert.deepEqual(deploymentModels(config, { PRONTO_DEPLOYMENT: "dev", SAYT_PLATFORM: "host" }), { target: "host", config: { text: ["cheap"], models: { text: { cheap: "gemma3:4b" } } } });
+  assert.equal(deploymentModels(config, { PRONTO_DEPLOYMENT: "dev", SAYT_PLATFORM: "compose" }).target, "compose");
+  assert.equal(deploymentModels(config, { PRONTO_DEPLOYMENT: "kind", SAYT_PLATFORM: "compose" }).target, "compose");
+  assert.equal(deploymentModels(config, { PRONTO_DEPLOYMENT: "live", SAYT_PLATFORM: "kind" }).target, "gcp");
+  assert.throws(() => deploymentModels(config, {}), /PRONTO_DEPLOYMENT is not set/);
+  assert.throws(() => deploymentModels(config, { PRONTO_DEPLOYMENT: "nowhere" }), /names nowhere, which config.json does not/);
+  assert.throws(() => deploymentModels(config, { PRONTO_DEPLOYMENT: "shop" }), /declares no AI/);
+  assert.throws(() => deploymentModels(config, { PRONTO_DEPLOYMENT: "dev" }), /SAYT_PLATFORM is not set: compose or host/);
+  assert.throws(() => aiTable({ tier: "production", target: "docker" }, {}), /a deployment on docker runs no AI gateway/);
 });
 
 Deno.test("tsbifrost normalizes chat completions and image generations across providers", async () => {
@@ -112,7 +122,7 @@ Deno.test("tsbifrost normalizes chat completions and image generations across pr
   };
 
   // 1. Docker target (Ollama + sd.cpp)
-  const dockerGateway = createTsBifrost({ target: "docker", fetcher: fakeFetch });
+  const dockerGateway = createTsBifrost({ target: "compose", fetcher: fakeFetch });
 
   const chatRes = await dockerGateway(
     new Request("http://tsbifrost:8090/v1/chat/completions", {
@@ -128,7 +138,7 @@ Deno.test("tsbifrost normalizes chat completions and image generations across pr
   );
   assert.equal(chatRes.status, 200);
   const chatBody = await chatRes.json();
-  assert.equal(chatBody.model, DEFAULT_AI_MODELS.docker.text.cheap.model);
+  assert.equal(chatBody.model, DEFAULT_AI_MODELS.compose.text.cheap.model);
   assert.equal(chatBody.tier, "cheap");
   assert.equal(chatBody.choices[0].message.content, '{"cards":["Cavalo"]}');
   assert.equal(calls[0].url, "http://smollm3:11434/api/chat");
@@ -189,10 +199,10 @@ Deno.test("tsbifrost normalizes chat completions and image generations across pr
   assert.equal(gcpImgBody.size, "1024x1024");
   assert.equal(gcpImgBody.data[0].b64_json, "R0lGODlhAQABAAAAACw=");
 
-  // 4. Local target via SAYT_PLATFORM + AI_LOCAL_OLLAMA_HOST + json_schema forwarding
+  // 4. The host's table + AI_LOCAL_OLLAMA_HOST + json_schema forwarding
   const localGateway = createTsBifrost({
+    target: "host",
     env: {
-      SAYT_PLATFORM: "host",
       AI_LOCAL_OLLAMA_HOST: "http://host.docker.internal:11434",
       AI_LOCAL_SDCPP_HOST: "http://host.docker.internal:8000",
     },
@@ -229,9 +239,9 @@ Deno.test("tsbifrost normalizes chat completions and image generations across pr
   assert.equal(daprBody.data[0].b64_json, "R0lGODlhAQABAAAAACw=");
 });
 
-Deno.test("sayt's host and compose platforms run on the local and docker targets", async () => {
-  for (const [platform, target] of [["host", "local"], ["compose", "docker"]]) {
-    const res = await createTsBifrost({ env: { SAYT_PLATFORM: platform } })(new Request("http://tsbifrost:8090/healthz"));
+Deno.test("the gateway answers its health with the table it calls", async () => {
+  for (const target of ["host", "compose"] as const) {
+    const res = await createTsBifrost({ target, env: {} })(new Request("http://tsbifrost:8090/healthz"));
     assert.deepEqual(await res.json(), { status: "ok", target });
   }
 });
@@ -340,24 +350,24 @@ const UPSTREAM = {
 const BRANCHES: Array<{
   branch: string;
   path: "/v1/chat/completions" | "/v1/images/generations";
-  target: "docker" | "cloudflare" | "gcp";
+  target: "compose" | "cloudflare" | "gcp";
   tier?: "cheap" | "heavy";
   rest?: true;
-  models?: AiCapabilitiesConfig["models"];
+  models?: AiDeploymentConfig["models"];
 }> = [
-  { branch: "text ollama", path: "/v1/chat/completions", target: "docker" },
+  { branch: "text ollama", path: "/v1/chat/completions", target: "compose" },
   { branch: "text cloudflare binding", path: "/v1/chat/completions", target: "cloudflare" },
   { branch: "text cloudflare REST", path: "/v1/chat/completions", target: "cloudflare", rest: true },
   { branch: "text google", path: "/v1/chat/completions", target: "gcp" },
-  { branch: "text openai", path: "/v1/chat/completions", target: "docker", models: { text: { cheap: { provider: "openai", model: "gpt-x", endpoint: "http://openai" } } } },
+  { branch: "text openai", path: "/v1/chat/completions", target: "compose", models: { text: { cheap: { provider: "openai", model: "gpt-x", endpoint: "http://openai" } } } },
   { branch: "image cloudflare binding leonardo", path: "/v1/images/generations", target: "cloudflare", tier: "heavy" },
   { branch: "image cloudflare binding flux-2", path: "/v1/images/generations", target: "cloudflare", models: { image: { cheap: "@cf/black-forest-labs/flux-2-klein-4b" } } },
   { branch: "image cloudflare binding default", path: "/v1/images/generations", target: "cloudflare" },
   { branch: "image cloudflare REST", path: "/v1/images/generations", target: "cloudflare", tier: "heavy", rest: true },
   { branch: "image google gemini", path: "/v1/images/generations", target: "gcp", models: { image: { cheap: "gemini-2.5-flash-image" } } },
   { branch: "image google imagen", path: "/v1/images/generations", target: "gcp" },
-  { branch: "image openai", path: "/v1/images/generations", target: "docker", models: { image: { cheap: { provider: "openai", model: "dall-x", endpoint: "http://openai" } } } },
-  { branch: "image sd.cpp", path: "/v1/images/generations", target: "docker" },
+  { branch: "image openai", path: "/v1/images/generations", target: "compose", models: { image: { cheap: { provider: "openai", model: "dall-x", endpoint: "http://openai" } } } },
+  { branch: "image sd.cpp", path: "/v1/images/generations", target: "compose" },
 ];
 
 function recordingGateway(b: (typeof BRANCHES)[number]) {
@@ -461,14 +471,14 @@ Deno.test("Cloudflare REST sends Phoenix the input the binding does", async () =
 // Phoenix's guidance is Phoenix's: sent to Imagen it is a 400 for an unknown
 // field, so a model's params ride only to that model.
 Deno.test("a model's params reach that model alone, and extra_params outrank them", async () => {
-  const config: AiCapabilitiesConfig = {
-    targets: { cloudflare: { image: { heavy: { model: "@cf/leonardo/phoenix-1.0", params: { guidance: 4 } } } } },
+  const config: AiDeploymentConfig = {
+    models: { image: { heavy: { model: "@cf/leonardo/phoenix-1.0", params: { guidance: 4 } } } },
   };
-  const sent = async (target: "cloudflare" | "gcp" | "docker", body: Record<string, unknown>, headers: Record<string, string> = {}) => {
+  const sent = async (target: "cloudflare" | "gcp" | "compose", body: Record<string, unknown>, headers: Record<string, string> = {}) => {
     const seen: Record<string, unknown>[] = [];
     const handler = createTsBifrost({
       target,
-      config,
+      config: target === "cloudflare" ? config : {},
       env: {},
       aiBinding: { run: (_m, input) => (seen.push(input), Promise.resolve({ image: "AQID" })) },
       fetcher: (_u, init) => (seen.push(JSON.parse(String(init?.body))), Promise.resolve(Response.json(UPSTREAM))),
@@ -481,43 +491,42 @@ Deno.test("a model's params reach that model alone, and extra_params outrank the
   };
   assert.equal((await sent("cloudflare", {})).guidance, 4);
   assert.equal((await sent("gcp", {})).guidance, undefined);
-  assert.equal((await sent("docker", {})).guidance, undefined);
+  assert.equal((await sent("compose", {})).guidance, undefined);
   assert.equal((await sent("cloudflare", { model: "@cf/black-forest-labs/flux-1-schnell" })).guidance, undefined);
   assert.equal((await sent("cloudflare", { extra_params: { guidance: 6 } }, { [PASSTHROUGH_HEADER]: "true" })).guidance, 6);
 });
 
 Deno.test("an override that names another model leaves the params behind", () => {
-  const config: AiCapabilitiesConfig = {
-    models: { image: { heavy: { model: "@cf/leonardo/phoenix-1.0", params: { guidance: 4 } } } },
-    targets: { cloudflare: { image: { heavy: { steps: 12 } } }, gcp: { image: { heavy: "imagen-4.0-fast-generate-001" } } },
-  };
-  assert.deepEqual(resolveModelSpec(config, "cloudflare", "image", "heavy").params, { guidance: 4 });
-  assert.equal(resolveModelSpec(config, "gcp", "image", "heavy").params, undefined);
-  assert.equal(resolveModelSpec(config, "cloudflare", "image", "heavy", { AI_IMAGE_HEAVY_MODEL: "@cf/other" }).params, undefined);
+  const phoenix: AiDeploymentConfig = { models: { image: { heavy: { model: "@cf/leonardo/phoenix-1.0", params: { guidance: 4 } } } } };
+  assert.deepEqual(resolveModelSpec(phoenix, "cloudflare", "image", "heavy").params, { guidance: 4 });
+  assert.equal(resolveModelSpec({ models: { image: { heavy: "imagen-4.0-fast-generate-001" } } }, "gcp", "image", "heavy").params, undefined);
+  assert.equal(resolveModelSpec({ models: { image: { heavy: "@cf/other" } } }, "cloudflare", "image", "heavy").params, undefined);
 });
 
 // The dispatcher's keys were read off `targets.cloudflare` alone: a global
 // `models` override naming Google deployed a keyless dispatcher, and an app
 // holding only GOOGLE_API_KEY, which the Google calls read too, was refused.
+// The keys are now the deployment's models', whichever layer named them.
 Deno.test("providerKeyGroups names the keys every declared tier's resolved provider reads", () => {
   assert.deepEqual(providerKeyGroups({ text: ["cheap"], image: ["heavy"] }, "cloudflare"), [], "Workers AI needs no key");
   assert.deepEqual(providerKeyGroups({ image: ["heavy"], models: { image: { heavy: { provider: "google", model: "imagen-4.0-ultra-generate-001" } } } }, "cloudflare"), [["GEMINI_API_KEY", "GOOGLE_API_KEY"]]);
-  assert.deepEqual(providerKeyGroups({ text: ["cheap", "heavy"], targets: { cloudflare: { text: { cheap: { provider: "openai", model: "gpt" } } } } }, "cloudflare"), [["OPENAI_API_KEY"]]);
-  assert.deepEqual(providerKeyGroups({ text: ["browser"] }, "cloudflare"), [], "a browser tier calls no backend");
+  assert.deepEqual(providerKeyGroups({ text: ["cheap", "heavy"], models: { text: { cheap: { provider: "openai", model: "gpt" } } } }, "cloudflare"), [["OPENAI_API_KEY"]]);
+  assert.deepEqual(providerKeyGroups({ text: ["device"] }, "cloudflare"), [], "a device tier calls no backend");
+  // Codex: a model naming the deployment's environment failed the bundle,
+  // which reads its keys with none; its provider names them, not its model.
+  assert.deepEqual(providerKeyGroups({ text: ["cheap"], models: { text: { cheap: { provider: "google", model: "${TEXT_MODEL}" } } } }, "cloudflare"), [["GEMINI_API_KEY", "GOOGLE_API_KEY"]]);
   assert.deepEqual(providerKey("google", { GOOGLE_API_KEY: "g" }), "g");
 });
 
-const routedConfig: AiCapabilitiesConfig = {
+const routedConfig: AiDeploymentConfig = {
   image: ["cheap", "heavy"],
-  targets: {
-    cloudflare: {
-      image: {
-        heavy: {
-          secret: "AI_IMAGE_HEAVY",
-          routes: {
-            google: { provider: "google", model: "gemini-3.1-flash-lite-image" },
-            cloudflare: { provider: "cloudflare", model: "@cf/black-forest-labs/flux-1-schnell", steps: 4 },
-          },
+  models: {
+    image: {
+      heavy: {
+        secret: "AI_IMAGE_HEAVY",
+        routes: {
+          google: { provider: "google", model: "gemini-3.1-flash-lite-image" },
+          cloudflare: { provider: "cloudflare", model: "@cf/black-forest-labs/flux-1-schnell", steps: 4 },
         },
       },
     },
@@ -537,7 +546,6 @@ Deno.test("a routed tier calls the route its deployment's setting names, and no 
     () => resolveModelSpec(routedConfig, "cloudflare", "image", "heavy", { AI_IMAGE_HEAVY: "sk-secret-value" }),
     (e: Error) => /is not one of google, cloudflare/.test(e.message) && !e.message.includes("sk-secret-value"),
   );
-  assert.equal(resolveModelSpec(routedConfig, "local", "image", "heavy", {}).model, DEFAULT_AI_MODELS.local.image.heavy.model, "a compiled target is not routed");
 });
 
 // A Gemini key required of every deployment would put production's key on
@@ -545,16 +553,16 @@ Deno.test("a routed tier calls the route its deployment's setting names, and no 
 Deno.test("a routed tier's keys are its routes', and a deployment is refused only the key its route reads", () => {
   assert.deepEqual(providerKeyGroups(routedConfig, "cloudflare"), []);
   assert.deepEqual(routedSettings(routedConfig, "cloudflare"), { AI_IMAGE_HEAVY: { cloudflare: [], google: [["GEMINI_API_KEY", "GOOGLE_API_KEY"]] } });
-  assert.deepEqual(routedSettings(routedConfig, "docker"), {});
+  assert.deepEqual(routedSettings({ image: ["heavy"], models: { image: { heavy: "@cf/heavy" } } }, "cloudflare"), {});
   const call = (env: Record<string, string>) => resolveCallSpec(routedConfig, "cloudflare", "image", "heavy", env);
   call({ AI_IMAGE_HEAVY: "cloudflare" });
   call({ AI_IMAGE_HEAVY: "google", GEMINI_API_KEY: "k" });
   assert.throws(() => call({ AI_IMAGE_HEAVY: "google" }), /routes image heavy to google, which reads GEMINI_API_KEY or GOOGLE_API_KEY, and this deployment holds none/);
   assert.throws(() => call({}), /AI_IMAGE_HEAVY is not set/);
-  const split: AiCapabilitiesConfig = {
+  const split: AiDeploymentConfig = {
     text: ["heavy"],
     image: ["heavy"],
-    targets: { cloudflare: { text: { heavy: { secret: "AI_IMAGE_HEAVY", routes: { google: "gemini-2.5-flash" } } }, image: routedConfig.targets!.cloudflare!.image } },
+    models: { text: { heavy: { secret: "AI_IMAGE_HEAVY", routes: { google: "gemini-2.5-flash" } } }, image: routedConfig.models!.image },
   };
   assert.throws(() => routedSettings(split, "cloudflare"), /routes image heavy by cloudflare, google and another tier by google/);
 });
@@ -566,14 +574,12 @@ Deno.test("Google provider translates multimodal image_url parts and skips thoug
   const gateway = createTsBifrost({
     target: "cloudflare",
     config: {
-      targets: {
-        cloudflare: {
-          text: {
-            heavy: {
-              provider: "google",
-              model: "gemini-2.5-flash",
-              params: { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } },
-            },
+      models: {
+        text: {
+          heavy: {
+            provider: "google",
+            model: "gemini-2.5-flash",
+            params: { generationConfig: { thinkingConfig: { thinkingBudget: 0 } } },
           },
         },
       },
@@ -634,11 +640,9 @@ Deno.test("Google provider translates multimodal image_url parts and skips thoug
   const thoughtOnly = createTsBifrost({
     target: "cloudflare",
     config: {
-      targets: {
-        cloudflare: {
-          text: {
-            heavy: { provider: "google", model: "gemini-2.5-flash" },
-          },
+      models: {
+        text: {
+          heavy: { provider: "google", model: "gemini-2.5-flash" },
         },
       },
     },

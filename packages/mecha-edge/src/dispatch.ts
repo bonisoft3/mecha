@@ -4,7 +4,7 @@
 // claims and settles (airlock.ts); this module performs one run of a claimed
 // effect and answers the object with its outcome or its error.
 import {
-  type AiCapabilitiesConfig,
+  type AiDeploymentConfig,
   TSBIFROST_PORT,
   type CloudflareAiBinding,
   createTsBifrost,
@@ -164,7 +164,8 @@ function jsonAnswer(call: 'issue' | 'reconcile', answer: Answer): Answer {
 }
 
 export interface PerformConfig {
-  ai?: AiCapabilitiesConfig
+  /** The deployment's models, its section's `ai`. */
+  ai?: AiDeploymentConfig
   env?: Record<string, unknown>
   fetcher?: typeof fetch
   log?: (line: string) => void
@@ -386,7 +387,7 @@ async function reaching<T>(call: () => Promise<T>, backoffMs: number, until = -I
  * handler, the answer. A run the object has moved past is skipped unrun; an
  * effect this dispatcher does not know, as while a publish deploys the
  * object before it, is the run's error. */
-export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, run: DispatchedRun, deployment: Deployment, bridges: EdgeBridges, cfg: PerformConfig & { rpcBackoffMs?: number; now?: () => number } = {}): Promise<'answered' | 'superseded'> {
+export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, run: DispatchedRun, deployment: Deployment, bridges: EdgeBridges, cfg: Omit<PerformConfig, 'ai'> & { rpcBackoffMs?: number; now?: () => number } = {}): Promise<'answered' | 'superseded'> {
   const backoff = cfg.rpcBackoffMs ?? RPC_BACKOFF_MS
   // This delivery's own name: asked again after a lost reply, the claim it
   // made comes back; a second delivery of the same message claims nothing.
@@ -398,7 +399,8 @@ export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, ru
   try {
     const handler = effects[claimed.effect] ?? die(`${run.key}: effect ${claimed.effect} is not in this dispatcher's effects.json`)
     const target = edgeTarget(deployment, claimed.effect, bridges, extractEnv(cfg.env).strings)
-    answer = { outcome: await performEffect({ ...handler, target }, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, cfg) }
+    // The deployment's models, its section's `ai`, as its sinks are its section's.
+    answer = { outcome: await performEffect({ ...handler, target }, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, { ...cfg, ai: deployment.section.ai as AiDeploymentConfig | undefined }) }
   } catch (e) {
     answer = { error: e instanceof Error ? e.message : String(e) }
   }
@@ -444,7 +446,7 @@ export function imagePlane(env: DispatcherEnv): BlobStore | undefined {
  * run; the queue never redelivers (max_retries 0), since the object's lease
  * on the run is what dispatches it again. Each run calls the sink its
  * deployment's section names (edgeTarget). */
-export function edgeDispatcher({ effects, bridges = {}, config, ai }: { effects: EdgeEffects; bridges?: EdgeBridges; config: Config; ai?: AiCapabilitiesConfig }) {
+export function edgeDispatcher({ effects, bridges = {}, config }: { effects: EdgeEffects; bridges?: EdgeBridges; config: Config }) {
   return {
     async queue(batch: { messages: { body: unknown; ack(): void }[] }, env: DispatcherEnv): Promise<void> {
       const cluster = env.CLUSTER.get(env.CLUSTER.idFromName('cluster')) as unknown as ClusterRuns
@@ -452,7 +454,7 @@ export function edgeDispatcher({ effects, bridges = {}, config, ai }: { effects:
       await Promise.all(batch.messages.map(async (message) => {
         const run = message.body as DispatchedRun
         try {
-          await dispatchRun(cluster, effects, run, deployment, bridges, { ai, env: env as unknown as Record<string, unknown>, blobs: imagePlane(env), origin: env.ORIGIN })
+          await dispatchRun(cluster, effects, run, deployment, bridges, { env: env as unknown as Record<string, unknown>, blobs: imagePlane(env), origin: env.ORIGIN })
         } finally {
           message.ack()
         }

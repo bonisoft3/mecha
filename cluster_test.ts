@@ -10,7 +10,7 @@ import { ENDOWABLE } from "./services/compute/language.ts";
 const MECHA = fileURLToPath(new URL(".", import.meta.url));
 
 type Effect = { name: string; origin?: string; bridge?: string; ai?: "text" | "image"; tier?: "cheap" | "heavy"; handler?: string; secrets?: string[]; standIn?: true; deployed?: false };
-type Bridge = { name: string; container: string; port?: number; action?: string; targets?: string[]; instance_type?: string; simulator?: Record<string, unknown>; appliance?: Record<string, unknown> };
+type Bridge = { name: string; container: string; port?: number; action?: string; targets?: string[]; instance_type?: string; simulator?: Record<string, unknown>; standIn?: boolean; appliance?: Record<string, unknown> };
 type State = {
   migrations: string[];
   pipelines: { name: string; file: string }[];
@@ -432,9 +432,9 @@ Deno.test("a key of an effect the dev deployment does not reach is not required 
   assert.equal(t.airlock.compose.environment?.UNREACHED_KEY, undefined);
 });
 
-// `{}`: the container itself is the local stand-in, as for a runner whose
-// SMTP server a test points inside the stack.
-const MAIL: Bridge = { name: "mail", container: "smtp", simulator: {} };
+// The container itself is the local stand-in, as for a runner whose SMTP
+// server a test points inside the stack.
+const MAIL: Bridge = { name: "mail", container: "smtp", standIn: true };
 const CONFIRM: Effect = { name: "confirm", bridge: "mail" };
 const activepiecesConfig = { image: {name: "img"}, source: "activepieces/integrations", secrets: ["SMTP_AUTH_JSON"] };
 const activepiecesTarget = (config = activepiecesConfig) => `(#ActivepiecesContainer & ${JSON.stringify(config)}).target`;
@@ -469,7 +469,7 @@ Deno.test("the local stack runs a bridge only as its simulator", async () => {
   // A simulator replaces the fields it names and keeps the rest of the
   // container: its name, port, environment and bridge networks.
   const stub = await runtimeWith(
-    {effects: [CONFIRM], bridges: [{ ...MAIL, simulator: {dockerfile: {from: {name: "stub@sha256:fixture"}}} }]},
+    {effects: [CONFIRM], bridges: [{ name: "mail", container: "smtp", simulator: {dockerfile: {from: {name: "stub@sha256:fixture"}}} }]},
     `{smtp: {dockerfile: from: name: "real@sha256:fixture", compose: environment: {PORT: "8080"}}}`,
   );
   assert.equal(stub.ok, true, stub.stderr);
@@ -485,6 +485,24 @@ Deno.test("the local stack runs a bridge only as its simulator", async () => {
   assert.deepEqual(bare.value["airlock-mesh"].compose.depends_on, {});
 });
 
+// `simulator: {}` ran the real container under a simulator's name: one that
+// states no image is refused, and a container that is its own stand-in says so.
+Deno.test("a simulator states its image, and a bridge is its own stand-in or has one", async () => {
+  const smtp = `{smtp: {dockerfile: from: name: "real@sha256:fixture", compose: environment: {PORT: "8080"}}}`;
+  const imageless = await runtimeWith({effects: [CONFIRM], bridges: [{ name: "mail", container: "smtp", simulator: {} }]}, smtp);
+  assert.equal(imageless.ok, false);
+  const both = await runtimeWith(
+    {effects: [CONFIRM], bridges: [{ ...MAIL, simulator: {dockerfile: {from: {name: "stub@sha256:fixture"}}} }]},
+    smtp,
+  );
+  assert.equal(both.ok, false);
+  assert.match(both.stderr, /states a simulator and standIn/);
+  const own = await runtimeWith({effects: [CONFIRM], bridges: [MAIL]}, smtp);
+  assert.equal(own.ok, true, own.stderr);
+  assert.equal(own.value.smtp.dockerfile.from.name, "real@sha256:fixture");
+  assert.equal(own.value["airlock-mesh"].compose.environment.AIRLOCK_BRIDGES, "mail");
+});
+
 Deno.test("Activepieces container requires valid secret names", async () => {
   for (const secret of ["smtp_auth", "1KEY", ""]) {
     const got = await evaluated(activepiecesTarget({...activepiecesConfig, secrets: [secret]}));
@@ -493,7 +511,7 @@ Deno.test("Activepieces container requires valid secret names", async () => {
 });
 
 Deno.test("a custom acquisition container gets the bridge role without mail configuration or implicit database access", async () => {
-  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", port: 9090, simulator: {}}]};
+  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", port: 9090, standIn: true}]};
   const got = await runtimeWith(state, `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture", cmd: ["crawl"]}, compose: environment: {CALLBACK_TOKEN: "restricted"}}}`);
   assert.equal(got.ok, true, got.stderr);
   assert.deepEqual(got.value.crawler.dockerfile.cmd, ["crawl"]);
@@ -509,7 +527,7 @@ Deno.test("a custom acquisition container gets the bridge role without mail conf
 // here without the docker appliance's form, and a container that only pulls
 // its image is refused: the publish would have nothing to build.
 Deno.test("a bridge on cloudflare builds its real container and needs a Dockerfile", async () => {
-  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], simulator: {}}]};
+  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], standIn: true}]};
   const got = await runtimeWith(state, `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture", cmd: ["crawl"]}, compose: environment: {CALLBACK_TOKEN: "restricted"}}}`);
   assert.equal(got.ok, true, got.stderr);
   assert.deepEqual(got.value["crawler-appliance"].dockerfile.cmd, ["crawl"]);
@@ -519,18 +537,18 @@ Deno.test("a bridge on cloudflare builds its real container and needs a Dockerfi
   assert.match(pulled.stderr, /builds no image from a Dockerfile/);
   const crawler = `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture", cmd: ["crawl"]}, compose: {}}}`;
   const sized = await runtimeWith(
-    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], instance_type: "standard-1", simulator: {}}]},
+    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], instance_type: "standard-1", standIn: true}]},
     crawler,
   );
   assert.equal(sized.ok, true, sized.stderr);
   const unsized = await runtimeWith(
-    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", instance_type: "standard-1", simulator: {}}]},
+    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", instance_type: "standard-1", standIn: true}]},
     crawler,
   );
   assert.equal(unsized.ok, false);
   assert.match(unsized.stderr, /sets instance_type.*without naming cloudflare/);
   const unknownTier = await runtimeWith(
-    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], instance_type: "jumbo", simulator: {}}]},
+    {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], instance_type: "jumbo", standIn: true}]},
     crawler,
   );
   assert.equal(unknownTier.ok, false);
@@ -540,7 +558,7 @@ Deno.test("a bridge on cloudflare builds its real container and needs a Dockerfi
 // waits' deps, which bayt refuses, and dropped `compose.environment`, which
 // the cloudflare publish reads from the compose file bayt renders for it.
 Deno.test("a bridge's real container keeps its entrypoint and environment and none of the stack's waits", async () => {
-  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], simulator: {}}]};
+  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], standIn: true}]};
   const got = await runtimeWith(state, `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture", cmd: ["crawl"]}, entrypoint: {do: "crawl", env: {MODE: "live"}, after: {database: "healthy"}}, expose: http: {port: 8080, env: "PORT"}, compose: {environment: {CALLBACK_TOKEN: "restricted"}, build: args: {PROFILE: "release"}, depends_on: {database: {condition: "service_healthy"}}}}}`);
   assert.equal(got.ok, true, got.stderr);
   const appliance = got.value["crawler-appliance"];
@@ -554,7 +572,7 @@ Deno.test("a bridge's real container keeps its entrypoint and environment and no
 });
 
 Deno.test("a container on cloudflare states its process in its Dockerfile, not in compose", async () => {
-  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], simulator: {}}]};
+  const state = {effects: [{name: "fetch", bridge: "crawl"}], bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], standIn: true}]};
   for (const compose of [`command: ["crawl"]`, `entrypoint: ["/bin/crawl"]`]) {
     const got = await runtimeWith(state, `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture"}, compose: {${compose}}}}`);
     assert.equal(got.ok, false, compose);
@@ -569,12 +587,12 @@ Deno.test("a container on cloudflare states its process in its Dockerfile, not i
 Deno.test("bridges share a container on one port, and on cloudflare a container is one bridge's", async () => {
   const effects = [{name: "fetch", bridge: "crawl"}, {name: "scan", bridge: "scrape"}];
   const crawler = `{crawler: {dockerfile: {from: name: "crawler@sha256:fixture"}, compose: {}}}`;
-  const shared = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", simulator: {}}, {name: "scrape", container: "crawler"}]}, crawler);
+  const shared = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", standIn: true}, {name: "scrape", container: "crawler"}]}, crawler);
   assert.equal(shared.ok, true, shared.stderr);
-  const ports = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", simulator: {}}, {name: "scrape", container: "crawler", port: 8081}]}, crawler);
+  const ports = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", standIn: true}, {name: "scrape", container: "crawler", port: 8081}]}, crawler);
   assert.equal(ports.ok, false);
   assert.match(ports.stderr, /on different ports/);
-  const cloudflare = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], simulator: {}}, {name: "scrape", container: "crawler"}]}, crawler);
+  const cloudflare = await runtimeWith({effects, bridges: [{name: "crawl", container: "crawler", targets: ["cloudflare"], standIn: true}, {name: "scrape", container: "crawler"}]}, crawler);
   assert.equal(cloudflare.ok, false);
   assert.match(cloudflare.stderr, /which cloudflare runs as one bridge's container/);
 });
@@ -959,12 +977,32 @@ Deno.test("an AI effect or capability turns on the tsbifrost gateway on airlock-
   const got = await exported(
     { effects: [{ name: "draft", ai: "text", tier: "cheap" }], effectInterpreters: "SELECT 1;" },
     "surface.targets",
-    { ai: { text: ["browser", "cheap", "heavy"], image: ["browser", "cheap", "heavy"] } },
+    { ai: { text: ["device", "cheap", "heavy"], image: ["device", "cheap", "heavy"] } },
   );
   assert.equal(got.ok, true, got.stderr);
   assert.ok(got.value.tsbifrost, "tsbifrost target emitted when AI is used");
   assert.equal(got.value.tsbifrost.compose.environment.TSBIFROST_PORT, "8090");
-  assert.equal(got.value.tsbifrost.compose.environment.AI_TARGET, "${AI_TARGET:-${SAYT_PLATFORM:-docker}}");
+  // AI_TARGET and AI_MODELS chose its models apart from its deployment's:
+  // they are the dev deployment's section of the config.json its image holds,
+  // over the defaults of the stack it runs in.
+  assert.equal(got.value.tsbifrost.compose.environment.AI_TARGET, undefined);
+  assert.equal(got.value.tsbifrost.compose.environment.AI_MODELS, undefined);
+  assert.equal(got.value.tsbifrost.compose.environment.PRONTO_DEPLOYMENT, "dev");
+  assert.equal(got.value.tsbifrost.compose.environment.PRONTO_CONFIG, "/airlock/config.json");
+  assert.equal(got.value.tsbifrost.compose.environment.SAYT_PLATFORM, "compose");
+  assert.equal(got.value.tsbifrost.compose.environment.AI_HOST_TEXT_CHEAP, "${AI_HOST_TEXT_CHEAP:-}");
+  assert.deepEqual(got.value.tsbifrost.dockerfile.copy, [{ srcs: ["config.json"], dst: "/airlock/config.json" }]);
+  // Codex: a dev model naming its environment reached a gateway never handed
+  // the variable, which called the default whatever the launch set.
+  const named = await exported(
+    { effects: [{ name: "draft", ai: "text", tier: "cheap" }], effectInterpreters: "SELECT 1;" },
+    "surface.targets.tsbifrost.compose.environment",
+    { ai: { text: ["cheap"] } },
+    { config: "config.json", aiEnv: ["TEXT_MODEL", "PRONTO_DEPLOYMENT"] },
+  );
+  assert.equal(named.ok, true, named.stderr);
+  assert.equal(named.value.TEXT_MODEL, "${TEXT_MODEL:-}");
+  assert.equal(named.value.PRONTO_DEPLOYMENT, "dev");
   assert.equal(got.value.tsbifrost.compose.environment.CF_ACCOUNT_ID, "${CF_ACCOUNT_ID:-}");
   assert.equal(got.value.tsbifrost.compose.environment.CF_API_TOKEN, "${CF_API_TOKEN:-}");
   assert.equal(got.value.tsbifrost.compose.environment.GEMINI_API_KEY, "${GEMINI_API_KEY:-}");

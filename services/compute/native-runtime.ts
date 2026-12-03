@@ -119,7 +119,8 @@ export class NativeRuntime {
           CREATE INDEX IF NOT EXISTS stream_partition_dirty ON compute.stream_partition(name,key) WHERE dirty;
           ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '';
           ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS last_capture_id text NOT NULL DEFAULT '';
-          ALTER TABLE compute.stream_partition ADD COLUMN IF NOT EXISTS published_capture text`,
+          ALTER TABLE compute.stream_partition ADD COLUMN IF NOT EXISTS published_capture text;
+          CREATE TABLE IF NOT EXISTS compute.stream_released(name text NOT NULL,sink text NOT NULL,id text NOT NULL,PRIMARY KEY(name,sink,id))`,
         );
         await client.query(
           "INSERT INTO compute.stream_state(name) VALUES($1) ON CONFLICT DO NOTHING",
@@ -134,6 +135,10 @@ export class NativeRuntime {
             "UPDATE compute.stream_partition SET dirty=true WHERE name=$1",
             [computation.name],
           );
+          await client.query(
+            "DELETE FROM compute.stream_released WHERE name=$1",
+            [computation.name],
+          );
         }
         await client.query(
           `CREATE OR REPLACE FUNCTION compute.repair_sink() RETURNS trigger
@@ -141,8 +146,10 @@ export class NativeRuntime {
           DECLARE affected boolean := false;
           BEGIN
             IF TG_OP='UPDATE' THEN
-              IF OLD.id IS DISTINCT FROM NEW.id AND EXISTS(SELECT FROM compute.stream_owner
-                WHERE name=TG_ARGV[0] AND sink=TG_TABLE_NAME AND id=OLD.id::text) THEN
+              IF OLD.id IS DISTINCT FROM NEW.id AND (EXISTS(SELECT FROM compute.stream_owner
+                WHERE name=TG_ARGV[0] AND sink=TG_TABLE_NAME AND id=OLD.id::text)
+                OR EXISTS(SELECT FROM compute.stream_released
+                WHERE name=TG_ARGV[0] AND sink=TG_TABLE_NAME AND id=OLD.id::text)) THEN
                 RAISE EXCEPTION 'derived sink identities are immutable';
               END IF;
             END IF;
@@ -400,6 +407,14 @@ export class NativeRuntime {
           }),
         );
       },
+      published: async (value) => {
+        const capture = value as Capture;
+        const { rows: [row] } = await this.db.query<{ published: boolean }>(
+          "SELECT EXISTS(SELECT FROM compute.stream_partition WHERE name=$1 AND published_capture=$2) AS published",
+          [computation.name, capture.id],
+        );
+        return row.published;
+      },
       calculate: async (value, progress) => {
         const capture = value as Capture;
         if (this.steps) {
@@ -476,7 +491,23 @@ export class NativeRuntime {
           }
           return batchOut;
         };
-        if (progress && !capture.initial && capture.keys.length > 0) {
+        // Slices commit apart, so a sink row could reference a row a later
+        // slice produces, or a released row could still hold a unique value a
+        // later slice needs. Sinks that reference each other or carry a unique
+        // key besides id publish the capture as one batch.
+        const { rows: [linked] } = await this.db.query<{ linked: boolean }>(
+          `SELECT EXISTS(SELECT FROM pg_constraint WHERE contype='f'
+              AND conrelid=ANY($1::regclass[]) AND confrelid=ANY($1::regclass[]))
+            OR EXISTS(SELECT FROM pg_index WHERE indrelid=ANY($1::regclass[])
+              AND indisunique AND NOT indisprimary)
+            OR EXISTS(SELECT FROM pg_constraint WHERE contype='x' AND conrelid=ANY($1::regclass[]))
+            AS linked`,
+          [computation.to.map((sink) => `public.${sqlIdentifier(sink)}`)],
+        );
+        if (
+          progress && !linked.linked && !capture.initial &&
+          capture.keys.length > 0
+        ) {
           const { rows: done } = await this.db.query<{ key: string }>(
             "SELECT key FROM compute.stream_partition WHERE name=$1 AND published_capture=$2",
             [computation.name, capture.id],
@@ -492,15 +523,8 @@ export class NativeRuntime {
           ) {
             const slice = remaining.slice(offset, offset + size);
             const batchOut = await calculateSlice(slice);
-            const pending = remaining.slice(offset);
             await progress.publish((client) =>
-              this.publishPartitions(
-                client,
-                capture.id,
-                slice,
-                pending,
-                batchOut,
-              )
+              this.publishPartitions(client, capture.id, slice, batchOut)
             );
           }
           return { capture, outputs: {}, published: true } satisfies Calculated;
@@ -632,13 +656,34 @@ export class NativeRuntime {
               `${unpublished.n} partitions of ${capture.id} were not published`,
             );
           }
+          const { rows: released } = await client.query<
+            { sink: string; id: string }
+          >(
+            `DELETE FROM compute.stream_released r WHERE r.name=$1 RETURNING r.sink,r.id`,
+            [computation.name],
+          );
+          const { rows: claimed } = await client.query<
+            { sink: string; id: string }
+          >(
+            `SELECT sink,id FROM compute.stream_owner
+            WHERE name=$1 AND (sink,id) IN (SELECT * FROM unnest($2::text[],$3::text[]))`,
+            [
+              computation.name,
+              released.map((r) => r.sink),
+              released.map((r) => r.id),
+            ],
+          );
+          const kept = new Set(claimed.map((r) => `${r.sink}\0${r.id}`));
           await publishDelta(
             client,
             computation,
             Object.fromEntries(
-              computation.to.map((
-                sink,
-              ) => [sink, { upserts: [], deletes: [] }]),
+              computation.to.map((sink) => [sink, {
+                upserts: [],
+                deletes: released.filter((r) =>
+                  r.sink === sink && !kept.has(`${r.sink}\0${r.id}`)
+                ).map((r) => r.id),
+              }]),
             ),
             claims,
           );
@@ -931,12 +976,13 @@ export class NativeRuntime {
   }
   // One slice's partitions with all their sinks, so a reader never sees a
   // partition half published. A row may move from a partition of this capture
-  // that is still pending; any other prior owner is an overlap.
+  // still unpublished; any other prior owner is an overlap. A row the slice
+  // no longer produces may move to a later slice, so it is only released here
+  // and deleted at the capture's last commit if nothing claimed it.
   private async publishPartitions(
     client: pg.PoolClient,
     captureId: string,
     keys: string[],
-    pending: string[],
     outputs: Record<string, Relations>,
   ) {
     const { computation, claims } = this;
@@ -975,14 +1021,16 @@ export class NativeRuntime {
             },u.rec::jsonb)).id::text,u.part
           FROM unnest($3::text[],$4::text[]) AS u(rec,part)
           ON CONFLICT(name,sink,id) DO UPDATE SET partition=EXCLUDED.partition
-          WHERE o.partition=ANY($5::text[]) AND NOT o.partition=ANY($6::text[])
+          WHERE NOT o.partition=ANY($6::text[]) AND EXISTS(
+            SELECT FROM compute.stream_partition p WHERE p.name=o.name AND p.key=o.partition
+              AND p.capture_id=$5 AND p.published_capture IS DISTINCT FROM $5)
           RETURNING id`,
             [
               computation.name,
               sink,
               ownerRecs.slice(offset, offset + OWNER_INSERT_BATCH),
               ownerParts.slice(offset, offset + OWNER_INSERT_BATCH),
-              pending,
+              captureId,
               keys,
             ],
           ));
@@ -1002,12 +1050,17 @@ export class NativeRuntime {
       if (owned.size !== upserts.length) {
         throw new Error(`overlapping partition ownership: ${sink}`);
       }
-      delta[sink] = {
-        upserts,
-        deletes: removed.filter((r) => r.sink === sink && !owned.has(r.id)).map(
-          (r) => r.id,
-        ),
-      };
+      const released = removed.filter((r) =>
+        r.sink === sink && !owned.has(r.id)
+      ).map((r) => r.id);
+      if (computation.sinkWrites?.[sink] !== "upsert" && released.length > 0) {
+        await client.query(
+          `INSERT INTO compute.stream_released(name,sink,id) SELECT $1,$2,unnest($3::text[])
+          ON CONFLICT DO NOTHING`,
+          [computation.name, sink, released],
+        );
+      }
+      delta[sink] = { upserts, deletes: [] };
     }
     await publishDelta(
       client,

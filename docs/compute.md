@@ -481,8 +481,17 @@ published; a hook therefore sees the whole capture. Partitions run in order of
 how many of their output relations the difference touches, then by key: an
 edit usually changes several of a partition's relations, while a global
 dependency reaches the others through one. A row may move to a partition
-published earlier from one of the same capture still pending. First
-adoption reconciles legacy sink rows in one transaction with the receipt. A computation-version change repeats that
+published earlier from one of the same capture still pending; a row a slice
+stops producing is released, not deleted, and the last commit deletes it only
+if no later slice claimed it, so a move never cascades through a delete.
+Computations whose sinks reference each other by foreign key, or carry a
+unique key besides `id`, publish the whole capture in one transaction: a slice
+could reference a row a later slice produces, or a released row could still
+hold a unique value a later slice needs. A released row's identity stays
+immutable until the last commit. Once a slice of the capture has committed, in any attempt, a foreign-key
+violation fails the batch for retry instead of superseding it, so the capture's completion hook still
+runs. First adoption reconciles legacy sink rows in one transaction with the
+receipt. A computation-version change repeats that
 full reconciliation under the new sink policy, with its pending publication
 retained across capture and restart. A sink key cannot belong to two
 partitions. Indexed sink guards mark an owned partition for repair when a write

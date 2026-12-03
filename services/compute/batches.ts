@@ -18,6 +18,8 @@ export type BatchSpec = {
 	// `progress.publish` commits part of the output before the batch settles,
 	// each body in its own transaction under the batch lock.
 	calculate(inputs: unknown, progress?: Progress): Promise<unknown>;
+	// Whether an earlier attempt already committed part of this capture.
+	published?(inputs: unknown): Promise<boolean>;
 	stage?(
 		client: pg.PoolClient,
 		output: unknown,
@@ -705,10 +707,14 @@ export async function openBatches(
 			}
 			let output: unknown;
 			let settled = false;
+			let committed = false;
 			try {
 				try {
 					output = await claim.spec.calculate(claim.inputs, {
-						publish: (body) => transaction(db, body),
+						publish: async (body) => {
+							await transaction(db, body);
+							committed = true;
+						},
 					});
 					const settleClaim = async (client: pg.PoolClient) => {
 						await settleWork(client, key, "done", {});
@@ -787,9 +793,13 @@ export async function openBatches(
 						});
 					}
 				} catch (error) {
+					// Committed slices, from this attempt or an earlier one, await
+					// this capture's completion hook; a successor with no change of
+					// its own would never run it.
 					if (
 						claim.spec.supersedeOnForeignKey === false ||
-						!(error instanceof pg.DatabaseError) || error.code !== "23503"
+						!(error instanceof pg.DatabaseError) || error.code !== "23503" ||
+						committed || await claim.spec.published?.(claim.inputs)
 					) {
 						throw error;
 					}

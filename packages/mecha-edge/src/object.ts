@@ -29,6 +29,7 @@ import { SealedValues } from './sealed.ts'
 import type { ClaimedRun, DispatchedRun, RunAnswer } from './dispatch.ts'
 import { hatchAt, type EdgeHatch } from './hatches.ts'
 import { verifyJwt } from '../../../services/auth/jwt.ts'
+import { resolveRecoveryConfig } from '../../../services/auth/core.ts'
 import { providersFrom } from '../../../services/auth/oidc.ts'
 import { blobKeyOf, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
 import { applyScripts, ChangedScript, NoLedger, OutOfOrderScript, type Script, UnrunnableScript } from '../../pglite-workerd/scripts.ts'
@@ -58,10 +59,16 @@ export interface EdgeEnv {
   AIRLOCK_SEAL_PUBLIC?: string
   ANDROID_APK_KEY_HASHES?: string
   NATIVE_SCHEMES?: string
+  AUTH_RECOVERY_DELAY_S?: string
+  AUTH_RECOVERY_CODES?: string
+  SECURITY_NOTIFY_URL?: string
+  SECURITY_NOTIFY_SECRET?: string
+  RECOVERY_CODE_SECRET?: string
 }
 
 export interface EdgeOptions {
   admin?: EdgeClusterConfig['admin']
+  recovery?: EdgeClusterConfig['recovery']
   assets: Assets
   /** Server tables that carry shapes, and the shell's schema (shell.json). */
   tables: string[]
@@ -95,10 +102,15 @@ const canonicalKey = (v: unknown) => {
   return /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(text) ? text.toLowerCase() : text
 }
 
-const earliest = (a: number | null, b: number | null): number | null =>
-  a === null ? b : b === null ? a : Math.min(a, b)
+const earliest = (...times: (number | null)[]): number | null => {
+  let min: number | null = null
+  for (const t of times) {
+    if (t !== null && (min === null || t < min)) min = t
+  }
+  return min
+}
 
-export function edgeObject({ assets, tables, schema, admin, storageFormat, machines = {}, functions = {}, effects = {}, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
+export function edgeObject({ assets, tables, schema, admin, recovery, storageFormat, machines = {}, functions = {}, effects = {}, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
   if (compute?.physicalSnapshots && !compute.reader) throw new Error('physical snapshots require an immutable reader owner')
   // pgl_step reaches the step through the isolate: one set of machines per Worker.
   installHostStep(machines, functions)
@@ -155,8 +167,17 @@ export function edgeObject({ assets, tables, schema, admin, storageFormat, machi
         // refuses the object's start (providersFrom), as the service's does:
         // the release writes each setting the program gives (bundle/edge.ts).
         const providers = providersFrom(env)
+        const resolvedRecovery = resolveRecoveryConfig({
+          envDelay: env('AUTH_RECOVERY_DELAY_S'),
+          envCodes: env('AUTH_RECOVERY_CODES'),
+          envNotifyUrl: env('SECURITY_NOTIFY_URL'),
+          envNotifySecret: env('SECURITY_NOTIFY_SECRET'),
+          envCodeSecret: env('RECOVERY_CODE_SECRET'),
+          override: recovery,
+        })
         const cluster = await createEdgeCluster({
           db, tables, schema, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
+          recovery: resolvedRecovery,
           androidApkKeyHashes: env('ANDROID_APK_KEY_HASHES'),
           nativeSchemes: env('NATIVE_SCHEMES'),
           ...(compute ? { compute: {
@@ -600,8 +621,10 @@ export function edgeObject({ assets, tables, schema, admin, storageFormat, machi
     override async alarm(): Promise<void> {
       if (!this.#dir.complete || !this.#dir.storageReady) return
       // A frozen archive with no drains or effects owes nothing an alarm could
-      // stand at: one left standing is cleared without booting the directory.
-      if (clockMode === 'disabled' && drains.length === 0 && !hasAirlock) return this.ctx.storage.deleteAlarm()
+      // stand at: one left standing is cleared without booting.
+      if (clockMode === 'disabled' && drains.length === 0 && !hasAirlock) {
+        return this.ctx.storage.deleteAlarm()
+      }
       const { cluster, clock, airlock, ticks } = await this.#boot()
       // A failed drain's retry is called within the alarm, not on a timer an
       // eviction would drop.

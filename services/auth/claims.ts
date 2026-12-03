@@ -20,6 +20,10 @@ export const guestProof = (now: number): Proof => ({ acr: GUEST_ACR, auth_time: 
 export const passkeyProof = (userVerified: boolean, now: number): Proof =>
   ({ acr: "phr", amr: ["pop", ...(userVerified ? ["mfa"] : [])], auth_time: now });
 
+/** A single-use recovery code satisfies ordinary assurance only (`otp`), never
+ * phishing-resistant (`phr`) or multi-factor (`mfa`). */
+export const recoveryCodeProof = (now: number): Proof => ({ acr: "1", amr: ["otp"], auth_time: now });
+
 /** A provider's sign-in, as strong as the provider says it was and no
  * stronger: its `acr` and `amr` passed through, its `auth_time` only when it
  * gives one — a provider session reused is no fresh sign-in. */

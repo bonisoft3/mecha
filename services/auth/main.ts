@@ -4,7 +4,16 @@
 // nothing). app_user is a program entity created by database migrations; this
 // service self-migrates its own tables in mecha_auth (schema.ts).
 import postgres from "postgres";
-import { type AdminPolicy, type AuthDb, authCore, type Query, REFRESH_TOKEN_TTL_S, type Row } from "./core.ts";
+import {
+  type AdminPolicy,
+  type AuthDb,
+  authCore,
+  type Query,
+  type RecoveryConfig,
+  REFRESH_TOKEN_TTL_S,
+  resolveRecoveryConfig,
+  type Row,
+} from "./core.ts";
 import {
   androidOrigins,
   isSession,
@@ -79,6 +88,13 @@ const ORIGIN = admittedOrigin(RP_ID, required("WEBAUTHN_ORIGIN"));
 const ANDROID_ORIGINS = androidOrigins(Deno.env.get("ANDROID_APK_KEY_HASHES"));
 const NATIVE_SCHEMES = nativeSchemesFrom(Deno.env.get("NATIVE_SCHEMES"));
 const OIDC_PROVIDERS = providersFrom((name) => Deno.env.get(name));
+const ENV_RECOVERY = resolveRecoveryConfig({
+  envDelay: Deno.env.get("AUTH_RECOVERY_DELAY_S"),
+  envCodes: Deno.env.get("AUTH_RECOVERY_CODES"),
+  envNotifyUrl: Deno.env.get("SECURITY_NOTIFY_URL"),
+  envNotifySecret: Deno.env.get("SECURITY_NOTIFY_SECRET"),
+  envCodeSecret: Deno.env.get("RECOVERY_CODE_SECRET"),
+});
 
 /**
  * The origin a ceremony must have been made on. A configured origin is exact.
@@ -467,12 +483,24 @@ export type AuthHandlerOptions = {
   nativeSchemes?: string | readonly string[];
   providers?: Record<string, Provider>;
   fetcher?: typeof fetch;
+  recovery?: RecoveryConfig;
 };
 
 function coreFor(opts: AuthHandlerOptions) {
   const rpId = opts.rpId ?? RP_ID;
   const configured = opts.origin !== undefined ? admittedOrigin(rpId, opts.origin) : ORIGIN;
   const android = opts.androidApkKeyHashes !== undefined ? androidOrigins(opts.androidApkKeyHashes) : ANDROID_ORIGINS;
+  const recovery = opts.recovery
+    ? resolveRecoveryConfig({
+      envDelay: Deno.env.get("AUTH_RECOVERY_DELAY_S"),
+      envCodes: Deno.env.get("AUTH_RECOVERY_CODES"),
+      envNotifyUrl: Deno.env.get("SECURITY_NOTIFY_URL"),
+      envNotifySecret: Deno.env.get("SECURITY_NOTIFY_SECRET"),
+      envCodeSecret: Deno.env.get("RECOVERY_CODE_SECRET"),
+      override: opts.recovery,
+      fetcher: opts.fetcher,
+    })
+    : ENV_RECOVERY;
   return authCore({
     db: authDb,
     admin: opts.admin ?? (Deno.env.get("ADMIN_POLICY") ? JSON.parse(Deno.env.get("ADMIN_POLICY")!) : undefined),
@@ -483,6 +511,8 @@ function coreFor(opts: AuthHandlerOptions) {
     providers: opts.providers ?? OIDC_PROVIDERS,
     nativeSchemes: opts.nativeSchemes !== undefined ? nativeSchemesFrom(opts.nativeSchemes) : NATIVE_SCHEMES,
     fetcher: opts.fetcher,
+    recovery,
+    log: console.error,
   });
 }
 

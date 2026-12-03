@@ -10,9 +10,19 @@ import {
   verifyAuthenticationResponse,
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
-import { GUEST_ACR, guestProof, isGuest, passkeyProof, type Person, type Proof, proofOf, sessionClaims } from "./claims.ts";
+import { GUEST_ACR, guestProof, isGuest, passkeyProof, type Person, type Proof, proofOf, recoveryCodeProof, sessionClaims } from "./claims.ts";
 import { guestHandle, nameHandle, nameOf } from "./handles.ts";
 import { encodeBase64Url, randomToken, sha256url, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
+import {
+  buildSecurityEventToken,
+  CAEP_CREDENTIAL_CHANGE,
+  type NotificationRecipient,
+  RISC_RECOVERY_CHANGED,
+  type SecurityEventType,
+  type SecurityNotification,
+  selectRecipients,
+  webhookNotifier,
+} from "./notify.ts";
 import { type Authority, type Links, oidc, type Profile, type Provider, providerStill, type Tickets } from "./oidc.ts";
 import { deviceSession, type User, type Way } from "./session.ts";
 
@@ -32,6 +42,65 @@ export type AdminPolicy = {
 };
 export const ADMIN_GROUP = "pronto/app/admin";
 
+export const DEFAULT_RECOVERY_DELAY_S = 24 * 3600;
+export const DEFAULT_RECOVERY_WINDOW_S = 7 * 24 * 3600;
+export type RecoveryConfig = {
+  delaySeconds?: number;
+  windowSeconds?: number;
+  codes?: boolean;
+  codeSecret?: string;
+  onSecurityEvent?: (event: SecurityNotification) => void | Promise<void>;
+};
+
+/** Resolve recovery timing, code policy, and security-event webhook settings from env and overrides. */
+export function resolveRecoveryConfig(opts: {
+  envDelay?: string;
+  envCodes?: string;
+  envNotifyUrl?: string;
+  envNotifySecret?: string;
+  envCodeSecret?: string;
+  override?: RecoveryConfig;
+  fetcher?: typeof fetch;
+}): RecoveryConfig | undefined {
+  let delaySeconds = opts.override?.delaySeconds;
+  if (delaySeconds === undefined && opts.envDelay !== undefined && opts.envDelay !== "") {
+    const parsed = Number(opts.envDelay);
+    if (!Number.isInteger(parsed) || parsed < 0) {
+      throw new Error(`AUTH_RECOVERY_DELAY_S is ${opts.envDelay}, not non-negative integer seconds`);
+    }
+    delaySeconds = parsed;
+  }
+  let codes = opts.override?.codes;
+  if (codes === undefined && opts.envCodes !== undefined && opts.envCodes !== "") {
+    if (opts.envCodes !== "true" && opts.envCodes !== "false") {
+      throw new Error(`AUTH_RECOVERY_CODES is ${opts.envCodes}, not true or false`);
+    }
+    codes = opts.envCodes === "true";
+  }
+  const notifyUrl = opts.envNotifyUrl?.trim();
+  if (notifyUrl) {
+    const parsed = URL.parse(notifyUrl);
+    const loopback = parsed !== null && (parsed.hostname === "localhost" || parsed.hostname === "127.0.0.1" || parsed.hostname === "[::1]");
+    if (!parsed || (parsed.protocol !== "https:" && !(parsed.protocol === "http:" && loopback))) {
+      throw new Error("SECURITY_NOTIFY_URL must use https (http is allowed only for loopback)");
+    }
+    if (!opts.override?.onSecurityEvent && !opts.envNotifySecret) {
+      throw new Error("SECURITY_NOTIFY_SECRET is required when SECURITY_NOTIFY_URL is set");
+    }
+  }
+  const onSecurityEvent = opts.override?.onSecurityEvent ??
+    (notifyUrl ? webhookNotifier(notifyUrl, opts.envNotifySecret!, opts.fetcher) : undefined);
+  const codeSecret = opts.override?.codeSecret ?? (opts.envCodeSecret || undefined);
+  if (opts.override === undefined && delaySeconds === undefined) return undefined;
+  return {
+    ...(delaySeconds !== undefined ? { delaySeconds } : {}),
+    ...(opts.override?.windowSeconds !== undefined ? { windowSeconds: opts.override.windowSeconds } : {}),
+    codes: codes ?? true,
+    ...(codeSecret ? { codeSecret } : {}),
+    ...(onSecurityEvent ? { onSecurityEvent } : {}),
+  };
+}
+
 export type AuthCoreConfig = {
   db: AuthDb;
   secret: string;
@@ -45,6 +114,8 @@ export type AuthCoreConfig = {
   nativeSchemes: readonly string[];
   fetcher?: typeof fetch;
   admin?: AdminPolicy;
+  recovery?: RecoveryConfig;
+  log?: (line: string) => void;
 };
 
 const USER_TOKEN_TTL_S = 7 * 24 * 3600;
@@ -60,6 +131,21 @@ const NAME_EMPTY = "a name needs a letter or a digit";
 const enc = new TextEncoder();
 const now = () => Math.floor(Date.now() / 1000);
 const unique = (e: unknown) => (e as { code?: string }).code === "23505";
+const BASE32_CROCKFORD = "0123456789ABCDEFGHJKMNPQRSTVWXYZ";
+const RECOVERY_CODE_COUNT = 10;
+
+function generateRecoveryCode(): string {
+  const bytes = crypto.getRandomValues(new Uint8Array(16));
+  let raw = "";
+  for (let i = 0; i < bytes.length; i++) {
+    raw += BASE32_CROCKFORD[bytes[i] & 31];
+  }
+  return `${raw.slice(0, 4)}-${raw.slice(4, 8)}-${raw.slice(8, 12)}-${raw.slice(12, 16)}`;
+}
+
+function normalizeRecoveryCode(raw: string): string {
+  return raw.replace(/[\s-]+/g, "").toUpperCase().replace(/[IL]/g, "1").replace(/O/g, "0");
+}
 
 function json(status: number, body: unknown, cookies: string[] = []): Response {
   const headers = new Headers({ "content-type": "application/json", "cache-control": "no-store" });
@@ -112,20 +198,13 @@ async function hasPasskey(q: Query, id: string): Promise<boolean> {
   return row.held === true;
 }
 
-/** The account's ways taken in hand, and whether the sign-in that authorized
- * a change to them is still recent and its way still signs it in: a way
- * removed, or a deadline passed while the change waited, changes nothing. */
-async function authorizedBy(q: Query, id: string, by: Authority, recent = true): Promise<boolean> {
-  const { way, since } = by;
-  await q("select pg_advisory_xact_lock(hashtext($1))", [`mecha auth: ways ${id}`]);
-  if (recent && (since === null || since < Math.floor(Date.now() / 1000) - RECENT_S)) return false;
-  if (recent && await hasPasskey(q, id) && !freshPasskey(by)) return false;
-  const rows = way.kind === "passkey"
-    ? await q("select 1 from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [way.credential, id])
-    : way.kind === "provider"
-    ? await q("select 1 from mecha_auth.identity_link where issuer = $1 and sub = $2 and user_id = $3::uuid limit 1", [way.issuer, way.sub, id])
-    : [];
-  return rows.length === 1;
+async function expirePendingRecovery(q: Query, id: string): Promise<void> {
+  await q(
+    `update mecha_auth.pending_recovery set expired_at = expires_at
+       where user_id = $1::uuid and cancelled_at is null and completed_at is null
+         and expired_at is null and expires_at <= now()`,
+    [id],
+  );
 }
 
 /** A challenge spent: the first answer to it signs in, any other is a replay. */
@@ -142,6 +221,219 @@ async function spend(q: Query, challenge: string, exp: number): Promise<boolean>
 export function authCore(cfg: AuthCoreConfig) {
   const { db, secret } = cfg;
   const sign = (claims: Row) => signJwt(secret, claims);
+  const recoveryEnabled = cfg.recovery !== undefined;
+  const recoveryCodesEnabled = recoveryEnabled && cfg.recovery!.codes !== false;
+  const delaySeconds = cfg.recovery?.delaySeconds ?? DEFAULT_RECOVERY_DELAY_S;
+  const windowSeconds = cfg.recovery?.windowSeconds ?? DEFAULT_RECOVERY_WINDOW_S;
+  if (!Number.isInteger(delaySeconds) || delaySeconds < 0) throw new Error(`invalid recovery.delaySeconds: ${delaySeconds}`);
+  if (!Number.isInteger(windowSeconds) || windowSeconds <= 0) throw new Error(`invalid recovery.windowSeconds: ${windowSeconds}`);
+
+  async function hasReadyRecovery(q: Query, id: string): Promise<{ id: string; sessionBinding: string | null } | null> {
+    if (!recoveryEnabled) return null;
+    const nowIso = new Date().toISOString();
+    const [row] = await q(
+      `select p.id, p.session_binding
+         from mecha_auth.pending_recovery p
+        where p.user_id = $1::uuid and p.cancelled_at is null and p.completed_at is null
+          and p.expired_at is null and p.notified_at is not null
+          and p.ready_at <= $2::timestamptz and p.expires_at > $2::timestamptz
+        order by p.created_at desc limit 1`,
+      [id, nowIso],
+    );
+    return row ? { id: row.id as string, sessionBinding: (row.session_binding as string | null) ?? null } : null;
+  }
+
+  /** The account's ways taken in hand, and whether the sign-in that authorized
+   * a change to them is still recent and its way still signs it in: a way
+   * removed, or a deadline passed while the change waited, changes nothing.
+   * Only explicit credential-recovery operations (`allowRecovery`) may use a
+   * ready delayed recovery without fresh passkey proof, either from a recent
+   * session or from the standing session that initiated that request. */
+  async function authorize(
+    q: Query,
+    id: string,
+    by: Authority,
+    recent = true,
+    allowRecovery = false,
+  ): Promise<{ ok: boolean; readyRecoveryId: string | null }> {
+    const { way, since, binding } = by;
+    await q("select pg_advisory_xact_lock(hashtext($1))", [`mecha auth: ways ${id}`]);
+    const isRecent = since !== null && since >= Math.floor(Date.now() / 1000) - RECENT_S;
+    let readyRecoveryId: string | null = null;
+    if (recent) {
+      if (await hasPasskey(q, id) && !freshPasskey(by)) {
+        if (!allowRecovery) return { ok: false, readyRecoveryId: null };
+        const ready = await hasReadyRecovery(q, id);
+        if (!ready) return { ok: false, readyRecoveryId: null };
+        const sameStandingSession = binding !== undefined && ready.sessionBinding !== null && ready.sessionBinding === binding;
+        if (!isRecent && !sameStandingSession) return { ok: false, readyRecoveryId: null };
+        readyRecoveryId = ready.id;
+      } else if (!isRecent) {
+        return { ok: false, readyRecoveryId: null };
+      }
+    }
+    const rows = way.kind === "passkey"
+      ? await q("select 1 from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [way.credential, id])
+      : way.kind === "provider"
+      ? await q("select 1 from mecha_auth.identity_link where issuer = $1 and sub = $2 and user_id = $3::uuid limit 1", [way.issuer, way.sub, id])
+      : way.kind === "recovery_code" && recoveryCodesEnabled
+      ? await q(
+        "select 1 from mecha_auth.recovery_code where id = $1 and user_id = $2::uuid and used_at is not null and revoked_at is null",
+        [way.codeId, id],
+      )
+      : [];
+    return { ok: rows.length === 1, readyRecoveryId };
+  }
+
+  async function authorizedBy(q: Query, id: string, by: Authority, recent = true, allowRecovery = false): Promise<boolean> {
+    return (await authorize(q, id, by, recent, allowRecovery)).ok;
+  }
+
+  let hmacKey: Promise<CryptoKey> | undefined;
+  const hashRecoveryCode = async (normalized: string): Promise<string> => {
+    hmacKey ??= (async () => {
+      const baseKey = await crypto.subtle.importKey(
+        "raw",
+        enc.encode(cfg.recovery?.codeSecret ?? secret),
+        "HKDF",
+        false,
+        ["deriveKey"],
+      );
+      return await crypto.subtle.deriveKey(
+        {
+          name: "HKDF",
+          hash: "SHA-256",
+          salt: enc.encode("mecha-auth:recovery-code-salt:v1"),
+          info: enc.encode("mecha-auth:recovery-code-hmac:v1"),
+        },
+        baseKey,
+        { name: "HMAC", hash: "SHA-256", length: 256 },
+        false,
+        ["sign"],
+      );
+    })();
+    const sig = await crypto.subtle.sign("HMAC", await hmacKey, enc.encode("recovery-code:" + normalized));
+    return encodeBase64Url(new Uint8Array(sig));
+  };
+
+  async function buildNotification(
+    q: Query,
+    userId: string,
+    eventType: SecurityEventType,
+    ssfType: typeof CAEP_CREDENTIAL_CHANGE | typeof RISC_RECOVERY_CHANGED,
+    actorWay: Way | null,
+    detail: Record<string, unknown> = {},
+    cancelToken?: string,
+    precomputedRecipients?: NotificationRecipient[],
+    fixedId?: string,
+  ): Promise<SecurityNotification> {
+    const id = fixedId ?? randomToken(16);
+    const createdAtSeconds = now();
+    const recipients = precomputedRecipients ?? selectRecipients(
+      (await q(
+        `select provider, issuer, sub, email from mecha_auth.identity_link
+           where user_id = $1::uuid order by created_at, provider`,
+        [userId],
+      )).map((r) => ({
+        provider: r.provider as string,
+        issuer: r.issuer as string,
+        sub: r.sub as string,
+        email: (r.email as string | null) ?? null,
+      })),
+      actorWay,
+    );
+    return {
+      id,
+      userId,
+      eventType,
+      ssfType,
+      actorWay,
+      detail,
+      recipients,
+      ...(cancelToken ? { cancelToken } : {}),
+      set: buildSecurityEventToken(STACK_ISSUER, { id, userId, eventType, ssfType, detail, createdAtSeconds }),
+      createdAt: new Date(createdAtSeconds * 1000).toISOString(),
+    };
+  }
+
+  async function recordEvent(
+    q: Query,
+    userId: string,
+    eventType: SecurityEventType,
+    ssfType: typeof CAEP_CREDENTIAL_CHANGE | typeof RISC_RECOVERY_CHANGED,
+    actorWay: Way | null,
+    detail: Record<string, unknown> = {},
+    cancelToken?: string,
+    precomputedRecipients?: NotificationRecipient[],
+    notified = false,
+    fixedId?: string,
+  ): Promise<SecurityNotification> {
+    const notification = await buildNotification(
+      q,
+      userId,
+      eventType,
+      ssfType,
+      actorWay,
+      detail,
+      cancelToken,
+      precomputedRecipients,
+      fixedId,
+    );
+    await q(
+      `insert into mecha_auth.security_event (id, user_id, event_type, ssf_type, actor_way, detail, notified_at)
+         values ($1, $2::uuid, $3, $4, $5::text::jsonb, $6::text::jsonb, case when $7 then now() else null end)`,
+      [
+        notification.id,
+        userId,
+        eventType,
+        ssfType,
+        actorWay ? JSON.stringify(actorWay) : null,
+        JSON.stringify(detail),
+        notified,
+      ],
+    );
+    return notification;
+  }
+
+  async function completeRecovery(
+    q: Query,
+    userId: string,
+    recoveryId: string | null,
+    actorWay: Way | null,
+    events: SecurityNotification[],
+  ): Promise<void> {
+    if (!recoveryId) return;
+    const [done] = await q(
+      `update mecha_auth.pending_recovery set completed_at = now()
+         where id = $1 and user_id = $2::uuid and cancelled_at is null and completed_at is null and expired_at is null
+         returning id`,
+      [recoveryId, userId],
+    );
+    if (done) {
+      events.push(await recordEvent(q, userId, "recovery_completed", RISC_RECOVERY_CHANGED, actorWay, { recoveryId }));
+    }
+  }
+
+  async function dispatchNotifications(events: SecurityNotification[]): Promise<boolean> {
+    const notify = cfg.recovery?.onSecurityEvent;
+    if (!notify || events.length === 0) return false;
+    let allNotified = true;
+    for (const event of events) {
+      let sent = false;
+      try {
+        await notify(event);
+        sent = true;
+      } catch (err) {
+        allNotified = false;
+        const msg = err instanceof Error ? err.message : String(err);
+        cfg.log?.(`security notification ${event.id} (${event.eventType}) delivery failed: ${msg}`);
+      }
+      if (sent) {
+        await db.query(`update mecha_auth.security_event set notified_at = now() where id = $1`, [event.id]);
+      }
+    }
+    return allNotified;
+  }
 
   /** A session for `user`, signed in as `proof` says, until `exp`, issued as
    * the stack (the database floor acts only on the stack's tokens). */
@@ -236,10 +528,12 @@ export function authCore(cfg: AuthCoreConfig) {
         throw new Error("could not allocate identity");
       });
     },
-    addTo(p: Profile, owner: string, by: Authority) {
-      return db.tx(async (q) => {
+    async addTo(p: Profile, owner: string, by: Authority) {
+      const events: SecurityNotification[] = [];
+      const outcome = await db.tx(async (q) => {
         await q("select pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([p.issuer, p.sub])]);
-        if (!(await authorizedBy(q, owner, by))) return "revoked";
+        const authz = await authorize(q, owner, by, true, true);
+        if (!authz.ok) return "revoked";
         const [existing] = await q(
           `select provider, user_id from mecha_auth.identity_link
              where issuer = $1 and sub = $2
@@ -263,8 +557,16 @@ export function authCore(cfg: AuthCoreConfig) {
              values ($1, $2, $3, $4::uuid, $5, $6, $7)`,
           [p.provider, p.issuer, p.sub, owner, p.name, p.picture, p.email],
         );
+        events.push(await recordEvent(q, owner, "credential_added", CAEP_CREDENTIAL_CHANGE, by.way, {
+          credentialType: "oidc",
+          provider: p.provider,
+          issuer: p.issuer,
+        }));
+        await completeRecovery(q, owner, authz.readyRecoveryId, by.way, events);
         return "added";
       });
+      await dispatchNotifications(events);
+      return outcome;
     },
     async handleOf(provider: string, issuer: string, sub: string, id: string) {
       return await db.tx(async (q) => {
@@ -290,7 +592,7 @@ export function authCore(cfg: AuthCoreConfig) {
   const providerStands = providerStill(cfg.providers, links);
 
   /** The account a way still signs in: its passkey still the account's, its
-   * provider's link still there, its guest still a guest. */
+   * provider's link still there, its used recovery code unrevoked, its guest still a guest. */
   async function still(way: Way, sub: string): Promise<User | null> {
     if (way.kind === "provider") return await providerStands(way, sub);
     return await db.tx(async (q) => {
@@ -299,6 +601,15 @@ export function authCore(cfg: AuthCoreConfig) {
           `select u.handle from mecha_auth.webauthn_credential c join app_user u on u.id = c.user_id
              where c.id = $1 and c.user_id = $2::uuid`,
           [way.credential, sub],
+        );
+        return u ? { id: sub, handle: u.handle as string } : null;
+      }
+      if (way.kind === "recovery_code") {
+        if (!recoveryCodesEnabled) return null;
+        const [u] = await q(
+          `select u.handle from mecha_auth.recovery_code c join app_user u on u.id = c.user_id
+             where c.id = $1 and c.user_id = $2::uuid and c.used_at is not null and c.revoked_at is null`,
+          [way.codeId, sub],
         );
         return u ? { id: sub, handle: u.handle as string } : null;
       }
@@ -318,17 +629,33 @@ export function authCore(cfg: AuthCoreConfig) {
   // within RECENT_S, so a session left open is no way to add a way in.
 
   type Owner = { user: User; way: Way; since: number | null; binding: string; proof: Proof };
-  async function owner(req: Request, recent: boolean, guestStatus = 403): Promise<Owner | Response> {
+  async function owner(req: Request, recent: boolean, guestStatus = 403, allowRecovery = false): Promise<Owner | Response> {
     const origin = req.headers.get("origin");
     if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
     const own = await device.current(req);
     if (own === null) return jsonError(401, "not signed in");
     if (own.way.kind === "guest") return jsonError(guestStatus, "a guest's ways in are signing in");
-    if (recent && (own.since === null || own.since < now() - RECENT_S)) {
-      return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
-    }
-    if (recent && await hasPasskey(db.query, own.user.id) && !freshPasskey(own)) {
-      return json(401, { error: "insufficient_user_authentication", acr_values: "phr", max_age: RECENT_S });
+    if (recent) {
+      const isRecent = own.since !== null && own.since >= now() - RECENT_S;
+      if (await hasPasskey(db.query, own.user.id) && !freshPasskey(own)) {
+        if (!allowRecovery) {
+          return json(401, isRecent
+            ? { error: "insufficient_user_authentication", acr_values: "phr", max_age: RECENT_S }
+            : { error: "insufficient_user_authentication", max_age: RECENT_S });
+        }
+        const ready = await hasReadyRecovery(db.query, own.user.id);
+        if (!ready) {
+          return json(401, isRecent
+            ? { error: "insufficient_user_authentication", acr_values: "phr", max_age: RECENT_S }
+            : { error: "insufficient_user_authentication", max_age: RECENT_S });
+        }
+        const sameStandingSession = ready.sessionBinding !== null && ready.sessionBinding === own.binding;
+        if (!isRecent && !sameStandingSession) {
+          return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
+        }
+      } else if (!isRecent) {
+        return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
+      }
     }
     return own;
   }
@@ -361,24 +688,113 @@ export function authCore(cfg: AuthCoreConfig) {
     : way.kind === "provider" && way.issuer === listed.issuer && way.sub === listed.sub;
 
   /** The account's ways in, which one this device came in by, whether a
-   * change needs a sign-in first, and whether to ask to set up recovery: an
-   * account whose one way in is all it has, that had an external effect
-   * before this sign-in, unless Not now put the question off. */
+   * change needs a sign-in first, recovery codes/pending delayed recovery,
+   * and whether to ask to set up recovery: an account whose one way in is all
+   * it has, that had an external effect before this sign-in, unless Not now put
+   * the question off. */
   async function ways(req: Request): Promise<Response> {
     const own = await owner(req, false);
     if (own instanceof Response) return own;
-    const listed = await db.tx((q) => waysOf(q, own.user.id));
+    const state = await db.tx(async (q) => {
+      const listed = await waysOf(q, own.user.id);
+      const [codes] = await q(
+        `select count(*) filter (where used_at is null)::int as remaining,
+                count(*) filter (where batch_id = (
+                  select batch_id from mecha_auth.recovery_code
+                   where user_id = $1::uuid and revoked_at is null
+                   order by (used_at is null) desc, created_at desc limit 1
+                ))::int as total,
+                max(created_at) as created_at
+           from mecha_auth.recovery_code
+          where user_id = $1::uuid and revoked_at is null`,
+        [own.user.id],
+      );
+      await expirePendingRecovery(q, own.user.id);
+      const [pending] = await q(
+        `select p.id, p.requested_by, p.session_binding, p.ready_at, p.expires_at,
+                (p.ready_at <= now()) as ready, p.created_at
+           from mecha_auth.pending_recovery p
+          where p.user_id = $1::uuid and p.cancelled_at is null and p.completed_at is null
+            and p.expired_at is null and p.notified_at is not null and p.expires_at > now()
+          order by p.created_at desc limit 1`,
+        [own.user.id],
+      );
+      const recentEvents = await q(
+        `select id, event_type, ssf_type, created_at
+           from mecha_auth.security_event
+          where user_id = $1::uuid
+          order by created_at desc limit 5`,
+        [own.user.id],
+      );
+      const [r] = await q(
+        `select effected_at < to_timestamp($2) and (ask_after is null or ask_after <= now()) as ask
+           from mecha_auth.account_recovery where user_id = $1::uuid`,
+        [own.user.id, own.since ?? 0],
+      );
+      return { listed, codes, pending, recentEvents, r };
+    });
+    const { listed, codes, pending, recentEvents, r } = state;
     // A provider this deployment no longer signs in by is no way back in.
     const usable = listed.filter((w) => w.kind === "passkey" || Object.values(cfg.providers).some((p) => p.issuer === w.issuer));
-    const [r] = await db.query(
-      `select effected_at < to_timestamp($2) and (ask_after is null or ask_after <= now()) as ask
-         from mecha_auth.account_recovery where user_id = $1::uuid`,
-      [own.user.id, own.since ?? 0],
+    const remaining = recoveryCodesEnabled ? Number(codes?.remaining ?? 0) : 0;
+    const total = recoveryCodesEnabled ? Number(codes?.total ?? 0) : 0;
+    const passkeyCount = listed.filter((w) => w.kind === "passkey").length;
+    const hasPasskeyWay = passkeyCount > 0;
+    const notifierConfigured = Boolean(cfg.recovery?.onSecurityEvent);
+    const providerLinks = listed.filter((w): w is Extract<Listed, { kind: "provider" }> => w.kind === "provider");
+    const fallbackWays: Way[] = [
+      ...usable
+        .filter((w): w is Extract<Listed, { kind: "provider" }> => w.kind === "provider")
+        .map((w): Way => ({ kind: "provider", provider: w.provider, issuer: w.issuer, sub: w.sub })),
+      ...(remaining > 0 ? [{ kind: "recovery_code" as const, codeId: "" }] : []),
+    ];
+    const hasDelayedRecoveryPath = recoveryEnabled && notifierConfigured &&
+      fallbackWays.some((way) => selectRecipients(providerLinks, way).some((rec) => rec.independent));
+    const canRestoreLostPasskey = passkeyCount >= 2 || hasDelayedRecoveryPath;
+    const recoverable = passkeyCount === 0
+      ? usable.length >= 2 || remaining > 0
+      : (recoveryEnabled ? canRestoreLostPasskey : usable.length >= 2);
+    const recoveryPrerequisite = recoveryEnabled && passkeyCount === 1 && fallbackWays.length > 0 && !canRestoreLostPasskey
+      ? (notifierConfigured ? "contact" : "notifier")
+      : null;
+    const recentOk = own.since !== null && own.since >= now() - RECENT_S;
+    const activePending = recoveryEnabled ? pending : null;
+    const pendingReady = Boolean(activePending?.ready);
+    const sameRecoverySession = Boolean(
+      activePending && activePending.session_binding !== null && activePending.session_binding === own.binding,
     );
+    const hasIndependentChannel = notifierConfigured &&
+      selectRecipients(providerLinks, own.way).some((rec) => rec.independent);
     return json(200, {
       ways: listed.map((w) => ({ ...w, current: isWay(w, own.way) })),
-      recent: own.since !== null && own.since >= now() - RECENT_S && (!listed.some((w) => w.kind === "passkey") || freshPasskey(own)),
-      recovery: usable.length < 2 && own.since !== null && r?.ask === true,
+      recent: (recentOk && (!hasPasskeyWay || freshPasskey(own))) ||
+        (pendingReady && (recentOk || sameRecoverySession)),
+      recovery: !recoverable && own.since !== null && r?.ask === true,
+      recoverable,
+      recoveryPrerequisite,
+      canRequestRecovery: recoveryEnabled && recentOk && hasPasskeyWay && !freshPasskey(own) && !activePending && hasIndependentChannel,
+      recoveryCodes: {
+        enabled: recoveryCodesEnabled,
+        remaining,
+        total,
+        createdAt: recoveryCodesEnabled && codes?.created_at ? new Date(codes.created_at as string).toISOString() : null,
+      },
+      pendingRecovery: activePending
+        ? {
+          id: activePending.id as string,
+          requestedBy: activePending.requested_by as Way,
+          readyAt: new Date(activePending.ready_at as string).toISOString(),
+          expiresAt: new Date(activePending.expires_at as string).toISOString(),
+          ready: pendingReady,
+          createdAt: new Date(activePending.created_at as string).toISOString(),
+        }
+        : null,
+      events: recentEvents.map((e) => ({
+        id: e.id as string,
+        eventType: e.event_type as string,
+        ssfType: e.ssf_type as string,
+        createdAt: new Date(e.created_at as string).toISOString(),
+      })),
     });
   }
 
@@ -386,12 +802,14 @@ export function authCore(cfg: AuthCoreConfig) {
    * by: signing in by another removes it. Every session that came in by it
    * ends at its next exchange (still). */
   async function removeWay(req: Request): Promise<Response> {
-    const own = await owner(req, true);
+    const own = await owner(req, true, 403, true);
     if (own instanceof Response) return own;
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
+    const events: SecurityNotification[] = [];
     const outcome = await db.tx(async (q) => {
-      if (!(await authorizedBy(q, own.user.id, own))) return "revoked";
+      const authz = await authorize(q, own.user.id, own, true, true);
+      if (!authz.ok) return "revoked";
       const listed = await waysOf(q, own.user.id);
       const target = listed.find((w) =>
         w.kind === "passkey" ? body.kind === "passkey" && body.id === w.id
@@ -399,7 +817,10 @@ export function authCore(cfg: AuthCoreConfig) {
       );
       if (target === undefined) return "none";
       if (isWay(target, own.way)) return "current";
-      if (listed.length < 2) return "last";
+      const remainingUsable = listed.filter((w) =>
+        w !== target && (w.kind === "passkey" || Object.values(cfg.providers).some((p) => p.issuer === w.issuer))
+      );
+      if (remainingUsable.length === 0) return "last";
       if (target.kind === "passkey") await q("delete from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [target.id, own.user.id]);
       else {
         await q(
@@ -407,13 +828,362 @@ export function authCore(cfg: AuthCoreConfig) {
           [target.issuer, target.sub, own.user.id],
         );
       }
+      events.push(
+        await recordEvent(
+          q,
+          own.user.id,
+          "credential_removed",
+          CAEP_CREDENTIAL_CHANGE,
+          own.way,
+          target.kind === "passkey"
+            ? { credentialType: "webauthn", credentialId: target.id }
+            : { credentialType: "oidc", provider: target.provider, issuer: target.issuer },
+        ),
+      );
+      await completeRecovery(q, own.user.id, authz.readyRecoveryId, own.way, events);
       return "removed";
     });
     if (outcome === "revoked") return jsonError(401, "not signed in");
     if (outcome === "none") return jsonError(404, "no such way in");
     if (outcome === "current") return jsonError(409, "the way this device signed in by");
     if (outcome === "last") return jsonError(409, "the last way in");
+    await dispatchNotifications(events);
     return json(200, { removed: true });
+  }
+
+  /** Mint a fresh batch of single-use recovery codes, revoking any previous
+   * unrevoked codes for this account. */
+  async function generateRecoveryCodes(req: Request): Promise<Response> {
+    const own = await owner(req, true, 403, true);
+    if (own instanceof Response) return own;
+    const codes = Array.from({ length: RECOVERY_CODE_COUNT }, generateRecoveryCode);
+    const hashes = await Promise.all(codes.map((c) => hashRecoveryCode(normalizeRecoveryCode(c))));
+    const batchId = crypto.randomUUID();
+    const events: SecurityNotification[] = [];
+    const createdAt = new Date().toISOString();
+    const outcome = await db.tx(async (q) => {
+      const authz = await authorize(q, own.user.id, own, true, true);
+      if (!authz.ok) return "revoked";
+      if (own.way.kind === "recovery_code") {
+        await q(
+          "update mecha_auth.recovery_code set revoked_at = now() where user_id = $1::uuid and revoked_at is null and id <> $2",
+          [own.user.id, own.way.codeId],
+        );
+      } else {
+        await q(
+          "update mecha_auth.recovery_code set revoked_at = now() where user_id = $1::uuid and revoked_at is null",
+          [own.user.id],
+        );
+      }
+      for (const hash of hashes) {
+        await q(
+          "insert into mecha_auth.recovery_code (id, user_id, batch_id, code_hash) values ($1, $2::uuid, $3::uuid, $4)",
+          [randomToken(16), own.user.id, batchId, hash],
+        );
+      }
+      events.push(
+        await recordEvent(q, own.user.id, "recovery_codes_generated", RISC_RECOVERY_CHANGED, own.way, {
+          batchId,
+          count: codes.length,
+        }),
+      );
+      await completeRecovery(q, own.user.id, authz.readyRecoveryId, own.way, events);
+      return "generated";
+    });
+    if (outcome === "revoked") return jsonError(401, "not signed in");
+    await dispatchNotifications(events);
+    return json(200, { codes, total: codes.length, remaining: codes.length, createdAt });
+  }
+
+  /** Revoke all recovery codes for this account and invalidate active
+   * recovery-code sessions on their next exchange. */
+  async function revokeRecoveryCodes(req: Request): Promise<Response> {
+    const own = await owner(req, true, 403, true);
+    if (own instanceof Response) return own;
+    const events: SecurityNotification[] = [];
+    const outcome = await db.tx(async (q) => {
+      const authz = await authorize(q, own.user.id, own, true, true);
+      if (!authz.ok) return "revoked";
+      await q(
+        "update mecha_auth.recovery_code set revoked_at = now() where user_id = $1::uuid and revoked_at is null",
+        [own.user.id],
+      );
+      events.push(await recordEvent(q, own.user.id, "recovery_codes_revoked", RISC_RECOVERY_CHANGED, own.way));
+      await completeRecovery(q, own.user.id, authz.readyRecoveryId, own.way, events);
+      return "revoked_codes";
+    });
+    if (outcome === "revoked") return jsonError(401, "not signed in");
+    await dispatchNotifications(events);
+    return json(200, { revoked: true });
+  }
+
+  /** Redeem one single-use recovery code to establish a session. Never grants
+   * `phr`/`mfa`, so an account holding a passkey still completes delayed
+   * recovery before altering ways. */
+  async function recoveryCodeSignIn(req: Request): Promise<Response> {
+    const origin = req.headers.get("origin");
+    if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
+    const subject = await subjectOf(req);
+    if (subject === "refused") return jsonError(401, "invalid token");
+    const hinted = subject.claims !== null && isGuest(subject.claims) ? subject.claims.sub as string : null;
+    const body = await readBody(req);
+    if (!body || typeof body.code !== "string") return jsonError(400, "recovery code required");
+    const normalized = normalizeRecoveryCode(body.code);
+    if (normalized.length < 8) return jsonError(401, "invalid recovery code");
+    const codeHash = await hashRecoveryCode(normalized);
+    const events: SecurityNotification[] = [];
+    const redeemed = await db.tx(async (q) => {
+      const [row] = await q(
+        `update mecha_auth.recovery_code set used_at = now()
+           where code_hash = $1 and used_at is null and revoked_at is null
+           returning id, user_id`,
+        [codeHash],
+      );
+      if (!row) return null;
+      const userId = row.user_id as string;
+      const [u] = await q("select handle from app_user where id = $1::uuid", [userId]);
+      if (!u) return null;
+      const [rem] = await q(
+        `select count(*)::int as remaining from mecha_auth.recovery_code
+           where user_id = $1::uuid and used_at is null and revoked_at is null`,
+        [userId],
+      );
+      const way: Way = { kind: "recovery_code", codeId: row.id as string };
+      const remaining = Number(rem?.remaining ?? 0);
+      events.push(await recordEvent(q, userId, "recovery_code_used", RISC_RECOVERY_CHANGED, way, { remaining }));
+      return { user: { id: userId, handle: u.handle as string }, way, remaining };
+    });
+    if (!redeemed) return jsonError(401, "invalid recovery code");
+    await dispatchNotifications(events);
+    const proof = recoveryCodeProof(now());
+    if (hinted !== null && hinted !== redeemed.user.id) {
+      const { cookies, offer } = await device.held(req, redeemed.user.id, redeemed.way, proof);
+      return json(409, { error: "login_required", user: { handle: redeemed.user.handle }, offer }, cookies);
+    }
+    return json(
+      200,
+      {
+        ...(await sessionFor(redeemed.user, proof, redeemed.way, body.refresh === true)),
+        user: redeemed.user,
+        remaining: redeemed.remaining,
+      },
+      await device.signedIn(req, redeemed.user.id, redeemed.way, proof),
+    );
+  }
+
+  /** Request delayed recovery of a strong-credential account from a recent
+   * weaker way (e.g. recovery code or OIDC provider). Reserves the single-use
+   * cancellation hash before delivering the notice so recipients can cancel
+   * even while delivery is in flight, and activates the recovery window only
+   * once delivery succeeds without an intervening cancellation. */
+  async function requestDelayedRecovery(req: Request): Promise<Response> {
+    const own = await owner(req, false);
+    if (own instanceof Response) return own;
+    if (own.since === null || own.since < now() - RECENT_S) {
+      return json(401, { error: "insufficient_user_authentication", max_age: RECENT_S });
+    }
+    const notify = cfg.recovery?.onSecurityEvent;
+    if (!notify) {
+      return jsonError(409, "delayed recovery requires a configured notification channel");
+    }
+    const recoveryId = randomToken(16);
+    const eventId = randomToken(16);
+    const cancelToken = randomToken(32);
+    const cancelHash = await sha256url(cancelToken);
+    const pre = await db.tx(async (q) => {
+      const authz = await authorize(q, own.user.id, own, false);
+      if (!authz.ok) return { error: jsonError(401, "not signed in") };
+      if (!(await hasPasskey(q, own.user.id))) return { error: jsonError(409, "no passkey to recover") };
+      if (freshPasskey(own)) return { error: jsonError(409, "already verified with passkey") };
+      const linkRows = await q(
+        `select provider, issuer, sub, email from mecha_auth.identity_link
+           where user_id = $1::uuid order by created_at, provider`,
+        [own.user.id],
+      );
+      const recipients = selectRecipients(
+        linkRows.map((r) => ({
+          provider: r.provider as string,
+          issuer: r.issuer as string,
+          sub: r.sub as string,
+          email: (r.email as string | null) ?? null,
+        })),
+        own.way,
+      );
+      if (!recipients.some((rec) => rec.independent)) {
+        return { error: jsonError(409, "delayed recovery requires an independent contactable way to cancel") };
+      }
+      await expirePendingRecovery(q, own.user.id);
+      const [active] = await q(
+        `select id from mecha_auth.pending_recovery
+           where user_id = $1::uuid and cancelled_at is null and completed_at is null and expired_at is null`,
+        [own.user.id],
+      );
+      if (active) return { error: jsonError(409, "recovery already pending") };
+      await q(
+        `insert into mecha_auth.pending_recovery
+           (id, user_id, requested_by, session_binding, cancel_token_hash, notified_at, ready_at, expires_at)
+           values ($1, $2::uuid, $3::text::jsonb, $4, $5, null, now() + make_interval(secs => $6), now() + interval '60 seconds')`,
+        [recoveryId, own.user.id, JSON.stringify(own.way), own.binding, cancelHash, delaySeconds],
+      );
+      return { recipients };
+    });
+    if ("error" in pre && pre.error) return pre.error;
+
+    const notification = await buildNotification(
+      db.query,
+      own.user.id,
+      "recovery_requested",
+      RISC_RECOVERY_CHANGED,
+      own.way,
+      { recoveryId, delaySeconds },
+      cancelToken,
+      pre.recipients,
+      eventId,
+    );
+    try {
+      await notify(notification);
+    } catch (err) {
+      await db.query(
+        `delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`,
+        [recoveryId],
+      );
+      const msg = err instanceof Error ? err.message : String(err);
+      cfg.log?.(`security notification ${eventId} (recovery_requested) delivery failed: ${msg}`);
+      return jsonError(503, "could not send recovery notification");
+    }
+
+    const notifiedIndependent = new Set(pre.recipients.filter((r) => r.independent).map((r) => r.email));
+    const outcome = await db.tx(async (q) => {
+      const authz = await authorize(q, own.user.id, own, false);
+      if (!authz.ok) {
+        await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
+        return { error: jsonError(401, "not signed in") };
+      }
+      if (!(await hasPasskey(q, own.user.id))) {
+        await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
+        return { error: jsonError(409, "no passkey to recover") };
+      }
+      if (freshPasskey(own)) {
+        await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
+        return { error: jsonError(409, "already verified with passkey") };
+      }
+      const currentRows = await q(
+        `select provider, issuer, sub, email from mecha_auth.identity_link
+           where user_id = $1::uuid order by created_at, provider`,
+        [own.user.id],
+      );
+      const currentRecipients = selectRecipients(
+        currentRows.map((r) => ({
+          provider: r.provider as string,
+          issuer: r.issuer as string,
+          sub: r.sub as string,
+          email: (r.email as string | null) ?? null,
+        })),
+        own.way,
+      );
+      if (!currentRecipients.some((rec) => rec.independent && notifiedIndependent.has(rec.email))) {
+        await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
+        return { error: jsonError(409, "delayed recovery requires an independent contactable way to cancel") };
+      }
+      const [activated] = await q(
+        `update mecha_auth.pending_recovery
+            set notified_at = now(),
+                ready_at = now() + make_interval(secs => $2),
+                expires_at = now() + make_interval(secs => $3)
+          where id = $1 and notified_at is null and cancelled_at is null and completed_at is null and expired_at is null
+          returning id, ready_at, expires_at, (ready_at <= now()) as ready`,
+        [recoveryId, delaySeconds, delaySeconds + windowSeconds],
+      );
+      if (!activated) return { error: jsonError(409, "recovery was cancelled") };
+      await recordEvent(
+        q,
+        own.user.id,
+        "recovery_requested",
+        RISC_RECOVERY_CHANGED,
+        own.way,
+        { recoveryId, delaySeconds },
+        cancelToken,
+        pre.recipients,
+        true,
+        eventId,
+      );
+      return {
+        id: activated.id as string,
+        readyAt: new Date(activated.ready_at as string).toISOString(),
+        expiresAt: new Date(activated.expires_at as string).toISOString(),
+        ready: Boolean(activated.ready),
+      };
+    });
+    if ("error" in outcome && outcome.error) return outcome.error;
+    return json(201, outcome);
+  }
+
+  /** Cancel an active pending recovery via a bound notification token or any
+   * standing session for that account (even a stale one). */
+  async function cancelDelayedRecovery(req: Request): Promise<Response> {
+    const origin = req.headers.get("origin");
+    if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
+    const body = await readBody(req);
+    if (!body) return jsonError(400, "invalid json body");
+    const token = typeof body.token === "string" && body.token.length > 0 ? body.token : null;
+    const events: SecurityNotification[] = [];
+    if (token !== null) {
+      const tokenHash = await sha256url(token);
+      const cancelled = await db.tx(async (q) => {
+        const [found] = await q(
+          `select id, user_id from mecha_auth.pending_recovery
+             where cancel_token_hash = $1 and cancelled_at is null and completed_at is null
+               and expired_at is null and expires_at > now()`,
+          [tokenHash],
+        );
+        if (!found) return null;
+        await q("select pg_advisory_xact_lock(hashtext($1))", [`mecha auth: ways ${found.user_id}`]);
+        const [updated] = await q(
+          `update mecha_auth.pending_recovery
+              set cancelled_at = now(), cancelled_by = '{"kind":"token"}'::jsonb
+            where id = $1 and cancelled_at is null and completed_at is null and expired_at is null and expires_at > now()
+            returning id, user_id`,
+          [found.id],
+        );
+        if (!updated) return null;
+        events.push(
+          await recordEvent(q, updated.user_id as string, "recovery_cancelled", RISC_RECOVERY_CHANGED, null, {
+            recoveryId: updated.id,
+            via: "token",
+          }),
+        );
+        return updated.id as string;
+      });
+      if (!cancelled) return jsonError(404, "no active recovery");
+      await dispatchNotifications(events);
+      return json(200, { cancelled: true, id: cancelled });
+    }
+    const own = await owner(req, false);
+    if (own instanceof Response) return own;
+    const cancelled = await db.tx(async (q) => {
+      const authz = await authorize(q, own.user.id, own, false);
+      if (!authz.ok) return "revoked";
+      const [updated] = await q(
+        `update mecha_auth.pending_recovery
+            set cancelled_at = now(), cancelled_by = $2::text::jsonb
+          where user_id = $1::uuid and cancelled_at is null and completed_at is null
+            and expired_at is null and expires_at > now()
+          returning id`,
+        [own.user.id, JSON.stringify(own.way)],
+      );
+      if (!updated) return null;
+      events.push(
+        await recordEvent(q, own.user.id, "recovery_cancelled", RISC_RECOVERY_CHANGED, own.way, {
+          recoveryId: updated.id,
+          via: "session",
+        }),
+      );
+      return updated.id as string;
+    });
+    if (cancelled === "revoked") return jsonError(401, "not signed in");
+    if (!cancelled) return jsonError(404, "no active recovery");
+    await dispatchNotifications(events);
+    return json(200, { cancelled: true, id: cancelled });
   }
 
   /** Not now: asked again after a day, two, four, … up to LATER_MAX_DAYS. */
@@ -432,7 +1202,7 @@ export function authCore(cfg: AuthCoreConfig) {
   /** A passkey's creation options for the account, its own passkeys
    * excluded so an authenticator holding one makes no second. */
   async function addPasskeyStart(req: Request): Promise<Response> {
-    const own = await owner(req, true);
+    const own = await owner(req, true, 403, true);
     if (own instanceof Response) return own;
     const held = await db.query("select id from mecha_auth.webauthn_credential where user_id = $1::uuid", [own.user.id]);
     const rpId = cfg.rpId(req);
@@ -450,7 +1220,7 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function addPasskeyVerify(req: Request): Promise<Response> {
-    const own = await owner(req, true);
+    const own = await owner(req, true, 403, true);
     if (own instanceof Response) return own;
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
@@ -472,25 +1242,35 @@ export function authCore(cfg: AuthCoreConfig) {
     }
     if (!verification.verified || !verification.registrationInfo) return jsonError(401, "registration verification failed");
     const { credentialID, credentialPublicKey, counter } = verification.registrationInfo;
+    const events: SecurityNotification[] = [];
     const made = await db.tx(async (q) => {
       if (!(await spend(q, st.challenge as string, st.exp as number))) return "replayed";
-      if (!(await authorizedBy(q, own.user.id, own))) return "revoked";
+      const authz = await authorize(q, own.user.id, own, true, true);
+      if (!authz.ok) return "revoked";
       await q(
         "insert into mecha_auth.webauthn_credential (id, user_id, public_key, counter) values ($1, $2::uuid, $3::bytea, $4)",
         [credentialID, own.user.id, credentialPublicKey, counter],
       );
+      events.push(
+        await recordEvent(q, own.user.id, "credential_added", CAEP_CREDENTIAL_CHANGE, own.way, {
+          credentialType: "webauthn",
+          credentialId: credentialID,
+        }),
+      );
+      await completeRecovery(q, own.user.id, authz.readyRecoveryId, own.way, events);
       return "made";
     });
     if (made === "replayed") return jsonError(401, "registration verification failed");
     if (made === "revoked") return jsonError(401, "not signed in");
+    await dispatchNotifications(events);
     return json(200, { added: true, passkey: passkeyOf(req, own.user.id) });
   }
 
   /** The account a provider's way is added to, and the way that authorizes
    * it (oidc.ts). */
   async function adding(req: Request): Promise<{ owner: string } & Authority | Response> {
-    const own = await owner(req, true);
-    return own instanceof Response ? own : { owner: own.user.id, way: own.way, since: own.since, proof: own.proof };
+    const own = await owner(req, true, 403, true);
+    return own instanceof Response ? own : { owner: own.user.id, way: own.way, since: own.since, proof: own.proof, binding: own.binding };
   }
 
   // --- Refresh tokens: a native host's renewal ----------------------------
@@ -708,13 +1488,20 @@ export function authCore(cfg: AuthCoreConfig) {
     if (own instanceof Response) return own;
     const facts = await adminFacts(db.query, own.user.id);
     if (!facts.eligible || (facts.enrolled && !facts.member)) return jsonError(403, "not an app administrator");
-    return json(200, { enrolled: facts.enrolled && facts.member, passkey: facts.passkey, recent: freshPasskey(own), setupRecent: own.since !== null && own.since >= now() - RECENT_S });
+    return json(200, {
+      enrolled: facts.enrolled && facts.member,
+      passkey: facts.passkey,
+      recent: freshPasskey(own),
+      setupRecent: own.way.kind !== "recovery_code" && own.since !== null && own.since >= now() - RECENT_S,
+    });
   }
   async function adminEnter(req: Request): Promise<Response> {
     if (!admin) return jsonError(404, "Admin is not configured");
     const own = await owner(req, true);
     if (own instanceof Response) return own;
+    if (own.way.kind === "recovery_code") return jsonError(403, "Admin enrollment refused");
     const admitted = await db.tx(async (q) => {
+      if (own.way.kind === "recovery_code") return false;
       if (!(await authorizedBy(q, own.user.id, own))) return false;
       const facts = await adminFacts(q, own.user.id);
       if (!facts.eligible || (facts.enrolled && !facts.member)) return false;
@@ -1030,6 +1817,19 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/ways/later": later,
     "POST /auth/ways/passkey": addPasskeyStart,
     "POST /auth/ways/passkey/verify": addPasskeyVerify,
+    ...(recoveryCodesEnabled
+      ? {
+        "POST /auth/ways/recovery-codes": generateRecoveryCodes,
+        "POST /auth/ways/recovery-codes/revoke": revokeRecoveryCodes,
+        "POST /auth/recovery/code": recoveryCodeSignIn,
+      }
+      : {}),
+    ...(recoveryEnabled
+      ? {
+        "POST /auth/recovery/request": requestDelayedRecovery,
+        "POST /auth/recovery/cancel": cancelDelayedRecovery,
+      }
+      : {}),
   };
 
   return {

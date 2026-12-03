@@ -758,6 +758,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// so it signs in by what needs no one else. A provider signs a person
 		// in, so it presupposes `auth`.
 		admin?: {emails: [...string], membership: {table: string, group: string, user: string}}
+		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
 			google?:                                    _#SignInProvider & {_name: "google"}
@@ -1361,6 +1362,13 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						env: {
 							DATABASE_URL:              databaseUrlEnv
 							if X.capabilities.admin != _|_ {ADMIN_POLICY: json.Marshal(X.capabilities.admin)}
+							if X.capabilities.recovery != _|_ {
+								AUTH_RECOVERY_DELAY_S:  "\(X.capabilities.recovery.delaySeconds)"
+								AUTH_RECOVERY_CODES:    "\(X.capabilities.recovery.codes)"
+								SECURITY_NOTIFY_URL:    "${SECURITY_NOTIFY_URL:-}"
+								SECURITY_NOTIFY_SECRET: "${SECURITY_NOTIFY_SECRET:-}"
+								RECOVERY_CODE_SECRET:   "${RECOVERY_CODE_SECRET:-}"
+							}
 							AUTH_STATEMENT_TIMEOUT_MS: "\(X.meta.bounds.authStatementMs)"
 							PGRST_JWT_SECRET:          jwtSecret
 							WEBAUTHN_RP_ID:            "${WEBAUTHN_RP_ID:-localhost}"

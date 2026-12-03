@@ -22,7 +22,10 @@ export type AuthTable =
   | "auth_native_ticket"
   | "auth_refresh_token"
   | "account_recovery"
-  | "admin_enrollment";
+  | "admin_enrollment"
+  | "recovery_code"
+  | "pending_recovery"
+  | "security_event";
 
 export const AUTH_TABLES: AuthTable[] = [
   "webauthn_credential",
@@ -32,6 +35,9 @@ export const AUTH_TABLES: AuthTable[] = [
   "auth_refresh_token",
   "account_recovery",
   "admin_enrollment",
+  "recovery_code",
+  "pending_recovery",
+  "security_event",
 ];
 
 // Only tables that existed in public before mecha_auth keep a compatibility view.
@@ -90,6 +96,37 @@ const columns: Record<AuthTable, string> = {
     effected_at timestamptz,
     declines int not null default 0,
     ask_after timestamptz`,
+  recovery_code: `
+    id text primary key,
+    user_id uuid not null references public.app_user(id) on delete cascade,
+    batch_id uuid not null,
+    code_hash text not null unique,
+    created_at timestamptz not null default now(),
+    used_at timestamptz,
+    revoked_at timestamptz`,
+  pending_recovery: `
+    id text primary key,
+    user_id uuid not null references public.app_user(id) on delete cascade,
+    requested_by jsonb not null,
+    session_binding text,
+    cancel_token_hash text not null,
+    notified_at timestamptz,
+    ready_at timestamptz not null,
+    expires_at timestamptz not null,
+    cancelled_at timestamptz,
+    cancelled_by jsonb,
+    completed_at timestamptz,
+    expired_at timestamptz,
+    created_at timestamptz not null default now()`,
+  security_event: `
+    id text primary key,
+    user_id uuid not null references public.app_user(id) on delete cascade,
+    event_type text not null,
+    ssf_type text not null,
+    actor_way jsonb,
+    detail jsonb not null default '{}'::jsonb,
+    created_at timestamptz not null default now(),
+    notified_at timestamptz`,
 };
 
 const list = (tables: AuthTable[]) => `ARRAY[${tables.map((t) => `'${t}'`).join(", ")}]::text[]`;
@@ -108,21 +145,38 @@ ALTER TABLE mecha_auth.webauthn_credential ALTER COLUMN created_at SET DEFAULT n
 ALTER TABLE mecha_auth.auth_refresh_token ADD COLUMN IF NOT EXISTS proof jsonb,
   ADD COLUMN IF NOT EXISTS way jsonb;
 ALTER TABLE mecha_auth.auth_native_ticket ADD COLUMN IF NOT EXISTS proof jsonb,
-  ADD COLUMN IF NOT EXISTS held boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS sub text;`;
+  ADD COLUMN IF NOT EXISTS held boolean NOT NULL DEFAULT false, ADD COLUMN IF NOT EXISTS sub text;
+ALTER TABLE mecha_auth.pending_recovery ADD COLUMN IF NOT EXISTS session_binding text,
+  ADD COLUMN IF NOT EXISTS notified_at timestamptz;`;
 
-/** Makes mecha_auth and the tables in it, moving any an earlier release left in public. */
+/** Makes mecha_auth and the tables in it, moving any historical ones an earlier release left in public. */
 export function prepareAuthTables(tables: AuthTable[] = AUTH_TABLES): string {
-  const indexes = tables.includes("auth_refresh_token")
-    ? `
+  const legacyTables = tables.filter((t) => LEGACY_PUBLIC_TABLES.includes(t));
+  const parts: string[] = [];
+  if (tables.includes("auth_refresh_token")) {
+    parts.push(`
 CREATE INDEX IF NOT EXISTS auth_refresh_token_family_idx ON mecha_auth.auth_refresh_token (family_id);
-CREATE INDEX IF NOT EXISTS auth_refresh_token_user_idx ON mecha_auth.auth_refresh_token (user_id);`
-    : "";
+CREATE INDEX IF NOT EXISTS auth_refresh_token_user_idx ON mecha_auth.auth_refresh_token (user_id);`);
+  }
+  if (tables.includes("recovery_code")) {
+    parts.push(`
+CREATE INDEX IF NOT EXISTS recovery_code_user_idx ON mecha_auth.recovery_code (user_id) WHERE used_at IS NULL AND revoked_at IS NULL;`);
+  }
+  if (tables.includes("pending_recovery")) {
+    parts.push(`
+CREATE UNIQUE INDEX IF NOT EXISTS pending_recovery_active_user_idx ON mecha_auth.pending_recovery (user_id) WHERE cancelled_at IS NULL AND completed_at IS NULL AND expired_at IS NULL;`);
+  }
+  if (tables.includes("security_event")) {
+    parts.push(`
+CREATE INDEX IF NOT EXISTS security_event_user_idx ON mecha_auth.security_event (user_id, created_at DESC);`);
+  }
+  const indexes = parts.join("");
   return `
 DO $auth$
 DECLARE t text; kind "char";
 BEGIN
   CREATE SCHEMA IF NOT EXISTS mecha_auth;
-  FOREACH t IN ARRAY ${list(tables)} LOOP
+  FOREACH t IN ARRAY ${list(legacyTables)} LOOP
     SELECT c.relkind INTO kind FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
       WHERE n.nspname = 'public' AND c.relname = t;
     IF kind = 'r' THEN

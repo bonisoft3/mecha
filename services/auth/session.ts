@@ -31,6 +31,7 @@ export type Way =
   /** The subject too: a link removed and another of the provider added in
    * its place is no way back for the removed subject's sessions. */
   | { kind: "provider"; provider: string; issuer: string; sub: string }
+  | { kind: "recovery_code"; codeId: string }
   | { kind: "guest" };
 
 /** The person as the app shows them. */

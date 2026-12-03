@@ -9,7 +9,7 @@
 // /electric/v1/shape.
 import type { PGlite } from '@electric-sql/pglite'
 import { createRestHandler, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
-import { type AdminPolicy, type AuthDb, authCore, type Row } from '../../../services/auth/core.ts'
+import { type AdminPolicy, type AuthDb, authCore, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
 import {
   androidOrigins,
   isSession,
@@ -48,6 +48,7 @@ export interface EdgeClusterConfig {
   nativeSchemes?: string | readonly string[]
   providers?: Record<string, Provider>
   fetcher?: typeof fetch
+  recovery?: RecoveryConfig
 }
 
 export interface EdgeCluster {
@@ -209,11 +210,13 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   // Before the cluster answers anything: an earlier release's table in public
   // moves, and the grants are taken back, where the cluster keeps auth tables.
   // One that has none makes its tables at the first ceremony.
+  let hadAuth = false
   {
     const { rows: [held] } = await db.query<{ auth: boolean }>(
       `SELECT to_regclass('public.webauthn_credential') IS NOT NULL OR to_regclass('public.identity_link') IS NOT NULL OR to_regnamespace('mecha_auth') IS NOT NULL AS auth`,
     )
-    if (held.auth) await ensureAuthTables()
+    hadAuth = held.auth
+    if (hadAuth) await ensureAuthTables()
   }
 
   // Anonymous rendering needs no change stream. Install its triggers before
@@ -307,6 +310,8 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     providers: cfg.providers ?? {},
     nativeSchemes: allowedNativeSchemes,
     fetcher: cfg.fetcher,
+    recovery: cfg.recovery,
+    log: cfg.log,
   })
 
   /** A session's subject while its account is there: a token outlives its

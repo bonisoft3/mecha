@@ -154,6 +154,15 @@ function memory(): Links & { users: Map<string, User & { name: string | null; em
       const hit = [...users.entries()].find(([k, u]) => u.id === id && k === `${provider}:${issuer}:${sub}`);
       return Promise.resolve(hit ? { handle: hit[1].handle, name: hit[1].name, email: hit[1].email } : null);
     },
+    syncFor(p, owner) {
+      const hit = [...users.entries()].find(([k, u]) => u.id === owner && k.endsWith(`:${p.issuer}:${p.sub}`));
+      if (!hit) return Promise.resolve({ ok: false });
+      const previousEmail = hit[1].email;
+      const emailChanged = (previousEmail?.toLowerCase() ?? null) !== (p.email?.toLowerCase() ?? null);
+      hit[1].name = p.name;
+      hit[1].email = p.email;
+      return Promise.resolve({ ok: true, emailChanged, previousEmail });
+    },
   };
 }
 
@@ -165,6 +174,7 @@ const BROKERED: Record<string, string> = {
   OIDC_GOOGLE_CLIENT_ID: "origin",
   OIDC_GOOGLE_SCOPE: "openid",
   OIDC_GOOGLE_AUTHORIZE_PARAMS: "provider=google",
+  OIDC_GOOGLE_BROKERED: "true",
 };
 
 /** The device session over these providers' links: a provider's way alone. */
@@ -180,7 +190,7 @@ const deviceFor = (providers: Record<string, Provider>, links: Links, origin = O
 
 const ON: Identity = { providers: ["google"] };
 
-async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"], identity = ON) {
+async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"], identity = ON, sessionOwner?: Config["sessionOwner"]) {
   const providers = providersFrom((name) => env[name], identity);
   const issuer = env.OIDC_GOOGLE_ISSUER ?? "https://accounts.google.com";
   const brokered = issuer !== "https://accounts.google.com";
@@ -190,7 +200,7 @@ async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: C
       : { issuer: "https://accounts.google.com", iss: "accounts.google.com", alg: "RS256", secret: "shh" },
   );
   const device = deviceFor(providers, links, origin);
-  const routes = oidc({ secret: SECRET, origin: () => origin, providers, links, device, fetcher: idp.fetcher as typeof fetch, adding });
+  const routes = oidc({ secret: SECRET, origin: () => origin, providers, links, device, fetcher: idp.fetcher as typeof fetch, adding, sessionOwner });
   const serve = async (req: Request) => {
     const res = routes(req) ?? device.route(req);
     assert(res !== null, `${req.method} ${req.url} is not a route`);
@@ -540,6 +550,28 @@ Deno.test("a provider is configured by name, and refused at startup when it cann
   assertEquals(google.secret, "shh");
   // Google's aliases are not lent to an issuer in its place.
   assertEquals(from(BROKERED).google.issuers, ["https://broker.test"]);
+  assertEquals(from(BROKERED).google.brokered, true);
+  assertEquals(from(GOOGLE).google.brokered, false);
+  const emailDcr = providersFrom(
+    (name) => ({ OIDC_EMAIL_ISSUER: "https://id.test", OIDC_EMAIL_CLIENT_ID: "registered-uuid", OIDC_EMAIL_BROKERED: "true" })[name],
+    { providers: ["email"] },
+  ).email;
+  assertEquals([emailDcr.brokered, emailDcr.client], [true, "registered-uuid"]);
+  const emailOwnOrigin = providersFrom(
+    (name) => ({ OIDC_EMAIL_ISSUER: "https://id.test", OIDC_EMAIL_CLIENT_ID: "origin" })[name],
+    { providers: ["email"] },
+  ).email;
+  assertEquals(emailOwnOrigin.brokered, false, "client_id=origin alone does not imply brokered");
+  const stagingDcr = providersFrom(
+    (name) => ({ OIDC_EMAIL_ISSUER: "https://id.test/", OIDC_EMAIL_CLIENT_ID: "registered-uuid" })[name],
+    { providers: ["email"], broker: "https://id.test" },
+  ).email;
+  assertEquals([stagingDcr.brokered, stagingDcr.client], [true, "registered-uuid"]);
+  assertThrows(
+    () => providersFrom((name) => ({ OIDC_EMAIL_ISSUER: "https://id.test", OIDC_EMAIL_CLIENT_ID: "c", OIDC_EMAIL_BROKERED: "yes" })[name], { providers: ["email"] }),
+    Error,
+    "OIDC_EMAIL_BROKERED is yes, not true",
+  );
   assertEquals(from({ OIDC_ACME_ISSUER: "https://id.acme.test/", OIDC_ACME_CLIENT_ID: "c" }, ["acme"]).acme.issuer, "https://id.acme.test/");
   for (const [vars, providers, why] of [
     [{}, ["google"], "OIDC_GOOGLE_CLIENT_ID is required"],
@@ -1365,4 +1397,162 @@ Deno.test("keySource configures a JWKS timeout past jose's 5s default for cold o
   );
   const resolved = await keySource(delayedFetcher(30), 500)("https://jwks.test/jwks")({ alg: "RS256", kid: "k1" }, token);
   assert(resolved instanceof CryptoKey);
+});
+
+Deno.test("Google FedCM button script passes response_type=id_token, scope, ss_domain, and unwraps JSON id_token payloads", async () => {
+  const s = await setup(CREDENTIAL, memory(), ORIGIN);
+  const res = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/button.js`));
+  assertEquals(res.status, 200);
+  const js = await res.text();
+  assert(js.includes('response_type: "id_token"'), "FedCM request includes response_type: id_token");
+  assert(js.includes('scope: "email profile openid"'), "FedCM request includes OpenID scopes");
+  assert(js.includes("ss_domain: location.origin"), "FedCM request includes ss_domain");
+  assert(js.includes("parsed?.id_token"), "FedCM token handler unwraps JSON id_token payloads");
+});
+
+Deno.test("brokered manage, reauth, and sync refresh proof and sync claims without switching accounts", async () => {
+  let activeOwner: string | null = null;
+  const sessionOwner: Config["sessionOwner"] = () =>
+    activeOwner ? Promise.resolve(activeOwner) : Promise.resolve(new Response(JSON.stringify({ error: "not signed in" }), { status: 401 }));
+
+  const direct = await setup(GOOGLE, memory(), ORIGIN, undefined, ON, sessionOwner);
+  assertEquals(direct.routes(new Request(`${ORIGIN}/auth/oidc/google/manage`)), null, "non-brokered providers expose no /manage route");
+
+  const dcrManage = await setup(
+    { OIDC_GOOGLE_ISSUER: "https://broker.test", OIDC_GOOGLE_CLIENT_ID: "registered-uuid", OIDC_GOOGLE_BROKERED: "true" },
+    memory(),
+    ORIGIN,
+    undefined,
+    { providers: ["google"] },
+    () => Promise.resolve("user-1"),
+  );
+  const dcrStart = await dcrManage.serve(new Request(`${ORIGIN}/auth/oidc/google/manage?return=/cards`));
+  assertEquals(dcrStart.status, 303);
+  const dcrAuth = new URL(dcrStart.headers.get("location")!);
+  assertEquals(dcrAuth.searchParams.get("prompt"), "none");
+  assertEquals(dcrAuth.searchParams.get("client_id"), "registered-uuid");
+
+  const brokeredIdentity: Identity = { providers: ["google"], broker: "https://broker.test" };
+  const brokerEnv = {
+    OIDC_GOOGLE_ISSUER: "https://broker.test",
+    OIDC_GOOGLE_CLIENT_ID: "registered-broker-client",
+    OIDC_GOOGLE_AUTHORIZE_PARAMS: "provider=google",
+  };
+  const s = await setup(brokerEnv, memory(), ORIGIN, undefined, brokeredIdentity, sessionOwner);
+  const unauthManage = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/manage?return=/profile`));
+  assertEquals(unauthManage.status, 401);
+
+  // Unauthenticated sync=1 redirects cleanly without starting an OAuth flow.
+  const unauthSync = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start?sync=1&return=/profile`));
+  assertEquals([unauthSync.status, unauthSync.headers.get("location")], [303, "/profile"]);
+
+  // Initial sign-in establishes link and owner.
+  const initial = await begin(s.serve, "/");
+  const initialDone = await s.serve(callback({ code: s.idp.authorize(initial.to), state: initial.to.searchParams.get("state")! }, initial.verifier));
+  assertEquals(initialDone.status, 303);
+  const userId = s.links.users.get("google:https://broker.test:alice-sub")!.id;
+  activeOwner = userId;
+
+  // /manage starts prompt=none check, then redirects to /settings with client_id, expected_email, and return_to.
+  const managed = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/manage?return=/profile`));
+  assertEquals(managed.status, 303);
+  const manageAuth = new URL(managed.headers.get("location")!);
+  assertEquals(manageAuth.searchParams.get("prompt"), "none");
+  const manageCb = await s.serve(callback({ code: s.idp.authorize(manageAuth), state: manageAuth.searchParams.get("state")! }, jar(managed)[`${STATE_COOKIE}_google`]));
+  assertEquals(manageCb.status, 303);
+  const settingsUrl = new URL(manageCb.headers.get("location")!);
+  assertEquals(`${settingsUrl.origin}${settingsUrl.pathname}`, "https://broker.test/settings");
+  assertEquals(settingsUrl.searchParams.get("client_id"), "registered-broker-client");
+  assertEquals(settingsUrl.searchParams.get("expected_email"), "alice@example.test");
+  assertEquals(settingsUrl.searchParams.get("return_to"), `${ORIGIN}/auth/oidc/google/start?sync=1&return=%2Fprofile`);
+
+  // Untrusted openid-only brokered apps (no email claim) still carry settings_hint as account_hint into /settings.
+  s.idp.bend({ sub: "alice-sub", email: undefined, email_verified: undefined, settings_hint: "opaque-hint-1" });
+  const openidManage = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/manage?return=/profile`));
+  const openidAuth = new URL(openidManage.headers.get("location")!);
+  const openidCb = await s.serve(callback({ code: s.idp.authorize(openidAuth), state: openidAuth.searchParams.get("state")! }, jar(openidManage)[`${STATE_COOKIE}_google`]));
+  assertEquals(openidCb.status, 303);
+  const openidSettingsUrl = new URL(openidCb.headers.get("location")!);
+  assertEquals(openidSettingsUrl.searchParams.get("expected_email"), null);
+  assertEquals(openidSettingsUrl.searchParams.get("account_hint"), "opaque-hint-1");
+  s.idp.bend({});
+
+  // /manage retries once with prompt=login if login_required or a wrong broker subject returns; second wrong subject fails closed (409).
+  const retryRequired = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/manage?return=/profile`));
+  const retryRequiredState = new URL(retryRequired.headers.get("location")!).searchParams.get("state")!;
+  const promptLoginRes = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/callback?error=login_required&state=${encodeURIComponent(retryRequiredState)}`, {
+    headers: { cookie: `${STATE_COOKIE}_google=${jar(retryRequired)[`${STATE_COOKIE}_google`]}` },
+  }));
+  assertEquals(promptLoginRes.status, 303);
+  const retryAuth = new URL(promptLoginRes.headers.get("location")!);
+  assertEquals(retryAuth.searchParams.get("prompt"), "login");
+  s.idp.bend({ sub: "bob-wrong-sub", email: "bob@example.test" });
+  const wrongOnRetry = await s.serve(callback({ code: s.idp.authorize(retryAuth), state: retryAuth.searchParams.get("state")! }, jar(promptLoginRes)[`${STATE_COOKIE}_google`]));
+  assertEquals(wrongOnRetry.status, 409);
+
+  // Restore Alice's sub; ?sync=1 updates email/name without requiring fresh prompt=login or switching account.
+  s.idp.bend({ sub: "alice-sub", email: "alice-new@example.test", name: "Alice Updated" });
+  const syncStart = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start?sync=1&return=/profile`));
+  assertEquals(syncStart.status, 303);
+  const syncAuth = new URL(syncStart.headers.get("location")!);
+  assertEquals(syncAuth.searchParams.get("prompt"), null);
+  const syncCb = await s.serve(callback({ code: s.idp.authorize(syncAuth), state: syncAuth.searchParams.get("state")! }, jar(syncStart)[`${STATE_COOKIE}_google`]));
+  assertEquals([syncCb.status, syncCb.headers.get("location")], [303, "/profile#ways=synced"]);
+  assertEquals(syncCb.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)), false, "passive sync=1 must not renew session freshness");
+  assertEquals(s.links.users.get("google:https://broker.test:alice-sub")?.email, "alice-new@example.test");
+  assertEquals(s.links.users.get("google:https://broker.test:alice-sub")?.name, "Alice Updated");
+
+  // POST /start with reauth ignores caller-supplied prompt=none, caps huge max_age, and refuses stale auth_time.
+  const reauthStart = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start`, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ reauth: "", prompt: "none", max_age: "9999999", acr_values: "urn:pronto:aal2", return: "/account" }),
+  }));
+  assertEquals(reauthStart.status, 303);
+  const reauthAuth = new URL(reauthStart.headers.get("location")!);
+  assertEquals(reauthAuth.searchParams.get("prompt"), "login");
+  assertEquals(reauthAuth.searchParams.get("max_age"), "60");
+  assertEquals(reauthAuth.searchParams.get("acr_values"), "urn:pronto:aal2");
+
+  // Stale auth_time -> 401 even when caller asked for huge max_age.
+  s.idp.bend({ email: "alice-new@example.test", auth_time: now() - 600, acr: "urn:pronto:aal2" });
+  const staleRes = await s.serve(callback({ code: s.idp.authorize(reauthAuth), state: reauthAuth.searchParams.get("state")! }, jar(reauthStart)[`${STATE_COOKIE}_google`]));
+  assertEquals(staleRes.status, 401);
+
+  // Wrong acr -> 401.
+  s.idp.bend({ email: "alice-new@example.test", auth_time: now(), acr: "1" });
+  const wrongAcrStart = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start`, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ reauth: "", acr_values: "urn:pronto:aal2", return: "/account" }),
+  }));
+  const wrongAcrUrl = new URL(wrongAcrStart.headers.get("location")!);
+  const wrongAcrRes = await s.serve(callback({ code: s.idp.authorize(wrongAcrUrl), state: wrongAcrUrl.searchParams.get("state")! }, jar(wrongAcrStart)[`${STATE_COOKIE}_google`]));
+  assertEquals(wrongAcrRes.status, 401);
+
+  // Different subject (attempting to switch account during reauth) -> 409.
+  s.idp.bend({ sub: "bob-sub", email: "bob@example.test", auth_time: now(), acr: "urn:pronto:aal2" });
+  const swapStart = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start`, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded" },
+    body: new URLSearchParams({ reauth: "", acr_values: "urn:pronto:aal2", return: "/account" }),
+  }));
+  const swapUrl = new URL(swapStart.headers.get("location")!);
+  const swapRes = await s.serve(callback({ code: s.idp.authorize(swapUrl), state: swapUrl.searchParams.get("state")! }, jar(swapStart)[`${STATE_COOKIE}_google`]));
+  assertEquals(swapRes.status, 409);
+
+  // Valid fresh reauth succeeds, updates claims, and sets session cookie.
+  s.idp.bend({ sub: "alice-sub", email: "alice-v2@example.test", auth_time: now(), acr: "urn:pronto:aal2" });
+  const okStart = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/start`, {
+    method: "POST",
+    headers: { origin: ORIGIN, "content-type": "application/x-www-form-urlencoded", accept: "application/json" },
+    body: new URLSearchParams({ reauth: "", acr_values: "urn:pronto:aal2", return: "/account" }),
+  }));
+  assertEquals(okStart.status, 200);
+  const { to: okTo } = await okStart.json();
+  const okUrl = new URL(okTo);
+  const okRes = await s.serve(callback({ code: s.idp.authorize(okUrl), state: okUrl.searchParams.get("state")! }, jar(okStart)[`${STATE_COOKIE}_google`]));
+  assertEquals([okRes.status, okRes.headers.get("location")], [303, "/account#ways=synced"]);
+  assert(Boolean(jar(okRes)[SESSION_COOKIE]), "reauth refreshes session cookie");
+  assertEquals(s.links.users.get("google:https://broker.test:alice-sub")?.email, "alice-v2@example.test");
 });

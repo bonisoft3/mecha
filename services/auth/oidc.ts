@@ -37,6 +37,9 @@ const PLAIN_STATE_COOKIE = "mecha_oidc_state";
 export const NONCE_COOKIE = "__Host-mecha_oidc_nonce";
 const PLAIN_NONCE_COOKIE = "mecha_oidc_nonce";
 const STATE_TTL_S = 600;
+const MAX_REAUTH_AGE_S = 60;
+const REAUTH_CLOCK_SKEW_S = 60;
+const MANAGE_RETRY_ERRORS = new Set(["login_required", "interaction_required", "consent_required"]);
 // Under the 4096 bytes a browser keeps of one cookie, attributes and all.
 const COOKIE_MAX = 4000;
 export const NATIVE_TICKET_TTL_S = 60;
@@ -79,6 +82,8 @@ export type Provider = {
    * (Google's Identity Services, FedCM where the browser has it), for the
    * client registered to the page's origins. */
   credential: boolean;
+  /** True when the deployment's identity broker stands in for this provider. */
+  brokered?: boolean;
   /** Signs in by AT Protocol's OAuth (atproto.ts), not OpenID Connect. */
   atproto: Atproto | null;
 };
@@ -110,10 +115,10 @@ export function providersFrom(env: (name: string) => string | undefined, identit
     const key = (k: string) => `OIDC_${name.toUpperCase()}_${k}`;
     const own = (k: string) => env(key(k)) || undefined;
     const broker = identity.broker;
-    const brokered = broker !== undefined && !ATPROTO_PROVIDERS.has(name) &&
+    const standIn = broker !== undefined && !ATPROTO_PROVIDERS.has(name) &&
       (own("ISSUER") === undefined || (own("CLIENT_ID") === ORIGIN_CLIENT && own("AUTHORIZE_PARAMS") === `provider=${name}`));
     const stand: Record<string, string> = { ISSUER: broker ?? "", CLIENT_ID: ORIGIN_CLIENT, SCOPE: "openid profile email", AUTHORIZE_PARAMS: `provider=${name}` };
-    const get = (k: string) => brokered ? stand[k] : own(k);
+    const get = (k: string) => standIn ? stand[k] : own(k);
     if (ATPROTO_PROVIDERS.has(name)) {
       // Its client is the origin's metadata document, so a deployment names
       // no client, and a person is no issuer's.
@@ -128,7 +133,7 @@ export function providersFrom(env: (name: string) => string | undefined, identit
       }
       providers[name] = {
         issuer: ATPROTO_ISSUER, internal: ATPROTO_ISSUER, issuers: [ATPROTO_ISSUER], client, secret: null,
-        scope: "atproto", params: {}, credential: false, atproto,
+        scope: "atproto", params: {}, credential: false, brokered: false, atproto,
       };
       continue;
     }
@@ -144,6 +149,10 @@ export function providersFrom(env: (name: string) => string | undefined, identit
     const credential = get("CREDENTIAL");
     if (credential !== undefined && credential !== "true") throw new Error(`${key("CREDENTIAL")} is ${credential}, not true`);
     if (credential !== undefined && client === ORIGIN_CLIENT) throw new Error(`${name} signs in by credential, so ${key("CLIENT_ID")} is a registered client, not ${ORIGIN_CLIENT}`);
+    const rawBrokered = get("BROKERED");
+    if (rawBrokered !== undefined && rawBrokered !== "true") throw new Error(`${key("BROKERED")} is ${rawBrokered}, not true`);
+    const isBrokered = standIn || rawBrokered === "true" ||
+      (broker !== undefined && issuer.replace(/\/$/, "") === broker.replace(/\/$/, ""));
     const params = Object.fromEntries(new URLSearchParams(get("AUTHORIZE_PARAMS") ?? ""));
     for (const p of Object.keys(params)) {
       if (RESERVED.has(p)) throw new Error(`${key("AUTHORIZE_PARAMS")} sets ${p}, which the flow sets itself`);
@@ -158,6 +167,7 @@ export function providersFrom(env: (name: string) => string | undefined, identit
       scope: get("SCOPE") ?? preset?.scope ?? "openid",
       params: { ...(configured === undefined ? preset?.params : {}), ...params },
       credential: credential !== undefined,
+      brokered: isBrokered,
       atproto: null,
     };
   }
@@ -235,6 +245,7 @@ export type Profile = {
   picture: string | null;
   email: string | null;
   proof: Proof;
+  settingsHint?: string;
 };
 /** The person as the app shows them: the handle always, the link's name and
  * email while a provider vouches for them. */
@@ -282,6 +293,9 @@ export interface Links {
   /** The user, with the link's name and email, while a link of `provider`
    * still names them. */
   handleOf(provider: string, issuer: string, sub: string, id: string): Promise<Omit<User, "id"> | null>;
+  /** Syncs updated provider claims for a subject already linked to `owner`,
+   * refusing to switch or link accounts. */
+  syncFor?(p: Profile, owner: string, by: Way): Promise<{ ok: boolean; emailChanged?: boolean; previousEmail?: string | null }>;
 }
 
 export type Config = {
@@ -301,6 +315,9 @@ export type Config = {
   /** The account a way is added to, this device's own session's, signed in
    * recently, and the way it came in by; else the refusal to answer. */
   adding?: (req: Request) => Promise<{ owner: string } & Authority | Response>;
+  /** The active signed-in account's id regardless of session age (for broker
+   * management or reauthentication); else a refusal response. */
+  sessionOwner?: (req: Request) => Promise<string | Response>;
 };
 
 /** A provider's way while it still signs `sub` in: the provider enabled
@@ -372,7 +389,18 @@ export async function verifyIdToken(
   const picture = typeof c.picture === "string" && c.picture.startsWith("https://") ? c.picture : null;
   // An address the provider has not verified is nobody's to prefill.
   const email = typeof c.email === "string" && c.email_verified === true && c.email.includes("@") ? c.email.trim().toLowerCase().slice(0, 254) : null;
-  return { provider, issuer: p.issuer, sub: c.sub, given, name, picture, email, proof: providerProof(c, Math.floor(Date.now() / 1000)) };
+  const settingsHint = typeof c.settings_hint === "string" && c.settings_hint !== "" ? c.settings_hint : undefined;
+  return {
+    provider,
+    issuer: p.issuer,
+    sub: c.sub,
+    given,
+    name,
+    picture,
+    email,
+    proof: providerProof(c, Math.floor(Date.now() / 1000)),
+    ...(settingsHint ? { settingsHint } : {}),
+  };
 }
 
 /** A same-origin path to come back to, or the root: never another origin, and
@@ -419,22 +447,69 @@ export function oidc(cfg: Config): (req: Request) => Promise<Response> | null {
   };
 
   /** Whom a start is for: the guest a POSTed start names by its token, as
-   * OpenID Connect's `id_token_hint`, or with `add` the device's account a
-   * way is added to; neither with none. */
-  type For = { guest: string | null; owner: string | null; ret: string | null };
+   * OpenID Connect's `id_token_hint`, with `add` the device's account a
+   * way is added to, or with `reauth`/`sync` the signed-in account whose proof
+   * and claims are refreshed; neither with none. */
+  type For = {
+    guest: string | null;
+    owner: string | null;
+    reauth: string | null;
+    requireFresh: boolean;
+    maxAge: number | null;
+    acrValues: string | null;
+    manage: string | null;
+    manageRetry: boolean;
+    extraParams: Record<string, string>;
+    ret: string | null;
+  };
+  const sessioning = (req: Request) => cfg.sessionOwner ? cfg.sessionOwner(req) : Promise.resolve(refuse(401, "not signed in"));
+  const owning = (req: Request) => cfg.adding ? cfg.adding(req) : Promise.resolve(refuse(404, "no way is added here"));
+
   async function startFor(req: Request): Promise<For | Response> {
-    if (req.method === "GET") return { guest: null, owner: null, ret: new URL(req.url).searchParams.get("return") };
+    if (req.method === "GET") {
+      const q = new URL(req.url).searchParams;
+      const ret = q.get("return");
+      if (q.has("sync")) {
+        const own = await sessioning(req);
+        if (own instanceof Response) return redirect(safeReturn(ret), []);
+        return { guest: null, owner: null, reauth: own, requireFresh: false, maxAge: null, acrValues: null, manage: null, manageRetry: false, extraParams: {}, ret };
+      }
+      return { guest: null, owner: null, reauth: null, requireFresh: false, maxAge: null, acrValues: null, manage: null, manageRetry: false, extraParams: {}, ret };
+    }
     const form = await req.formData();
     const r = form.get("return");
     const ret = typeof r === "string" ? r : null;
+    if (form.has("reauth")) {
+      const own = await sessioning(req);
+      if (own instanceof Response) return own;
+      const rawAcr = form.get("acr_values");
+      const acrValues = typeof rawAcr === "string" && rawAcr.trim() !== "" ? rawAcr.trim() : null;
+      const rawMaxAge = form.get("max_age");
+      const cappedMaxAge = typeof rawMaxAge === "string" && /^\d+$/.test(rawMaxAge.trim())
+        ? Math.min(Number(rawMaxAge.trim()), MAX_REAUTH_AGE_S)
+        : 0;
+      return {
+        guest: null,
+        owner: null,
+        reauth: own,
+        requireFresh: true,
+        maxAge: cappedMaxAge,
+        acrValues,
+        manage: null,
+        manageRetry: false,
+        extraParams: { prompt: "login", max_age: String(cappedMaxAge), ...(acrValues ? { acr_values: acrValues } : {}) },
+        ret,
+      };
+    }
     if (form.has("add")) {
       const own = await owning(req);
-      return own instanceof Response ? own : { guest: null, owner: own.owner, ret };
+      return own instanceof Response ? own : { guest: null, owner: own.owner, reauth: null, requireFresh: false, maxAge: null, acrValues: null, manage: null, manageRetry: false, extraParams: {}, ret };
     }
     const guest = await guestOf(form.get("id_token_hint"));
-    return guest === "refused" ? refuse(400, "id_token_hint is no guest's session") : { guest, owner: null, ret };
+    return guest === "refused"
+      ? refuse(400, "id_token_hint is no guest's session")
+      : { guest, owner: null, reauth: null, requireFresh: false, maxAge: null, acrValues: null, manage: null, manageRetry: false, extraParams: {}, ret };
   }
-  const owning = (req: Request) => cfg.adding ? cfg.adding(req) : Promise.resolve(refuse(404, "no way is added here"));
 
   async function guestOf(hint: FormDataEntryValue | null): Promise<string | null | "refused"> {
     if (hint === null) return null;
@@ -452,6 +527,46 @@ export function oidc(cfg: Config): (req: Request) => Promise<Response> | null {
     if (still.owner !== owner) return refuse(409, "this device signed in to another account since");
     const outcome = await cfg.links.addTo(profile, owner, still);
     return redirect(`${ret.split("#")[0]}#ways=${outcome}`, cookies);
+  }
+
+  /** Reauthenticates or syncs claims for the standing account that started
+   * the flow, refusing stale proofs or account switches. */
+  async function reauthed(
+    req: Request,
+    name: string,
+    p: Provider,
+    profile: Profile,
+    state: Record<string, unknown>,
+    ret: string,
+    clearCookie: string[],
+  ): Promise<Response> {
+    const owner = state.reauth as string;
+    const still = await sessioning(req);
+    if (still instanceof Response) return still;
+    if (still !== owner) return refuse(409, "this device signed in to another account since");
+    if (state.requireFresh === true) {
+      const maxAge = typeof state.maxAge === "number" ? Math.min(Math.max(0, state.maxAge), MAX_REAUTH_AGE_S) : 0;
+      const reauthFloor = (typeof state.reauthAt === "number" ? state.reauthAt : now()) - REAUTH_CLOCK_SKEW_S;
+      const maxAgeFloor = now() - maxAge - REAUTH_CLOCK_SKEW_S;
+      const minAuthTime = Math.max(reauthFloor, maxAgeFloor);
+      if (typeof profile.proof.auth_time !== "number" || profile.proof.auth_time < minAuthTime) {
+        return refuse(401, "fresh authentication required");
+      }
+      if (typeof state.acrValues === "string" && state.acrValues !== "") {
+        const accepted = state.acrValues.trim().split(/\s+/);
+        if (!profile.proof.acr || !accepted.includes(profile.proof.acr)) {
+          return refuse(401, "required assurance level not met");
+        }
+      }
+    }
+    const way: Way = { kind: "provider", provider: name, issuer: p.issuer, sub: profile.sub };
+    if (!cfg.links.syncFor) return refuse(501, "claim sync is not configured");
+    const synced = await cfg.links.syncFor(profile, owner, way);
+    if (!synced.ok) return refuse(409, "account does not hold this sign-in way");
+    const cookies = state.requireFresh === true
+      ? await cfg.device.signedIn(req, owner, way, profile.proof)
+      : [];
+    return redirect(`${ret.split("#")[0]}#ways=synced`, [...cookies, ...clearCookie]);
   }
 
   /** The device signed in as the person a provider vouched for, or held for
@@ -515,7 +630,23 @@ const go = document.getElementById("go");
 const label = new URLSearchParams(location.search).get("label");
 if (label) go.setAttribute("aria-label", label);
 const FEDCM_CONFIG = "${FEDCM_CONFIG}";
-const providerCfg = (n) => ({ configURL: FEDCM_CONFIG, clientId: client, nonce: n, params: { nonce: n } });
+const providerCfg = (n) => ({
+  configURL: FEDCM_CONFIG,
+  clientId: client,
+  nonce: n,
+  params: { response_type: "id_token", scope: "email profile openid", ss_domain: location.origin, nonce: n },
+});
+const tokenOf = (t) => {
+  if (typeof t === "string" && t.startsWith("{")) {
+    try {
+      const parsed = JSON.parse(t);
+      if (typeof parsed?.id_token === "string") return parsed.id_token;
+    } catch (e) {
+      if (!(e instanceof SyntaxError)) throw e;
+    }
+  }
+  return t;
+};
 const fallback = () => parent.postMessage({ fallback: "redirect", provider, add: add === "1" }, location.origin);
 async function askNonce() {
   const asked = await fetch(\`\${service}/oidc/\${provider}/nonce\${add === "1" ? "?add" : ""}\`, { credentials: "same-origin" });
@@ -565,7 +696,7 @@ if (nonce !== null && policyAllowed) {
       identity: { mode: "passive", providers: [providerCfg(nonce)] },
       mediation: "optional",
       signal: passiveCtrl.signal,
-    }).then((cred) => (cred?.token ? redeem(cred.token) : undefined), () => {}).finally(() => {
+    }).then((cred) => (cred?.token ? redeem(tokenOf(cred.token)) : undefined), () => {}).finally(() => {
       passiveCtrl = null;
     });
   }
@@ -602,7 +733,7 @@ go.addEventListener("click", async () => {
         throw err;
       }
     }
-    if (cred?.token) await redeem(cred.token);
+    if (cred?.token) await redeem(tokenOf(cred.token));
   } catch (err) {
     const cancelled = err?.name === "AbortError" || (
       err?.name === "NotAllowedError" &&
@@ -712,10 +843,11 @@ go.addEventListener("click", async () => {
     return redirect(await authorizeUrl(p, origin, name, state, nonce, challenge), []);
   }
 
-  async function authorizeUrl(p: Provider, origin: string, name: string, state: string, nonce: string, challenge: string) {
+  async function authorizeUrl(p: Provider, origin: string, name: string, state: string, nonce: string, challenge: string, extraParams: Record<string, string> = {}) {
     const to = new URL((await endpoints(p)).authorize);
     to.search = new URLSearchParams({
       ...p.params,
+      ...extraParams,
       client_id: clientOf(p, origin),
       redirect_uri: callbackOf(origin, name),
       response_type: "code",
@@ -726,6 +858,28 @@ go.addEventListener("click", async () => {
       code_challenge_method: "S256",
     }).toString();
     return to.toString();
+  }
+
+  async function manage(req: Request, name: string): Promise<Response> {
+    const p = cfg.providers[name];
+    if (p.atproto !== null) return refuse(400, `${name} offers no brokered management`);
+    const own = await sessioning(req);
+    if (own instanceof Response) return own;
+    const origin = cfg.origin(req);
+    const ret = safeReturn(new URL(req.url).searchParams.get("return"));
+    const { to, cookies } = await oidcStart(origin, name, p, ret, {
+      guest: null,
+      owner: null,
+      reauth: null,
+      requireFresh: false,
+      maxAge: null,
+      acrValues: null,
+      manage: own,
+      manageRetry: false,
+      extraParams: { prompt: "none" },
+      ret,
+    });
+    return redirect(to, cookies);
   }
 
   async function start(req: Request, name: string): Promise<Response> {
@@ -740,6 +894,7 @@ go.addEventListener("click", async () => {
     const hinted = await startFor(req);
     if (hinted instanceof Response) return hinted;
     const p = cfg.providers[name];
+    if (hinted.reauth !== null && p.atproto !== null) return refuse(400, `${name} offers no reauthentication`);
     const origin = cfg.origin(req);
     const ret = safeReturn(hinted.ret);
     const { to, cookies } = p.atproto === null
@@ -762,7 +917,14 @@ go.addEventListener("click", async () => {
     return refuse(401, `the provider refused: ${error}`);
   }
 
-  const whom = ({ guest, owner }: For) => ({ ...(guest === null ? {} : { guest }), ...(owner === null ? {} : { owner }) });
+  const whom = ({ guest, owner, reauth, requireFresh, maxAge, acrValues, manage, manageRetry }: For) => ({
+    ...(guest === null ? {} : { guest }),
+    ...(owner === null ? {} : { owner }),
+    ...(manage === null ? {} : { manage, manageRetry }),
+    ...(reauth === null
+      ? {}
+      : { reauth, reauthAt: now(), requireFresh, ...(maxAge === null ? {} : { maxAge }), ...(acrValues === null ? {} : { acrValues }) }),
+  });
 
   async function oidcStart(origin: string, name: string, p: Provider, ret: string, hinted: For) {
     const verifier = random(32);
@@ -780,7 +942,7 @@ go.addEventListener("click", async () => {
       ...whom(hinted),
       exp: now() + STATE_TTL_S,
     });
-    return { to: await authorizeUrl(p, origin, name, state, nonce, challenge), cookies: [stateCookie(origin, name, verifier, STATE_TTL_S)] };
+    return { to: await authorizeUrl(p, origin, name, state, nonce, challenge, hinted.extraParams), cookies: [stateCookie(origin, name, verifier, STATE_TTL_S)] };
   }
 
   // AT Protocol's client is the origin's metadata document; the flow's state,
@@ -817,9 +979,48 @@ go.addEventListener("click", async () => {
     const shown = await blueskyProfile(p.atproto!, did, fetcher);
     const profile: Profile = { provider: name, issuer: p.issuer, sub: did, given: null, name: shown.name, picture: shown.picture, email: null, proof: {} };
     const ret = safeReturn(typeof state.ret === "string" ? state.ret : null);
+    if (typeof state.manage === "string") {
+      const still = await sessioning(req);
+      if (still instanceof Response) return still;
+      if (still !== state.manage) return refuse(409, "this device signed in to another account since");
+      const way: Way = { kind: "provider", provider: name, issuer: p.issuer, sub: profile.sub };
+      if (!cfg.links.syncFor) return refuse(501, "claim sync is not configured");
+      const synced = await cfg.links.syncFor(profile, state.manage, way);
+      if (!synced.ok) {
+        if (state.manageRetry !== true) return await manageRetryRedirect(origin, name, p, state.manage, ret);
+        return new Response(JSON.stringify({ error: "account does not hold this sign-in way" }), {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "set-cookie": stateCookie(origin, name, "", 0),
+          },
+        });
+      }
+      const after = `${origin}${PREFIX}/${encodeURIComponent(name)}/start?sync=1&return=${encodeURIComponent(ret)}`;
+      const to = `${p.issuer.replace(/\/$/, "")}/settings?client_id=${encodeURIComponent(clientOf(p, origin))}&return_to=${encodeURIComponent(after)}${profile.email ? `&expected_email=${encodeURIComponent(profile.email)}` : ""}${profile.settingsHint ? `&account_hint=${encodeURIComponent(profile.settingsHint)}` : ""}`;
+      return redirect(to, [stateCookie(origin, name, "", 0)]);
+    }
     if (typeof state.owner === "string") return added(req, profile, state.owner, ret, [stateCookie(origin, name, "", 0)]);
+    if (typeof state.reauth === "string") return reauthed(req, name, p, profile, state, ret, [stateCookie(origin, name, "", 0)]);
     const cookies = await enter(req, name, p, profile, typeof state.guest === "string" ? state.guest : null);
     return redirect(ret, [...cookies, stateCookie(origin, name, "", 0)]);
+  }
+
+  async function manageRetryRedirect(origin: string, name: string, p: Provider, owner: string, ret: string): Promise<Response> {
+    const { to, cookies } = await oidcStart(origin, name, p, ret, {
+      guest: null,
+      owner: null,
+      reauth: null,
+      requireFresh: false,
+      maxAge: null,
+      acrValues: null,
+      manage: owner,
+      manageRetry: true,
+      extraParams: { prompt: "login" },
+      ret,
+    });
+    return redirect(to, cookies);
   }
 
   async function callback(req: Request, name: string): Promise<Response> {
@@ -827,7 +1028,30 @@ go.addEventListener("click", async () => {
     if (p.atproto !== null) return atprotoCallback(req, name, p);
     const origin = cfg.origin(req);
     const q = new URL(req.url).searchParams;
-    if (q.has("error")) return providerError(q.get("error")!);
+    if (q.has("error")) {
+      const errCode = q.get("error")!;
+      const errStateToken = q.get("state");
+      if (errStateToken !== null && MANAGE_RETRY_ERRORS.has(errCode)) {
+        const errState = await verifyJwt(cfg.secret, errStateToken);
+        const verifier = cookieOf(req, stateName(origin, name));
+        if (
+          errState !== null &&
+          errState.purpose === "oidc" &&
+          errState.provider === name &&
+          errState.issuer === p.issuer &&
+          typeof errState.manage === "string" &&
+          errState.manageRetry !== true &&
+          verifier !== null &&
+          (await sha256url(verifier)) === errState.bind
+        ) {
+          const still = await sessioning(req);
+          if (still instanceof Response) return still;
+          if (still !== errState.manage) return refuse(409, "this device signed in to another account since");
+          return await manageRetryRedirect(origin, name, p, errState.manage, safeReturn(typeof errState.ret === "string" ? errState.ret : null));
+        }
+      }
+      return providerError(errCode);
+    }
     const code = q.get("code");
     const stateToken = q.get("state");
     if (code === null || stateToken === null) return refuse(400, "no code");
@@ -886,7 +1110,30 @@ go.addEventListener("click", async () => {
       return redirect(`${native.scheme as string}://auth/callback?ticket=${encodeURIComponent(ticket)}`, []);
     }
     const ret = safeReturn(typeof state.ret === "string" ? state.ret : null);
+    if (typeof state.manage === "string") {
+      const still = await sessioning(req);
+      if (still instanceof Response) return still;
+      if (still !== state.manage) return refuse(409, "this device signed in to another account since");
+      const way: Way = { kind: "provider", provider: name, issuer: p.issuer, sub: profile.sub };
+      if (!cfg.links.syncFor) return refuse(501, "claim sync is not configured");
+      const synced = await cfg.links.syncFor(profile, state.manage, way);
+      if (!synced.ok) {
+        if (state.manageRetry !== true) return await manageRetryRedirect(origin, name, p, state.manage, ret);
+        return new Response(JSON.stringify({ error: "account does not hold this sign-in way" }), {
+          status: 409,
+          headers: {
+            "content-type": "application/json",
+            "cache-control": "no-store",
+            "set-cookie": stateCookie(origin, name, "", 0),
+          },
+        });
+      }
+      const after = `${origin}${PREFIX}/${encodeURIComponent(name)}/start?sync=1&return=${encodeURIComponent(ret)}`;
+      const to = `${p.issuer.replace(/\/$/, "")}/settings?client_id=${encodeURIComponent(clientOf(p, origin))}&return_to=${encodeURIComponent(after)}${profile.email ? `&expected_email=${encodeURIComponent(profile.email)}` : ""}${profile.settingsHint ? `&account_hint=${encodeURIComponent(profile.settingsHint)}` : ""}`;
+      return redirect(to, [stateCookie(origin, name, "", 0)]);
+    }
     if (typeof state.owner === "string") return added(req, profile, state.owner, ret, [stateCookie(origin, name, "", 0)]);
+    if (typeof state.reauth === "string") return reauthed(req, name, p, profile, state, ret, [stateCookie(origin, name, "", 0)]);
     const cookies = await enter(req, name, p, profile, typeof state.guest === "string" ? state.guest : null);
     return redirect(ret, [...cookies, stateCookie(origin, name, "", 0)]);
   }
@@ -937,8 +1184,13 @@ go.addEventListener("click", async () => {
       return Promise.resolve(Response.json({ providers: Object.keys(cfg.providers), credential }, { headers: { "cache-control": "no-store" } }));
     }
     if (req.method === "POST" && path === `${PREFIX}/session`) return nativeSession(req);
-    const m = /^\/auth\/oidc\/([a-z][a-z0-9]*)\/(start|callback|nonce|credential|button|button\.js|client-metadata\.json)$/.exec(path);
+    const m = /^\/auth\/oidc\/([a-z][a-z0-9]*)\/(start|callback|manage|nonce|credential|button|button\.js|client-metadata\.json)$/.exec(path);
     if (m === null || !Object.hasOwn(cfg.providers, m[1])) return null;
+    if (m[2] === "manage") {
+      if (!cfg.providers[m[1]].brokered || req.method !== "GET") return null;
+      if (speculative(req)) return Promise.resolve(refuse(400, "not a navigation"));
+      return manage(req, m[1]);
+    }
     // AT Protocol's authorization server reads the client from the document
     // at its id, this origin's.
     if (m[2] === "client-metadata.json") {

@@ -9,6 +9,7 @@ export const RISC_RECOVERY_CHANGED = "https://schemas.openid.net/secevent/risc/e
 export type SecurityEventType =
   | "credential_added"
   | "credential_removed"
+  | "email_changed"
   | "recovery_codes_generated"
   | "recovery_codes_revoked"
   | "recovery_code_used"
@@ -92,7 +93,7 @@ export function buildSecurityEventToken(
         ...(opts.ssfType === CAEP_CREDENTIAL_CHANGE
           ? {
             credential_type: typeof opts.detail.credentialType === "string" ? opts.detail.credentialType : "webauthn",
-            change_type: opts.eventType === "credential_removed" ? "revoke" : "create",
+            change_type: opts.eventType === "credential_removed" ? "revoke" : opts.eventType === "email_changed" ? "update" : "create",
           }
           : {
             reason: opts.eventType,

@@ -23,7 +23,7 @@ import {
   selectRecipients,
   webhookNotifier,
 } from "./notify.ts";
-import { type Authority, type Links, oidc, type Profile, type Provider, providerStill, type Tickets } from "./oidc.ts";
+import { type Authority, type Links, oidc, PREFIX as OIDC_PREFIX, type Profile, type Provider, providerStill, type Tickets } from "./oidc.ts";
 import { deviceSession, type User, type Way } from "./session.ts";
 
 export type Row = Record<string, unknown>;
@@ -598,6 +598,40 @@ export function authCore(cfg: AuthCoreConfig) {
         return u ? { handle: u.handle as string, name: (u.name as string | null) ?? null, email: (u.email as string | null) ?? null } : null;
       });
     },
+    async syncFor(p: Profile, owner: string, by: Way) {
+      const events: SecurityNotification[] = [];
+      const result = await db.tx(async (q) => {
+        await q("select pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([p.issuer, p.sub])]);
+        await q("select pg_advisory_xact_lock(hashtext($1))", [`mecha auth: ways ${owner}`]);
+        const [existing] = await q(
+          `select provider, email from mecha_auth.identity_link
+             where issuer = $1 and sub = $2 and user_id = $3::uuid
+             order by (provider = $4) desc, created_at asc limit 1`,
+          [p.issuer, p.sub, owner, p.provider],
+        );
+        if (!existing) return { ok: false as const };
+        const previousEmail = (existing.email as string | null) ?? null;
+        const nextEmail = p.email ?? null;
+        const emailChanged = (previousEmail?.toLowerCase() ?? null) !== (nextEmail?.toLowerCase() ?? null);
+        await q(
+          `update mecha_auth.identity_link set name = $1, picture = $2, email = $3
+             where provider = $4 and issuer = $5 and sub = $6 and user_id = $7::uuid`,
+          [p.name, p.picture, nextEmail, existing.provider as string, p.issuer, p.sub, owner],
+        );
+        if (emailChanged) {
+          events.push(await recordEvent(q, owner, "email_changed", CAEP_CREDENTIAL_CHANGE, by, {
+            credentialType: "oidc",
+            provider: p.provider,
+            issuer: p.issuer,
+            previousEmail,
+            email: nextEmail,
+          }));
+        }
+        return { ok: true as const, emailChanged, previousEmail };
+      });
+      await dispatchNotifications(events);
+      return result;
+    },
   };
 
   const providerStands = providerStill(cfg.providers, links);
@@ -777,7 +811,13 @@ export function authCore(cfg: AuthCoreConfig) {
     const hasIndependentChannel = notifierConfigured &&
       selectRecipients(providerLinks, own.way).some((rec) => rec.independent);
     return json(200, {
-      ways: listed.map((w) => ({ ...w, current: isWay(w, own.way) })),
+      ways: listed.map((w) => ({
+        ...w,
+        current: isWay(w, own.way),
+        ...(w.kind === "provider" && cfg.providers[w.provider]?.brokered === true && cfg.providers[w.provider]?.issuer === w.issuer
+          ? { manageUrl: `${OIDC_PREFIX}/${encodeURIComponent(w.provider)}/manage` }
+          : {}),
+      })),
       recent: (recentOk && (!hasPasskeyWay || freshPasskey(own))) ||
         (pendingReady && (recentOk || sameRecoverySession)),
       recovery: !recoverable && own.since !== null && r?.ask === true,
@@ -1823,6 +1863,10 @@ export function authCore(cfg: AuthCoreConfig) {
     nativeSchemes: cfg.nativeSchemes,
     fetcher: cfg.fetcher,
     adding,
+    sessionOwner: async (req) => {
+      const own = await owner(req, false);
+      return own instanceof Response ? own : own.user.id;
+    },
   });
 
   const routes: Record<string, (req: Request) => Promise<Response>> = {

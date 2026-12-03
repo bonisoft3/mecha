@@ -1075,3 +1075,168 @@ Deno.test('Admin enrolls on the first visit and checks membership and verified e
     await db.close()
   }
 })
+
+Deno.test('brokered ways expose manageUrl and sync updated email with CAEP notification and fresh recent proof', async () => {
+  const db = await PGlite.create()
+  const origin = 'https://test.local'
+  const secret = 'edge-broker-methods-secret'
+  const brokerIssuer = 'https://broker.test'
+  const pair = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+  const jwk = { ...(await crypto.subtle.exportKey('jwk', pair.publicKey)), kid: 'k1' }
+  const b64 = (s: string) => encodeBase64Url(new TextEncoder().encode(s))
+  const signIdToken = async (claims: Record<string, unknown>) => {
+    const head = b64(JSON.stringify({ alg: 'ES256', kid: 'k1', typ: 'JWT' }))
+    const body = b64(JSON.stringify(claims))
+    const sig = new Uint8Array(await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, pair.privateKey, new TextEncoder().encode(`${head}.${body}`)))
+    return `${head}.${body}.${encodeBase64Url(sig)}`
+  }
+  const codes = new Map<string, { client: string; challenge: string; nonce: string }>()
+  let idpClaims: Record<string, unknown> = { email: 'ada@example.test', name: 'Ada', email_verified: true }
+  const fetcher: typeof fetch = async (input, init) => {
+    const url = String(input)
+    if (url === `${brokerIssuer}/.well-known/openid-configuration`) {
+      return Response.json({
+        issuer: brokerIssuer,
+        authorization_endpoint: `${brokerIssuer}/authorize`,
+        token_endpoint: `${brokerIssuer}/token`,
+        jwks_uri: `${brokerIssuer}/jwks`,
+      })
+    }
+    if (url === `${brokerIssuer}/jwks`) return Response.json({ keys: [jwk] })
+    if (url === `${brokerIssuer}/token`) {
+      const form = new URLSearchParams(String(init?.body))
+      const grant = codes.get(form.get('code')!)!
+      codes.delete(form.get('code')!)
+      const now = Math.floor(Date.now() / 1000)
+      return Response.json({
+        id_token: await signIdToken({
+          iss: brokerIssuer,
+          aud: grant.client,
+          sub: 'broker-sub-1',
+          nonce: grant.nonce,
+          exp: now + 300,
+          ...idpClaims,
+        }),
+      })
+    }
+    throw new Error(`unexpected fetch ${url}`)
+  }
+  const notifications: Array<{ eventType: string; ssfType: string; detail: Record<string, unknown> }> = []
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    const providers = providersFrom((k) => ({ OIDC_APPLE_CLIENT_ID: 'direct-client' }[k]), {
+      providers: ['email', 'google', 'apple'],
+      broker: brokerIssuer,
+    })
+    const cluster = await createEdgeCluster({
+      db,
+      tables: [],
+      secret,
+      origin,
+      providers,
+      fetcher,
+      recovery: {
+        delaySeconds: 86400,
+        codes: true,
+        onSecurityEvent: (ev) => {
+          notifications.push({ eventType: ev.eventType, ssfType: ev.ssfType, detail: ev.detail })
+        },
+      },
+      log: () => {},
+      fail: (e) => { throw e },
+    })
+
+    // Sign in via brokered email
+    const start = await cluster.handle(new Request(`${origin}/auth/oidc/email/start?return=%2F`))
+    const authUrl = new URL(start.headers.get('location')!)
+    const startCookie = start.headers.get('set-cookie')!.split(';')[0]
+    const code1 = crypto.randomUUID()
+    codes.set(code1, { client: authUrl.searchParams.get('client_id')!, challenge: authUrl.searchParams.get('code_challenge')!, nonce: authUrl.searchParams.get('nonce')! })
+    const cb1 = await cluster.handle(new Request(`${origin}/auth/oidc/email/callback?code=${code1}&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`, {
+      headers: { cookie: startCookie },
+    }))
+    const userSessionCookie = cb1.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+    const sessionData = await (await cluster.handle(new Request(`${origin}/auth/session`, { method: 'POST', headers: { cookie: userSessionCookie } }))).json() as AuthSession
+    await db.query("INSERT INTO mecha_auth.identity_link (provider,issuer,sub,user_id,email) VALUES ('apple','https://appleid.apple.com','a1',$1,'ada@apple.test')", [sessionData.user.id])
+
+    // Make session stale so recent is false
+    const oldTime = Math.floor(Date.now() / 1000) - 900
+    const staleCookie = `${SESSION_COOKIE}=${await signJwt(secret, { purpose: 'device-session', sub: sessionData.user.id, way: { kind: 'provider', provider: 'email', issuer: brokerIssuer, sub: 'broker-sub-1' }, since: oldTime, exp: oldTime + 3600 })}`
+    const waysRes = await cluster.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { cookie: staleCookie, origin } }))
+    assert.equal(waysRes.status, 200)
+    const waysJson = await waysRes.json() as { ways: Array<{ provider?: string; manageUrl?: string }>; recent: boolean }
+    assert.equal(waysJson.recent, false)
+    assert.equal(waysJson.ways.find((w) => w.provider === 'email')?.manageUrl, '/auth/oidc/email/manage')
+    assert.equal(waysJson.ways.find((w) => w.provider === 'apple')?.manageUrl, undefined)
+
+    // /manage verifies the broker identity via prompt=none, then redirects to /settings with client_id, expected_email, and return_to
+    const manageRes = await cluster.handle(new Request(`${origin}/auth/oidc/email/manage?return=%2Fsettings`, { headers: { cookie: staleCookie } }))
+    assert.equal(manageRes.status, 303)
+    const manageTo = new URL(manageRes.headers.get('location')!)
+    assert.equal(manageTo.searchParams.get('prompt'), 'none')
+    const manageCookie = manageRes.headers.get('set-cookie')!.split(';')[0]
+    const manageCode = crypto.randomUUID()
+    codes.set(manageCode, { client: manageTo.searchParams.get('client_id')!, challenge: manageTo.searchParams.get('code_challenge')!, nonce: manageTo.searchParams.get('nonce')! })
+    const manageCb = await cluster.handle(new Request(`${origin}/auth/oidc/email/callback?code=${manageCode}&state=${encodeURIComponent(manageTo.searchParams.get('state')!)}`, {
+      headers: { cookie: `${staleCookie}; ${manageCookie}` },
+    }))
+    assert.equal(manageCb.status, 303)
+    const settingsRedirect = new URL(manageCb.headers.get('location')!)
+    assert.equal(`${settingsRedirect.origin}${settingsRedirect.pathname}`, `${brokerIssuer}/settings`)
+    assert.equal(settingsRedirect.searchParams.get('client_id'), origin)
+    assert.equal(settingsRedirect.searchParams.get('expected_email'), 'ada@example.test')
+    assert.equal(settingsRedirect.searchParams.get('return_to'), `${origin}/auth/oidc/email/start?sync=1&return=%2Fsettings`)
+
+    // Passive ?sync=1 updates claims served by /auth/session and /auth/ways while preserving stale recent: false
+    idpClaims = { email: 'ada.synced@example.test', name: 'Ada Synced', email_verified: true }
+    const syncStart = await cluster.handle(new Request(`${origin}/auth/oidc/email/start?sync=1&return=%2Fsettings`, {
+      headers: { cookie: staleCookie },
+    }))
+    assert.equal(syncStart.status, 303)
+    const syncTo = new URL(syncStart.headers.get('location')!)
+    const syncCookie = syncStart.headers.get('set-cookie')!.split(';')[0]
+    const syncCode = crypto.randomUUID()
+    codes.set(syncCode, { client: syncTo.searchParams.get('client_id')!, challenge: syncTo.searchParams.get('code_challenge')!, nonce: syncTo.searchParams.get('nonce')! })
+    const syncCb = await cluster.handle(new Request(`${origin}/auth/oidc/email/callback?code=${syncCode}&state=${encodeURIComponent(syncTo.searchParams.get('state')!)}`, {
+      headers: { cookie: `${staleCookie}; ${syncCookie}` },
+    }))
+    assert.equal(syncCb.status, 303)
+    assert.equal(syncCb.headers.get('location'), '/settings#ways=synced')
+    assert.equal(syncCb.headers.getSetCookie().some((c) => c.startsWith(`${SESSION_COOKIE}=`)), false)
+    const syncedSession = await (await cluster.handle(new Request(`${origin}/auth/session`, { method: 'POST', headers: { cookie: staleCookie } }))).json() as AuthSession
+    assert.equal(syncedSession.user.email, 'ada.synced@example.test')
+    const waysStillStale = await (await cluster.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { cookie: staleCookie, origin } }))).json() as { recent: boolean }
+    assert.equal(waysStillStale.recent, false)
+
+    // Email changed at broker -> POST reauth syncs new email, logs email_changed CAEP event, and makes session recent
+    const freshNow = Math.floor(Date.now() / 1000)
+    idpClaims = { email: 'ada.new@example.test', name: 'Ada New', email_verified: true, auth_time: freshNow }
+    const reauthStart = await cluster.handle(new Request(`${origin}/auth/oidc/email/start`, {
+      method: 'POST',
+      headers: { cookie: staleCookie, origin, accept: 'application/json', 'content-type': 'application/x-www-form-urlencoded' },
+      body: new URLSearchParams({ reauth: '', return: '/' }),
+    }))
+    assert.equal(reauthStart.status, 200)
+    const reauthTo = new URL(((await reauthStart.json()) as { to: string }).to)
+    assert.equal(reauthTo.searchParams.get('prompt'), 'login')
+    assert.equal(reauthTo.searchParams.get('max_age'), '0')
+    const reauthCookie = reauthStart.headers.get('set-cookie')!.split(';')[0]
+    const code2 = crypto.randomUUID()
+    codes.set(code2, { client: reauthTo.searchParams.get('client_id')!, challenge: reauthTo.searchParams.get('code_challenge')!, nonce: reauthTo.searchParams.get('nonce')! })
+    const cb2 = await cluster.handle(new Request(`${origin}/auth/oidc/email/callback?code=${code2}&state=${encodeURIComponent(reauthTo.searchParams.get('state')!)}`, {
+      headers: { cookie: `${staleCookie}; ${reauthCookie}` },
+    }))
+    assert.equal(cb2.status, 303)
+    assert.equal(cb2.headers.get('location'), '/#ways=synced')
+    const freshCookie = cb2.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+    const refreshed = await (await cluster.handle(new Request(`${origin}/auth/session`, { method: 'POST', headers: { cookie: freshCookie } }))).json() as AuthSession
+    assert.equal(refreshed.user.email, 'ada.new@example.test')
+    const waysAfter = await (await cluster.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { cookie: freshCookie, origin } }))).json() as { recent: boolean }
+    assert.equal(waysAfter.recent, true)
+    assert.equal(notifications.some((n) => n.eventType === 'email_changed' && n.detail.previousEmail === 'ada@example.test' && n.detail.email === 'ada.synced@example.test'), true)
+    assert.equal(notifications.some((n) => n.eventType === 'email_changed' && n.detail.previousEmail === 'ada.synced@example.test' && n.detail.email === 'ada.new@example.test'), true)
+  } finally {
+    await db.close()
+  }
+})

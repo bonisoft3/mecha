@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha_packages_pglite-workerd-dist: service:libraries_mecha_packages_pglite-workerd-dist
         libraries_mecha_packages_pglite-workerd-icu: service:libraries_mecha_packages_pglite-workerd-icu
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.package
       target: package
       tags:
@@ -20,7 +20,7 @@ services:
     scale: 0
   libraries_mecha_packages_pglite-workerd-package_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.package
       target: package_bayt
       args:

@@ -39,7 +39,7 @@ def main --wrapped [initdb: string, ...args: string] {
 		}
 		^$psql -h $host_arg -p $init_port -U $user -d $db -v ON_ERROR_STOP=1 -q -c $"ALTER DATABASE \"($db)\" SET pgroll.no_inferred_migrations = 'TRUE';"
 		if ($initdb | path exists) {
-			for f in (glob ($initdb | path join "*" | str replace -a (char -u 5c) "/") | sort) {
+			for f in (do { cd $initdb; glob "*" } | sort) {
 				if (($f | path type) != "file") { continue }
 				if ($f | str ends-with ".sql") {
 					^$psql -h $host_arg -p $init_port -U $user -d $db -v ON_ERROR_STOP=1 -q -f $f out> (null-device)

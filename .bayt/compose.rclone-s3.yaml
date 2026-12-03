@@ -2,7 +2,7 @@
 services:
   libraries_mecha-rclone-s3:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.rclone-s3
       target: rclone-s3
       tags:
@@ -30,7 +30,7 @@ services:
         - rclone-s3
   libraries_mecha-rclone-s3_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.rclone-s3
       target: rclone-s3_bayt
       args:

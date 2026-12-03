@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-rclone-s3: service:libraries_mecha-rclone-s3
         libraries_mecha-imgproxy: service:libraries_mecha-imgproxy
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke-blobs
       target: smoke-blobs
       tags:
@@ -25,7 +25,7 @@ services:
     scale: 0
   libraries_mecha-smoke-blobs_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke-blobs
       target: smoke-blobs_bayt
       args:
@@ -35,7 +35,7 @@ services:
     scale: 0
   libraries_mecha-smoke-blobs_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke-blobs
       target: smoke-blobs_srcs
       args:

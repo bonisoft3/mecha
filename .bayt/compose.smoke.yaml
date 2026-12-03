@@ -7,7 +7,7 @@ services:
         libraries_mecha-caddy: service:libraries_mecha-caddy
         libraries_mecha-auth: service:libraries_mecha-auth
         libraries_mecha-electric: service:libraries_mecha-electric
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke
       target: smoke
       tags:
@@ -32,7 +32,7 @@ services:
     scale: 0
   libraries_mecha-smoke_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke
       target: smoke_bayt
       args:
@@ -42,7 +42,7 @@ services:
     scale: 0
   libraries_mecha-smoke_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.smoke
       target: smoke_srcs
       args:

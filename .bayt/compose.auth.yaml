@@ -6,7 +6,7 @@ services:
         libraries_mecha-auth-image: service:libraries_mecha-auth-image
         libraries_mecha-database: service:libraries_mecha-database
         libraries_mecha-migrate: service:libraries_mecha-migrate
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.auth
       target: auth
       tags:
@@ -44,7 +44,7 @@ services:
         libraries_mecha-auth-image_bayt: service:libraries_mecha-auth-image_bayt
         libraries_mecha-database_bayt: service:libraries_mecha-database_bayt
         libraries_mecha-migrate_bayt: service:libraries_mecha-migrate_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.auth
       target: auth_bayt
       args:
@@ -56,7 +56,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-auth-image_srcs: service:libraries_mecha-auth-image_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.auth
       target: auth_srcs
       args:

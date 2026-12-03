@@ -79,7 +79,7 @@ tasks:
     desc: "what a cluster refuses of its initdb steps, and which services its change feed brings"
     cmds:
       # mise x puts the real tool bin dir on PATH — see cue:generate.
-      - mise x -- deno test --no-config --no-lock --allow-read --allow-run=cue cluster_test.ts
+      - mise x -- deno test --no-config --no-lock --allow-read --allow-write --allow-env --allow-run=cue,nu cluster_test.ts
 
   test:isolate:
     desc: "the host an isolate hatch's build runs behind: its module's process, sandboxed, replaced when a call outlives its deadline"

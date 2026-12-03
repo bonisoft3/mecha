@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-ticker-image: service:libraries_mecha-ticker-image
         libraries_mecha-crud: service:libraries_mecha-crud
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.ticker
       target: ticker
       tags:
@@ -36,7 +36,7 @@ services:
       additional_contexts:
         libraries_mecha-ticker-image_bayt: service:libraries_mecha-ticker-image_bayt
         libraries_mecha-crud_bayt: service:libraries_mecha-crud_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.ticker
       target: ticker_bayt
       args:
@@ -48,7 +48,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-ticker-image_srcs: service:libraries_mecha-ticker-image_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.ticker
       target: ticker_srcs
       args:

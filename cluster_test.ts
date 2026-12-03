@@ -1,7 +1,7 @@
 // What a cluster refuses of the steps its database runs at initdb, which
 // services its change feed brings, and where it places the airlock.
 //
-//   deno test --no-config --no-lock --allow-read --allow-run=cue cluster_test.ts
+//   deno test --no-config --no-lock --allow-read --allow-write --allow-env --allow-run=cue,nu cluster_test.ts
 
 import assert from "node:assert/strict";
 import { fileURLToPath } from "node:url";
@@ -1039,4 +1039,238 @@ Deno.test("bus budgets cap PostgreSQL slots, configure Redis noeviction, and rec
   assert.match(t.conduit.dockerfile.cmd.join(" "), /slot_reset/);
   assert.match(t.conduit.dockerfile.cmd.join(" "), /slot_reset_pending/);
   assert.match(t.conduit.dockerfile.cmd.join(" "), /COMMENT ON PUBLICATION/);
+});
+
+async function stubNuBin(bin: string, name: string, script: string) {
+  if (Deno.build.os === "windows") {
+    await Deno.writeTextFile(`${bin}/${name}.nu`, script);
+    await Deno.writeTextFile(`${bin}/${name}.cmd`, `@nu "%~dp0${name}.nu" %*\r\n`);
+  } else {
+    const file = `${bin}/${name}`;
+    await Deno.writeTextFile(file, `#!/usr/bin/env nu\n${script}\n`);
+    await Deno.chmod(file, 0o755);
+  }
+}
+
+const withPath = (bin: string, extra: Record<string, string> = {}): Record<string, string> => ({
+  ...Deno.env.toObject(),
+  PATH: `${bin}${Deno.build.os === "windows" ? ";" : ":"}${Deno.env.get("PATH") ?? ""}`,
+  ...extra,
+});
+
+// caddy adapt outputs compact JSON where a root path may hold a comma or wax
+// metacharacters, and a global file_system storage block also carries a root.
+Deno.test("caddy host entrypoint writes etags under comma and bracketed HTTP roots alone", async () => {
+  const got = await exported({}, "surface.targets.caddy.entrypoint.do");
+  assert.equal(got.ok, true, got.stderr);
+  const work = await Deno.makeTempDir({ prefix: "mecha-caddy-nu-" });
+  const bin = `${work}/bin`;
+  const site = `${work}/site,with[1](a)`;
+  const storage = `${work}/storage[0]`;
+  await Deno.mkdir(`${site}/sub[2]`, { recursive: true });
+  await Deno.mkdir(storage, { recursive: true });
+  await Deno.mkdir(bin);
+  await Deno.writeTextFile(`${site}/sub[2]/asset.txt`, "content");
+  await Deno.writeTextFile(`${storage}/cert.pem`, "secret");
+  await Deno.writeTextFile(`${work}/Caddyfile`, ":8080\n");
+  await stubNuBin(
+    bin,
+    "caddy",
+    `def --wrapped main [...args: string] { if ($args.0? == "adapt") { print ({storage: {module: "file_system", root: $env.TEST_STORAGE_ROOT}, apps: {http: {servers: {srv0: {routes: [{handle: [{handler: "vars", root: $env.TEST_SITE_ROOT}]}]}}}}} | to json -r) } }`,
+  );
+  try {
+    const out = await new Deno.Command("nu", {
+      args: ["-c", got.value],
+      cwd: MECHA,
+      env: withPath(bin, {
+        ORIGIN: "http://localhost:8080",
+        BAYT_LOCAL_WORK_DIR: work,
+        CADDY_CONFIG_FILE: `${work}/Caddyfile`,
+        TEST_SITE_ROOT: site,
+        TEST_STORAGE_ROOT: storage,
+      }),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+    const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode("content"));
+    const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+    assert.equal(await Deno.readTextFile(`${site}/sub[2]/asset.txt.etag`), `"${hex}"`);
+    await assert.rejects(() => Deno.stat(`${storage}/cert.pem.etag`), Deno.errors.NotFound);
+  } finally {
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+// ls over *.yaml failed with no_matches_found on an empty subscriptions
+// directory and misparsed wax metacharacters in the directory path.
+Deno.test("mesh-events host entrypoint accepts empty and bracketed subscription directories", async () => {
+  const got = await exported({}, "surface.targets[\"mesh-events\"].entrypoint.do", { capture: true });
+  assert.equal(got.ok, true, got.stderr);
+  const work = await Deno.makeTempDir({ prefix: "mecha-mesh-nu-" });
+  const bin = `${work}/bin`;
+  const empty = `${work}/empty[1]`;
+  const subs = `${work}/subs[1](a)`;
+  await Deno.mkdir(bin);
+  await Deno.mkdir(empty);
+  await Deno.mkdir(subs);
+  await Deno.writeTextFile(`${subs}/orders.yaml`, "kind: Subscription\n");
+  await Deno.writeTextFile(`${subs}/ignore.txt`, "ignored\n");
+  await stubNuBin(
+    bin,
+    "daprd",
+    `def --wrapped main [...args: string] { let idx = ($args | enumerate | where item == "--resources-path" | get 0.index); let dir = ($args | get ($idx + 1)); do { cd $dir; glob "*" --no-dir } | each { path basename } | sort | to json -r | print }`,
+  );
+  const run = async (subscriptions: string) => {
+    const out = await new Deno.Command("nu", {
+      args: ["-c", got.value],
+      cwd: MECHA,
+      env: withPath(bin, {
+        BAYT_LOCAL_WORK_DIR: work,
+        MESH_SUBSCRIPTIONS_DIR: subscriptions,
+        CADDY_PORT: "8080",
+        DAPR_HTTP_PORT: "3500",
+        DAPR_INTERNAL_GRPC_PORT: "50002",
+      }),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+    return JSON.parse(new TextDecoder().decode(out.stdout).trim()) as string[];
+  };
+  try {
+    assert.deepEqual(await run(empty), ["redis-streams.yaml", "resiliency.yaml"]);
+    assert.deepEqual(await run(subs), ["orders.yaml", "redis-streams.yaml", "resiliency.yaml"]);
+    const missing = await new Deno.Command("nu", {
+      args: ["-c", got.value],
+      cwd: MECHA,
+      env: withPath(bin, {
+        BAYT_LOCAL_WORK_DIR: work,
+        MESH_SUBSCRIPTIONS_DIR: `${work}/does-not-exist`,
+        CADDY_PORT: "8080",
+        DAPR_HTTP_PORT: "3500",
+        DAPR_INTERNAL_GRPC_PORT: "50002",
+      }),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(missing.success, false, "configured missing MESH_SUBSCRIPTIONS_DIR must fail loudly");
+  } finally {
+    await Deno.remove(work, { recursive: true });
+  }
+});
+
+async function stubShBin(bin: string, name: string, shScript: string) {
+  const file = `${bin}/${name}`;
+  await Deno.writeTextFile(file, `#!/bin/sh\n${shScript}\n`);
+  await Deno.chmod(file, 0o755);
+}
+
+// Unescaped glob over path join treated [1] and (a) in BAYT_LOCAL_WORK_DIR or a
+// checkout path as wax patterns and silently skipped migrations and initdb SQL.
+Deno.test({ name: "migrate.nu and database entrypoint.nu run files inside bracketed directories", ignore: Deno.build.os === "windows", async fn() {
+  const work = await Deno.makeTempDir({ prefix: "mecha-nu-paths-" });
+  const bin = `${work}/bin`;
+  const migDir = `${work}/pgroll[1](a)`;
+  const initDir = `${work}/initdb[1](a)`;
+  await Deno.mkdir(bin);
+  await Deno.mkdir(migDir);
+  await Deno.mkdir(initDir);
+  await Deno.writeTextFile(`${migDir}/01_first.json`, "{}");
+  await Deno.writeTextFile(`${migDir}/roles.sql`, "SELECT 1;");
+  await Deno.writeTextFile(`${migDir}/reconcile.sql`, "SELECT 1;");
+  await Deno.writeTextFile(`${initDir}/001_init.sql`, "SELECT 1;");
+  await Deno.writeTextFile(`${initDir}/899_role_passwords.sh`, "");
+  await stubShBin(bin, "pgroll", `[ "$1" = start ] && basename "$2" >> "$TEST_APPLIED"\nexit 0`);
+  await stubShBin(
+    bin,
+    "psql",
+    [
+      `printf '%s\\n' "$*" >> "$TEST_PSQL_LOG"`,
+      `for a in "$@"; do case "$a" in --file=*|-f|-c) exit 0 ;; esac; done`,
+      `sql=$(cat)`,
+      `case "$sql" in`,
+      `  *"to_regclass('pgroll.migrations')"*) echo t ;;`,
+      `  *"migration_type = 'baseline'"*) echo 1 ;;`,
+      `  *"SELECT count(*) FROM pgroll.migrations"*) [ -f "$TEST_APPLIED" ] && echo 1 || echo 0 ;;`,
+      `esac`,
+    ].join("\n"),
+  );
+  await stubShBin(bin, "pg_ctl", `[ "$1" = initdb ] && mkdir -p "$3"\nexit 0`);
+  await stubShBin(bin, "postgres", `exit 0`);
+  try {
+    const mig = await new Deno.Command("nu", {
+      args: [`${MECHA}services/migrate/migrate.nu`, migDir, "00_initdb"],
+      cwd: MECHA,
+      env: withPath(bin, {
+        DATABASE_URL: "postgres://localhost/test",
+        TEST_APPLIED: `${work}/applied.log`,
+        TEST_PSQL_LOG: `${work}/migrate-psql.log`,
+      }),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(mig.success, true, new TextDecoder().decode(mig.stderr));
+    assert.equal((await Deno.readTextFile(`${work}/applied.log`)).trim(), "01_first.json");
+    const migPsql = await Deno.readTextFile(`${work}/migrate-psql.log`);
+    assert.match(migPsql, /roles\.sql/);
+    assert.match(migPsql, /reconcile\.sql/);
+
+    const db = await new Deno.Command("nu", {
+      args: [`${MECHA}services/database/entrypoint.nu`, initDir, "postgres"],
+      cwd: MECHA,
+      env: withPath(bin, {
+        BAYT_LOCAL_WORK_DIR: work,
+        ELECTRIC_PASSWORD: "elec",
+        AUTHENTICATOR_PASSWORD: "auth",
+        TEST_APPLIED: `${work}/applied.log`,
+        TEST_PSQL_LOG: `${work}/db-psql.log`,
+      }),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(db.success, true, new TextDecoder().decode(db.stderr));
+    const dbPsql = await Deno.readTextFile(`${work}/db-psql.log`);
+    assert.match(dbPsql, /001_init\.sql/);
+    assert.match(dbPsql, /--set=electric=elec/);
+  } finally {
+    await Deno.remove(work, { recursive: true });
+  }
+}});
+
+// Docker Compose v2/v5 emits PascalCase State in JSON, and Nushell's 1..0
+// evaluates to [1, 0] rather than an empty range.
+Deno.test("benchmark.nu reads PascalCase compose State and refuses non-positive iterations", async () => {
+  const work = await Deno.makeTempDir({ prefix: "mecha-bench-nu-" });
+  const bin = `${work}/bin`;
+  await Deno.mkdir(bin);
+  await stubNuBin(
+    bin,
+    "docker",
+    `def --wrapped main [...args: string] { if ("ps" in $args) { print ([{"State": "running"} {"State": "exited"}] | each { to json -r } | str join (char nl)) } }`,
+  );
+  try {
+    for (const args of [["--iterations", "0"], ["crud", "--iterations", "0"], ["cdc", "--iterations", "-1"]]) {
+      const bad = await new Deno.Command("nu", {
+        args: [`${MECHA}scripts/benchmark.nu`, ...args],
+        cwd: MECHA,
+        env: withPath(bin),
+        stdout: "piped",
+        stderr: "piped",
+      }).output();
+      assert.equal(bad.success, false, args.join(" "));
+      assert.match(new TextDecoder().decode(bad.stderr), /--iterations must be >= 1/);
+    }
+    const startup = await new Deno.Command("nu", {
+      args: [`${MECHA}scripts/benchmark.nu`, "startup"],
+      cwd: MECHA,
+      env: withPath(bin),
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    assert.equal(startup.success, true, new TextDecoder().decode(startup.stderr));
+    assert.match(new TextDecoder().decode(startup.stdout), /services:\s+1\b/);
+  } finally {
+    await Deno.remove(work, { recursive: true });
+  }
 });

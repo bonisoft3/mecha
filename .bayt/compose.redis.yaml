@@ -2,7 +2,7 @@
 services:
   libraries_mecha-redis:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.redis
       target: redis
       tags:
@@ -29,7 +29,7 @@ services:
         - redis
   libraries_mecha-redis_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.redis
       target: redis_bayt
       args:

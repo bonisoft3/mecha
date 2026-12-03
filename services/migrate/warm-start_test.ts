@@ -5,7 +5,10 @@ import { pgTest, postgres } from "../compute/pg-test.ts";
 for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
   pgTest(`${file} preserves warm history and delegates version compatibility to pgroll`, async () => {
     await using server = await postgres();
-    const directory = await Deno.makeTempDir();
+    const root = await Deno.makeTempDir();
+    const directory = `${root}/set[1](a)`;
+    await Deno.mkdir(directory);
+    await Deno.writeTextFile(`${directory}/reconcile.sql`, "CREATE TABLE IF NOT EXISTS warm_reconciled (id int);");
     const db = new pg.Client({ connectionString: server.url });
     await db.connect();
     const boot = async () => {
@@ -22,6 +25,7 @@ for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
       FROM pgroll.migrations`)).rows[0];
     try {
       await boot();
+      assert.equal((await db.query("SELECT to_regclass('public.warm_reconciled') IS NOT NULL AS ok")).rows[0].ok, true);
       await db.query(`INSERT INTO pgroll.migrations
         (schema,name,migration,done,parent,migration_type,resulting_schema)
         SELECT 'fixture',i::text,'{}',true,CASE WHEN i>1 THEN (i-1)::text END,'inferred',
@@ -61,7 +65,7 @@ for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
       await assert.rejects(boot, /unexpected pgroll.find_version_schema definition/);
     } finally {
       await db.end();
-      await Deno.remove(directory, { recursive: true });
+      await Deno.remove(root, { recursive: true });
     }
   });
 }

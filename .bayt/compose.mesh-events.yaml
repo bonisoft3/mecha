@@ -6,7 +6,7 @@ services:
         libraries_mecha-mesh-image: service:libraries_mecha-mesh-image
         libraries_mecha-caddy: service:libraries_mecha-caddy
         libraries_mecha-redis: service:libraries_mecha-redis
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.mesh-events
       target: mesh-events
       tags:
@@ -47,7 +47,7 @@ services:
         libraries_mecha-mesh-image_bayt: service:libraries_mecha-mesh-image_bayt
         libraries_mecha-caddy_bayt: service:libraries_mecha-caddy_bayt
         libraries_mecha-redis_bayt: service:libraries_mecha-redis_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.mesh-events
       target: mesh-events_bayt
       args:
@@ -59,7 +59,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-mesh-image_srcs: service:libraries_mecha-mesh-image_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.mesh-events
       target: mesh-events_srcs
       args:

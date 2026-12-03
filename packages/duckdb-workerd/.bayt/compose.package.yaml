@@ -4,7 +4,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha_packages_duckdb-workerd-dist: service:libraries_mecha_packages_duckdb-workerd-dist
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.package
       target: package
       tags:
@@ -19,7 +19,7 @@ services:
     scale: 0
   libraries_mecha_packages_duckdb-workerd-package_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.package
       target: package_bayt
       args:

@@ -2,7 +2,7 @@
 services:
   libraries_mecha_packages_duckdb-workerd-pull:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.pull
       target: pull
       tags:
@@ -17,7 +17,7 @@ services:
     scale: 0
   libraries_mecha_packages_duckdb-workerd-pull_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.pull
       target: pull_bayt
       args:

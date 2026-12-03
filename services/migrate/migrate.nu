@@ -64,7 +64,7 @@ def main [dir: string, baseline: string] {
 			}
 			rm -rf $scratch
 		}
-		let files = (if ($dir | path exists) { glob ($dir | path join "*.json" | str replace -a (char -u 5c) "/") | sort } else { [] })
+		let files = (if ($dir | path exists) { do { cd $dir; glob "*.json" --no-dir } | sort } else { [] })
 		# The latest applied migration the set still carries: one the set has
 		# dropped never reaches a fresh volume, so it orders nothing.
 		let carried = ($files | each {|f| $f | path parse | get stem })
@@ -83,7 +83,7 @@ def main [dir: string, baseline: string] {
 			}
 			$latest = $name
 		}
-		let sql_files = (if ($dir | path exists) { glob ($dir | path join "*.sql" | str replace -a (char -u 5c) "/") | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql"] } } else { [] })
+		let sql_files = (if ($dir | path exists) { do { cd $dir; glob "*.sql" --no-dir } | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql"] } } else { [] })
 		for file in $sql_files {
 			let r = (^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" $"--file=($file)" | complete)
 			if $r.exit_code != 0 {

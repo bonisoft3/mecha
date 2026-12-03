@@ -2,7 +2,7 @@
 services:
   libraries_mecha-activepieces-image:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.activepieces-image
       target: activepieces-image
       tags:
@@ -17,7 +17,7 @@ services:
     scale: 0
   libraries_mecha-activepieces-image_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.activepieces-image
       target: activepieces-image_bayt
       args:
@@ -27,7 +27,7 @@ services:
     scale: 0
   libraries_mecha-activepieces-image_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.activepieces-image
       target: activepieces-image_srcs
       args:

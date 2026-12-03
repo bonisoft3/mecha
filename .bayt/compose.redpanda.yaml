@@ -2,7 +2,7 @@
 services:
   libraries_mecha-redpanda:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.redpanda
       target: redpanda
       tags:
@@ -38,7 +38,7 @@ services:
     - "9092"
   libraries_mecha-redpanda_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.redpanda
       target: redpanda_bayt
       args:

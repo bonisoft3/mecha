@@ -15,6 +15,7 @@ aqua.minisign = false
 [tools]
 "github:bufbuild/buf" = "1.74.0"
 "github:cue-lang/cue" = "0.18.0"
+"github:nushell/nushell" = "0.116.1"
 "github:hairyhenderson/gomplate" = "5.0.0"
 "github:denoland/deno" = "v2.9.7"
 "github:go-task/task" = "v3.54.0"

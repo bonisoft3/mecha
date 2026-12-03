@@ -4,7 +4,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-extensions-build: service:libraries_mecha-extensions-build
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.extensions-image
       target: extensions-image
       tags:
@@ -19,7 +19,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-extensions-build_bayt: service:libraries_mecha-extensions-build_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.extensions-image
       target: extensions-image_bayt
       args:
@@ -31,7 +31,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-extensions-build_srcs: service:libraries_mecha-extensions-build_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.extensions-image
       target: extensions-image_srcs
       args:

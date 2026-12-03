@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-clock-image: service:libraries_mecha-clock-image
         libraries_mecha-ticker: service:libraries_mecha-ticker
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.clock
       target: clock
       tags:
@@ -34,7 +34,7 @@ services:
       additional_contexts:
         libraries_mecha-clock-image_bayt: service:libraries_mecha-clock-image_bayt
         libraries_mecha-ticker_bayt: service:libraries_mecha-ticker_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.clock
       target: clock_bayt
       args:
@@ -46,7 +46,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-clock-image_srcs: service:libraries_mecha-clock-image_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.clock
       target: clock_srcs
       args:

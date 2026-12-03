@@ -4,7 +4,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-database: service:libraries_mecha-database
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.nubox
       target: nubox
       tags:
@@ -23,7 +23,7 @@ services:
     scale: 0
   libraries_mecha-nubox_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.nubox
       target: nubox_bayt
       args:

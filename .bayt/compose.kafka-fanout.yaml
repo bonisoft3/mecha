@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-redis: service:libraries_mecha-redis
         libraries_mecha-redpanda: service:libraries_mecha-redpanda
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.kafka-fanout
       target: kafka-fanout
       tags:
@@ -30,7 +30,7 @@ services:
     restart: on-failure
   libraries_mecha-kafka-fanout_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.kafka-fanout
       target: kafka-fanout_bayt
       args:
@@ -40,7 +40,7 @@ services:
     scale: 0
   libraries_mecha-kafka-fanout_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.kafka-fanout
       target: kafka-fanout_srcs
       args:

@@ -49,6 +49,12 @@ checksum = "sha256:1a8d6778176f8d6dfc9182342109a44a8dfafb73f91f5d297276f25960589
 url = "https://github.com/bufbuild/buf/releases/download/v1.74.0/buf-Darwin-x86_64.tar.gz"
 url_api = "https://api.github.com/repos/bufbuild/buf/releases/assets/641110851"
 
+[tools."github:bufbuild/buf"."platforms.windows-arm64"]
+checksum = "sha256:a4f5e21168f5b16130ac35abd6e1a38587568ffc723d349e52093a03d6206309"
+checksum_source = "mise-versions"
+url = "https://github.com/bufbuild/buf/releases/download/v1.74.0/buf-Windows-arm64.zip"
+url_api = "https://api.github.com/repos/bufbuild/buf/releases/assets/641111358"
+
 [tools."github:bufbuild/buf"."platforms.windows-x64"]
 checksum = "sha256:b0e26af2a4bef62724f6a58114a6027e3a19bdf98033b2107995bc243d7c8c97"
 url = "https://github.com/bufbuild/buf/releases/download/v1.74.0/buf-Windows-x86_64.zip"
@@ -108,6 +114,12 @@ checksum = "sha256:d122cb6717bc6b80240882a3a85ae5d364e5483e57829c185d58214bd9320
 url = "https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_darwin_amd64.tar.gz"
 url_api = "https://api.github.com/repos/cue-lang/cue/releases/assets/786930833"
 
+[tools."github:cue-lang/cue"."platforms.windows-arm64"]
+checksum = "sha256:77e3ec0cb46bfbbf76967bd1bbdb94769084ddf489d77504f0c6a26e51d5ac82"
+checksum_source = "mise-versions"
+url = "https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_windows_arm64.zip"
+url_api = "https://api.github.com/repos/cue-lang/cue/releases/assets/786930832"
+
 [tools."github:cue-lang/cue"."platforms.windows-x64"]
 checksum = "sha256:c2b17fc673b1395704cf4db657327c5f9da831edab5164531ec315ba05bb95b4"
 url = "https://github.com/cue-lang/cue/releases/download/v0.18.0/cue_v0.18.0_windows_amd64.zip"
@@ -121,6 +133,7 @@ url_api = "https://api.github.com/repos/cue-lang/cue/releases/assets/786930836"
 [[tools."github:dapr/cli"]]
 version = "1.17.0"
 backend = "github:dapr/cli"
+unsupported_platforms = ["windows-arm64"]
 
 [tools."github:dapr/cli"."platforms.linux-arm64"]
 checksum = "sha256:09b1e2fbc1e1c977d16077e04b92070cbae97b4539fd07085fcf3644575faa8c"
@@ -180,6 +193,7 @@ url_api = "https://api.github.com/repos/dapr/cli/releases/assets/363648659"
 [[tools."github:dapr/dapr"]]
 version = "1.17.3"
 backend = "github:dapr/dapr"
+unsupported_platforms = ["windows-arm64"]
 
 [tools."github:dapr/dapr"."platforms.linux-arm64"]
 checksum = "sha256:7dd758f08040ee975c2aa577b012f51b01b0bfab2b1ff527666ed23b63e43ae0"
@@ -285,6 +299,12 @@ checksum = "sha256:95daaff11c116a52ad54785e7914c8e9c9cdcaba793c5ed929c74ca2d8e62
 url = "https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-apple-darwin.zip"
 url_api = "https://api.github.com/repos/denoland/deno/releases/assets/568516488"
 
+[tools."github:denoland/deno"."platforms.windows-arm64"]
+checksum = "sha256:c4c4ac8bfdaa37814bda5c05fc9cdf2154904e2ef8277673a30bdceaaa649807"
+checksum_source = "mise-versions"
+url = "https://github.com/denoland/deno/releases/download/v2.9.7/deno-aarch64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/denoland/deno/releases/assets/568444935"
+
 [tools."github:denoland/deno"."platforms.windows-x64"]
 checksum = "sha256:a0c3101b4158d1dfb7d6a78a7bf0f3de80c96bb423c152beec8beb22786f2238"
 url = "https://github.com/denoland/deno/releases/download/v2.9.7/deno-x86_64-pc-windows-msvc.zip"
@@ -343,6 +363,12 @@ url_api = "https://api.github.com/repos/go-task/task/releases/assets/604090006"
 checksum = "sha256:0543b0844a725814c0412d3f4bed12873ce9ed0da207b15775f63a97d734aac0"
 url = "https://github.com/go-task/task/releases/download/v3.54.0/task_darwin_amd64.tar.gz"
 url_api = "https://api.github.com/repos/go-task/task/releases/assets/604090006"
+
+[tools."github:go-task/task"."platforms.windows-arm64"]
+checksum = "sha256:4618ea027582738a056af9a5b78086c402e93c82c1c67df0eab2d20c649608e2"
+checksum_source = "mise-versions"
+url = "https://github.com/go-task/task/releases/download/v3.54.0/task_windows_arm64.zip"
+url_api = "https://api.github.com/repos/go-task/task/releases/assets/604090004"
 
 [tools."github:go-task/task"."platforms.windows-x64"]
 checksum = "sha256:837f42f71899ea41d07a47acc81d4d6ea80cb41c68292345f915c656473efcb7"
@@ -403,6 +429,12 @@ checksum = "sha256:eb885d994eb63170fe1e3c58e022df40e86eb342f24c910df6d0f58dff396
 url = "https://github.com/hairyhenderson/gomplate/releases/download/v5.0.0/gomplate_darwin-amd64"
 url_api = "https://api.github.com/repos/hairyhenderson/gomplate/releases/assets/343795504"
 
+[tools."github:hairyhenderson/gomplate"."platforms.windows-arm64"]
+checksum = "sha256:5c22c0211c3e82149b0f8abc47bf15dd0cbbb6f77469d92b377034381c37c862"
+checksum_source = "mise-versions"
+url = "https://github.com/hairyhenderson/gomplate/releases/download/v5.0.0/gomplate_windows-386.exe"
+url_api = "https://api.github.com/repos/hairyhenderson/gomplate/releases/assets/343795586"
+
 [tools."github:hairyhenderson/gomplate"."platforms.windows-x64"]
 checksum = "sha256:9df739a49bea6a81b85a80c7ebaef876907923f1af865f54f33a762c1238a514"
 url = "https://github.com/hairyhenderson/gomplate/releases/download/v5.0.0/gomplate_windows-amd64.zip"
@@ -412,6 +444,58 @@ url_api = "https://api.github.com/repos/hairyhenderson/gomplate/releases/assets/
 checksum = "sha256:9df739a49bea6a81b85a80c7ebaef876907923f1af865f54f33a762c1238a514"
 url = "https://github.com/hairyhenderson/gomplate/releases/download/v5.0.0/gomplate_windows-amd64.zip"
 url_api = "https://api.github.com/repos/hairyhenderson/gomplate/releases/assets/343795592"
+
+[[tools."github:nushell/nushell"]]
+version = "0.116.1"
+backend = "github:nushell/nushell"
+
+[tools."github:nushell/nushell"."platforms.linux-arm64"]
+checksum = "sha256:e7bbb1639253fb83e2391600b957ba3e918f04a2c81850e9f30a68cb1ef20ef8"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-aarch64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610027667"
+
+[tools."github:nushell/nushell"."platforms.linux-arm64-musl"]
+checksum = "sha256:b103770c00bf322c409caa007aad44882d1cc5d24d82f719f877812ac33d6ad1"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-aarch64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610022369"
+
+[tools."github:nushell/nushell"."platforms.linux-x64"]
+checksum = "sha256:d6d8ace4be491ed8abba4026e73b60c0470b4671d7039307e7d772282ef863da"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-x86_64-unknown-linux-gnu.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610020338"
+
+[tools."github:nushell/nushell"."platforms.linux-x64-musl"]
+checksum = "sha256:13ef75df08df30f8d7b031df538e82a52c6e74ce839b1a9091c3a3f1969c3742"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-x86_64-unknown-linux-musl.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610034802"
+
+[tools."github:nushell/nushell"."platforms.macos-arm64"]
+checksum = "sha256:302fb3dfc5d44e7fe0d5b8227be8e75b4c3956ca8d4804234e5c68fbdd3e4917"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-aarch64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610028991"
+
+[tools."github:nushell/nushell"."platforms.macos-x64"]
+checksum = "sha256:44306f0766f2be0e763d0c7a6a6774537589a335797a199d8e5b473d766ec6bd"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-x86_64-apple-darwin.tar.gz"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610039812"
+
+[tools."github:nushell/nushell"."platforms.windows-arm64"]
+checksum = "sha256:e02a822226f4ea841cdfece707bac2a8b5888b3cfb6d4065a502e01ea5237092"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-aarch64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610041291"
+
+[tools."github:nushell/nushell"."platforms.windows-x64"]
+checksum = "sha256:6658c9e61fe42c88326c1caa99e8dc9ad99bec6c0bc353e6ecb7c5d3f79feed7"
+checksum_source = "mise-versions"
+url = "https://github.com/nushell/nushell/releases/download/0.116.1/nu-0.116.1-x86_64-pc-windows-msvc.zip"
+url_api = "https://api.github.com/repos/nushell/nushell/releases/assets/610069956"
 
 [[tools."github:pnpm/pnpm"]]
 version = "10.32.1"
@@ -461,6 +545,12 @@ url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/371216287"
 checksum = "sha256:8b83277343bbc400fdb90608bd51b4f56e380e6624ac5fd0e11d6c08815e3f04"
 url = "https://github.com/pnpm/pnpm/releases/download/v10.32.1/pnpm-macos-x64"
 url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/371216287"
+
+[tools."github:pnpm/pnpm"."platforms.windows-arm64"]
+checksum = "sha256:6b18a614367c127f76ca8f68eaa88b3415f9921929a40b608279069c240c0826"
+checksum_source = "mise-versions"
+url = "https://github.com/pnpm/pnpm/releases/download/v10.32.1/pnpm-win-arm64.exe"
+url_api = "https://api.github.com/repos/pnpm/pnpm/releases/assets/371216283"
 
 [tools."github:pnpm/pnpm"."platforms.windows-x64"]
 checksum = "sha256:849141504c83bcd08a3d84dc20d43cff2584d672138d28c33ad62bdac809e7f2"
@@ -521,6 +611,12 @@ checksum = "sha256:bbb658c40711b7dc37a258d6cb110a6b0ae4d0bc61c93c38c045e01b091f2
 url = "https://github.com/redpanda-data/connect/releases/download/v4.114.0/redpanda-connect_4.114.0_darwin_amd64.tar.gz"
 url_api = "https://api.github.com/repos/redpanda-data/connect/releases/assets/646824862"
 
+[tools."github:redpanda-data/connect"."platforms.windows-arm64"]
+checksum = "sha256:7c539c269c6fcb976c194c0de925e770469142e8112613a640a58339bd07ee1e"
+checksum_source = "mise-versions"
+url = "https://github.com/redpanda-data/connect/releases/download/v4.114.0/redpanda-connect_4.114.0_windows_arm64.tar.gz"
+url_api = "https://api.github.com/repos/redpanda-data/connect/releases/assets/646824860"
+
 [tools."github:redpanda-data/connect"."platforms.windows-x64"]
 checksum = "sha256:02dc10a107b6965d111f08f4841a1cb7e6415d84234ce93c52722695bd862324"
 url = "https://github.com/redpanda-data/connect/releases/download/v4.114.0/redpanda-connect_4.114.0_windows_amd64.tar.gz"
@@ -570,6 +666,10 @@ url = "https://nodejs.org/dist/v26.11.1/node-v26.11.1-darwin-x64.tar.gz"
 [tools.node."platforms.macos-x64-baseline"]
 checksum = "sha256:9a8129bd9ab08039793dd1143a7aedee6b5d60ac06592ad938d8bddf36142f3a"
 url = "https://nodejs.org/dist/v26.11.1/node-v26.11.1-darwin-x64.tar.gz"
+
+[tools.node."platforms.windows-arm64"]
+checksum = "sha256:8dd03add3ed431eb436306f9abe946434bce928d2bf967b04117dc3755051208"
+url = "https://nodejs.org/dist/v26.11.1/node-v26.11.1-win-arm64.zip"
 
 [tools.node."platforms.windows-x64"]
 checksum = "sha256:97f36a8a9684ff0d3e35758b4610fef5b628a5880e96f2ccc11240e5daf9934e"

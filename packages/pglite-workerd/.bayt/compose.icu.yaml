@@ -2,7 +2,7 @@
 services:
   libraries_mecha_packages_pglite-workerd-icu:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.icu
       target: icu
       tags:
@@ -17,7 +17,7 @@ services:
     scale: 0
   libraries_mecha_packages_pglite-workerd-icu_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.icu
       target: icu_bayt
       args:
@@ -27,7 +27,7 @@ services:
     scale: 0
   libraries_mecha_packages_pglite-workerd-icu_outs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.icu
       target: icu_outs
       args:

@@ -2,7 +2,7 @@
 services:
   libraries_mecha-tsbifrost:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.tsbifrost
       target: tsbifrost
       tags:
@@ -16,7 +16,7 @@ services:
     - 8090:8090
   libraries_mecha-tsbifrost_bayt:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.tsbifrost
       target: tsbifrost_bayt
       args:

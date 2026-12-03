@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-crud: service:libraries_mecha-crud
         root: ../../..
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.caddy
       target: caddy
       tags:
@@ -82,7 +82,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-crud_bayt: service:libraries_mecha-crud_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.caddy
       target: caddy_bayt
       args:
@@ -92,7 +92,7 @@ services:
     scale: 0
   libraries_mecha-caddy_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.caddy
       target: caddy_srcs
       args:

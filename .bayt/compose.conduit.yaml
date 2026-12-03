@@ -7,7 +7,7 @@ services:
         libraries_mecha-database: service:libraries_mecha-database
         libraries_mecha-mesh-events: service:libraries_mecha-mesh-events
         libraries_mecha-migrate: service:libraries_mecha-migrate
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.conduit
       target: conduit
       tags:
@@ -59,7 +59,7 @@ services:
         libraries_mecha-database_bayt: service:libraries_mecha-database_bayt
         libraries_mecha-mesh-events_bayt: service:libraries_mecha-mesh-events_bayt
         libraries_mecha-migrate_bayt: service:libraries_mecha-migrate_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.conduit
       target: conduit_bayt
       args:
@@ -69,7 +69,7 @@ services:
     scale: 0
   libraries_mecha-conduit_srcs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.conduit
       target: conduit_srcs
       args:

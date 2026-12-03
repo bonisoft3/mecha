@@ -5,7 +5,7 @@ services:
       additional_contexts:
         libraries_mecha-database: service:libraries_mecha-database
         libraries_mecha-migrate: service:libraries_mecha-migrate
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.electric
       target: electric
       tags:
@@ -48,7 +48,7 @@ services:
       additional_contexts:
         libraries_mecha-database_bayt: service:libraries_mecha-database_bayt
         libraries_mecha-migrate_bayt: service:libraries_mecha-migrate_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.electric
       target: electric_bayt
       args:

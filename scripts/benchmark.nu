@@ -24,6 +24,10 @@ def time-block [block: closure] {
     (date now) - $start
 }
 
+def check-iterations [iterations: int] {
+    if $iterations < 1 { error make {msg: "--iterations must be >= 1"} }
+}
+
 # --- Stack startup ---------------------------------------------------
 
 def "main startup" [] {
@@ -35,8 +39,9 @@ def "main startup" [] {
         ^docker compose up -d --wait
     }
 
-    let services = (^docker compose ps --format json | lines | each { from json })
-    let healthy = ($services | where state == "running" | length)
+    let raw = (^docker compose ps --format json | str trim)
+    let services = (if ($raw | is-empty) { [] } else if ($raw | str starts-with "[") { $raw | from json } else { $raw | lines | where ($it | is-not-empty) | each { from json } })
+    let healthy = ($services | where {|it| ($it.State? | default ($it.state? | default "")) == "running" } | length)
 
     print $"  total:     ($started)"
     print $"  services:  ($healthy)"
@@ -46,6 +51,7 @@ def "main startup" [] {
 # --- CRUD latency ----------------------------------------------------
 
 def "main crud" [--iterations: int = 10] {
+    check-iterations $iterations
     print $"=== CRUD Insert Latency \(($iterations) runs\) ==="
 
     let samples = (1..$iterations | each { |i|
@@ -54,17 +60,20 @@ def "main crud" [--iterations: int = 10] {
         } | into int | $in / 1000000  # ns → ms
     })
 
-    let stats = ($samples | math avg | into int)
-    let min = ($samples | math min | into int)
-    let max = ($samples | math max | into int)
+    if ($samples | is-not-empty) {
+        let stats = ($samples | math avg | into int)
+        let min = ($samples | math min | into int)
+        let max = ($samples | math max | into int)
 
-    $samples | each { |s| print $"  insert: ($s)ms" }
-    print $"  mean=($stats)ms  min=($min)ms  max=($max)ms"
+        $samples | each { |s| print $"  insert: ($s)ms" }
+        print $"  mean=($stats)ms  min=($min)ms  max=($max)ms"
+    }
 }
 
 # --- CDC pipeline latency --------------------------------------------
 
 def "main cdc" [--iterations: int = 5] {
+    check-iterations $iterations
     print $"=== CDC Pipeline Latency \(insert → enrichment\) ==="
 
     let samples = (1..$iterations | each { |i|
@@ -89,7 +98,7 @@ def "main cdc" [--iterations: int = 5] {
         }
     } | compact)
 
-    if ($samples | length) > 0 {
+    if ($samples | is-not-empty) {
         let stats = ($samples | math avg | into int)
         print $"  mean=($stats)ms  n=($samples | length)"
     }
@@ -100,6 +109,7 @@ def "main cdc" [--iterations: int = 5] {
 def main [
     --iterations: int = 5            # number of iterations for each benchmark
 ] {
+    check-iterations $iterations
     print $"Mecha v2 Benchmark"
     print $"Iterations: ($iterations)"
     print $"Date:       (date now | format date '%Y-%m-%dT%H:%M:%S')"

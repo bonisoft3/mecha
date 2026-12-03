@@ -4,7 +4,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-database-image: service:libraries_mecha-database-image
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.database
       target: database
       tags:
@@ -81,7 +81,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-database-image_bayt: service:libraries_mecha-database-image_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.database
       target: database_bayt
       args:
@@ -93,7 +93,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha-database-image_srcs: service:libraries_mecha-database-image_srcs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.database
       target: database_srcs
       args:

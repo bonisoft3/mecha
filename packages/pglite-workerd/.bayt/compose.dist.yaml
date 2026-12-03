@@ -4,7 +4,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha_packages_pglite-workerd-wasm_outs: service:libraries_mecha_packages_pglite-workerd-wasm_outs
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.dist
       target: dist
       tags:
@@ -21,7 +21,7 @@ services:
     build:
       additional_contexts:
         libraries_mecha_packages_pglite-workerd-wasm_bayt: service:libraries_mecha_packages_pglite-workerd-wasm_bayt
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.dist
       target: dist_bayt
       args:
@@ -31,7 +31,7 @@ services:
     scale: 0
   libraries_mecha_packages_pglite-workerd-dist_outs:
     build:
-      context: ..
+      context: ".."
       dockerfile: .bayt/Dockerfile.dist
       target: dist_outs
       args:

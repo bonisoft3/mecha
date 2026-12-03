@@ -470,9 +470,19 @@ It updates only affected retained partition inputs in
 the claim transaction, then acknowledges that captured baseline into `captured_<name>` tables.
 Acknowledgment is after commit: a crash cannot discard uncaptured work. Pure
 calculation uses immutable retained inputs while CDC continues accumulating the
-next difference. Publication writes changed sink keys and commits partition
-ownership, outputs and the Durex receipt in one PostgreSQL transaction. First
-adoption reconciles legacy sink rows. A computation-version change repeats that
+next difference. After first adoption, partitions publish as they finish:
+each slice of partitions commits its ownership and every sink's rows in one
+PostgreSQL transaction, so a partition is never half published, and records
+the capture that published it. Slices start at one partition and double up to
+128, so the first partition waits on no other. A retry of the same capture
+skips the partitions it already published. The completion hook, `initialized`
+and the Durex receipt commit last, once every partition of the capture is
+published; a hook therefore sees the whole capture. Partitions run in order of
+how many of their output relations the difference touches, then by key: an
+edit usually changes several of a partition's relations, while a global
+dependency reaches the others through one. A row may move to a partition
+published earlier from one of the same capture still pending. First
+adoption reconciles legacy sink rows in one transaction with the receipt. A computation-version change repeats that
 full reconciliation under the new sink policy, with its pending publication
 retained across capture and restart. A sink key cannot belong to two
 partitions. Indexed sink guards mark an owned partition for repair when a write
@@ -493,8 +503,8 @@ global dependency can legitimately affect every partition.
 RisingWave's shared `postgres-cdc` source with `transactional = 'true'` reads a single
 replication slot and injects barriers at PostgreSQL transaction commit boundaries,
 preserving cross-table transaction consistency across streaming joins and aggregates.
-Sink publication is atomic and retries cannot overwrite newer completed
-work. pg_duckpipe independently feeds the lake and does not supply this runtime's
+Each partition's sink publication is atomic and retries cannot overwrite newer
+completed work. pg_duckpipe independently feeds the lake and does not supply this runtime's
 input frontier.
 
 Native readiness is event-driven. Each pipeline maintains a single-row

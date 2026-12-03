@@ -130,6 +130,7 @@ async function fixture(uuid = false) {
   const baselines: Row[][] = [];
   const calculated: string[] = [];
   let failCalculation = false;
+  let beforeCalculate: ((bucket: string) => Promise<void>) | undefined;
   let failAck = false;
   let overlap = false;
   let noise = false;
@@ -171,7 +172,13 @@ async function fixture(uuid = false) {
         sinkWrites: { sink: write },
         calculate: (value) => {
           const { totals } = value as { totals: Row[] };
-          calculated.push(totals.map((row) => String(row.bucket)).join(","));
+          const buckets = totals.map((row) => String(row.bucket)).join(",");
+          calculated.push(buckets);
+          if (beforeCalculate) {
+            return beforeCalculate(buckets).then(() => ({
+              sink: totals.map((row) => ({ id: row.bucket, amount: row.amount })),
+            }));
+          }
           if (failCalculation) {
             throw new Error(
               "calculation interrupted after durable capture",
@@ -248,6 +255,7 @@ async function fixture(uuid = false) {
     poll,
     runtime: () => runtime,
     fail: (value: boolean) => failCalculation = value,
+    beforeCalculate: (hook: typeof beforeCalculate) => beforeCalculate = hook,
     failAck: (value: boolean) => failAck = value,
     overlap: (value: boolean) => overlap = value,
     noise: (value: boolean) => noise = value,
@@ -634,6 +642,47 @@ pgTest(
 );
 
 pgTest(
+  "native partitions publish as each finishes and a retry skips the published ones",
+  async () => {
+    await using f = await fixture();
+    await f.start();
+    await f.poll();
+    let seen: Row[] | undefined;
+    f.beforeCalculate(async (bucket) => {
+      if (bucket !== "b" || seen) return;
+      seen = (await f.db.query("SELECT id,amount::int FROM sink ORDER BY id"))
+        .rows;
+      throw new Error("calculation interrupted after a published partition");
+    });
+    await f.db.query(
+      "UPDATE item SET amount=20 WHERE id='a1'; UPDATE item SET amount=70 WHERE id='b1'",
+    );
+    const before = f.calculated.length;
+    await f.invalidate();
+    await f.failed();
+    // b's calculation already saw a's new total; the batch was not settled.
+    assertEquals(seen, [{ id: "a", amount: 23 }, { id: "b", amount: 7 }]);
+    await f.db.query("UPDATE graphile_worker._private_jobs SET run_at=now()");
+    await until(async () =>
+      (await f.db.query(
+        "SELECT requested=completed AS done FROM compute.batch",
+      )).rows[0].done
+    );
+    assertEquals(f.calculated.slice(before), ["a", "b", "b"]);
+    assertEquals(
+      (await f.db.query("SELECT id,amount::int FROM sink ORDER BY id")).rows,
+      [{ id: "a", amount: 23 }, { id: "b", amount: 70 }],
+    );
+    assertEquals(
+      (await f.db.query(
+        "SELECT count(*)::int AS n FROM compute.stream_partition WHERE dirty",
+      )).rows,
+      [{ n: 0 }],
+    );
+  },
+);
+
+pgTest(
   "source and sink edits during calculation retain repairs outside the active partition",
   async () => {
     await using f = await fixture();
@@ -670,7 +719,9 @@ pgTest(
         [{ key: "a" }],
       );
       await f.poll();
-      assertEquals(f.calculated, ["a", "b", "b", "a", "b"]);
+      // The last batch runs b, whose source changed, before a, which only
+      // repairs a sink edit.
+      assertEquals(f.calculated, ["a", "b", "b", "b", "a"]);
       assertEquals(
         (await f.db.query("SELECT id,amount::int FROM sink ORDER BY id")).rows,
         [{ id: "a", amount: 5 }, { id: "b", amount: 11 }],

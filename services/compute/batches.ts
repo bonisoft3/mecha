@@ -15,7 +15,9 @@ export type BatchSpec = {
 	capture(client: pg.PoolClient, prepared?: unknown): Promise<unknown>;
 	captured?(inputs: unknown): Promise<void>;
 	supersedeOnForeignKey?: boolean;
-	calculate(inputs: unknown): Promise<unknown>;
+	// `progress.publish` commits part of the output before the batch settles,
+	// each body in its own transaction under the batch lock.
+	calculate(inputs: unknown, progress?: Progress): Promise<unknown>;
 	stage?(
 		client: pg.PoolClient,
 		output: unknown,
@@ -26,6 +28,9 @@ export type BatchSpec = {
 	publish(client: pg.PoolClient, output: unknown): Promise<void>;
 	release?(inputs: unknown, output: unknown): Promise<void>;
 	discard?(output: unknown): Promise<void>;
+};
+export type Progress = {
+	publish(body: (client: pg.PoolClient) => Promise<void>): Promise<void>;
 };
 export type Batches = {
 	invalidate(tables?: string[]): Promise<void>;
@@ -698,10 +703,13 @@ export async function openBatches(
 				});
 				return;
 			}
-			const output = await claim.spec.calculate(claim.inputs);
+			let output: unknown;
 			let settled = false;
 			try {
 				try {
+					output = await claim.spec.calculate(claim.inputs, {
+						publish: (body) => transaction(db, body),
+					});
 					const settleClaim = async (client: pg.PoolClient) => {
 						await settleWork(client, key, "done", {});
 						await client.query(
@@ -807,7 +815,7 @@ export async function openBatches(
 				}
 				settled = true;
 			} finally {
-				if (!settled) await claim.spec.discard?.(output);
+				if (!settled && output !== undefined) await claim.spec.discard?.(output);
 			}
 			await claim.spec.release?.(claim.inputs, output);
 		},

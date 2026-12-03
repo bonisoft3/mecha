@@ -757,7 +757,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// too (OIDC_PROVIDERS): a release turns on these, a local stack none,
 		// so it signs in by what needs no one else. A provider signs a person
 		// in, so it presupposes `auth`.
-		admin?: {emails: [...string], membership: {table: string, group: string, user: string}}
+		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool}
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")

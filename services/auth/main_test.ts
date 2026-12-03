@@ -2311,57 +2311,70 @@ Deno.test({
 });
 
 const adminProviders = providersFrom(k => ({ OIDC_PROVIDERS: "email", OIDC_EMAIL_CLIENT_ID: "origin", OIDC_EMAIL_ISSUER: "https://id.example.test" }[k]));
+const googleProviders = providersFrom(k => ({ OIDC_PROVIDERS: "google,other", OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_OTHER_CLIENT_ID: "origin", OIDC_OTHER_ISSUER: "https://other.example.test" }[k]));
+const memberColumns = { group: "group_id", user: "user_id" };
+/** A passkey account's standing session, signed in a day ago with no step-up
+ * since, carrying a display email no provider verified. */
+async function standing(a: { user: { id: string }; key: { id: string } }) {
+  const time = Math.floor(Date.now() / 1000);
+  return { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: a.user.id, way: { kind: "passkey", credential: a.key.id },
+    since: time - 86400, exp: time + 3600, email: "operator@example.test" }) };
+}
+const atAdmin = (serve: (req: Request) => Promise<Response>, route: string, body: unknown, session: Record<string, string>) =>
+  serve(atDoor(`/auth/admin${route}`, body, door, undefined, session, `https://${door}`));
 
 Deno.test({
-  name: "Admin requires a current app-wide membership, configured verified email and fresh passkey proof",
+  name: "Admin enrolls an allowlisted broker-verified address on its first visit, with no step-up, and never restores a revoked membership",
   ...opts,
   async fn() {
     await sql`create table admin_test_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
     const a = await account();
-    const time = Math.floor(Date.now() / 1000);
-    const strong = { purpose: "device-session", sub: a.user.id, way: { kind: "passkey", credential: a.key.id },
-      since: time, exp: time + 3600, acr: "phr", amr: ["pop", "mfa"], auth_time: time, email: "operator@example.test" };
-    const jar = { [SESSION_COOKIE]: await signJwt(strong) };
-    const admin = { emails: ["operator@example.test"], membership: { table: "admin_test_member", group: "group_id", user: "user_id" } };
+    const jar = await standing(a);
+    const admin = { emails: ["OPERATOR@example.test"], membership: { table: "admin_test_member", ...memberColumns } };
     const serve = createHandler({ providers: adminProviders, admin });
-    const at = (session: Record<string, string> = jar) => serve(atDoor("/auth/admin", {}, door, undefined, session, `https://${door}`));
+    const at = (session: Record<string, string> = jar) => atAdmin(serve, "", {}, session);
+    const members = async () => (await sql`select 1 from admin_test_member where user_id = ${a.user.id}`).length;
+    const enrolled = async () => (await sql`select 1 from mecha_auth.admin_enrollment where user_id = ${a.user.id}`).length;
     try {
       assertEquals((await at({})).status, 401);
       const guest = cookies(await handler(atDoor("/auth/guest", {}, door)));
-      assertEquals((await at(guest)).status, 403);
-      assertEquals((await serve(atDoor("/auth/admin/status", {}, door, undefined, guest, `https://${door}`))).status, 401);
+      assertEquals((await at(guest)).status, 401);
+      // The session's display email is no verified link.
       assertEquals((await at()).status, 403);
-      await sql`insert into admin_test_member values ('pronto/app/admin', ${a.user.id})`;
-      // A display email in a valid session is not a verified provider link.
-      assertEquals((await at()).status, 403);
+      // Google's links qualify only where the program signs in with Google.
       await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
         values ('google','https://accounts.google.com',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
       assertEquals((await at()).status, 403);
       await sql`update mecha_auth.identity_link set provider='email', issuer='https://retired.example.test' where user_id=${a.user.id}`;
       assertEquals((await at()).status, 403);
-      // Sibling broker methods share (issuer, sub) and retain the first provider label.
-      await sql`update mecha_auth.identity_link set provider='google', issuer='https://id.example.test' where user_id=${a.user.id}`;
-      const disabled = createHandler({ providers: {}, admin });
-      assertEquals((await disabled(atDoor("/auth/admin", {}, door, undefined, jar, `https://${door}`))).status, 403);
-      const allowed = await at();
-      assertEquals(allowed.status, 200);
-      const body = await allowed.json();
+      // oidc.ts stores no address the provider did not verify.
+      await sql`update mecha_auth.identity_link set issuer='https://id.example.test', email=null where user_id=${a.user.id}`;
+      assertEquals((await at()).status, 403);
+      assertEquals([await members(), await enrolled()], [0, 0]);
+      // Sibling broker methods share (issuer, sub) and keep the first provider label.
+      await sql`update mecha_auth.identity_link set provider='google', email='operator@example.test' where user_id=${a.user.id}`;
+      assertEquals((await atAdmin(createHandler({ providers: {}, admin }), "", {}, jar)).status, 403);
+      const first = await Promise.all([at(), at()]);
+      assertEquals(first.map((r) => r.status), [200, 200]);
+      const body = await first[0].json();
       assertEquals(body.user, { id: a.user.id });
       assert(Number.isFinite(Date.parse(body.asOf)));
-      assertEquals(allowed.headers.get("cache-control"), "no-store");
-      assertEquals((await at({ [SESSION_COOKIE]: await signJwt({ ...strong, amr: ["pop"] }) })).status, 401);
-      assertEquals((await at({ [SESSION_COOKIE]: await signJwt({ ...strong, auth_time: time - 601 }) })).status, 401);
+      assertEquals(first[0].headers.get("cache-control"), "no-store");
+      assertEquals([await members(), await enrolled()], [1, 1]);
+      assertEquals((await at()).status, 200);
+      assertEquals(await members(), 1);
       await sql`update admin_test_member set group_id = 'company:admins' where user_id = ${a.user.id}`;
       assertEquals((await at()).status, 403);
       await sql`update admin_test_member set group_id = 'pronto/app/admin' where user_id = ${a.user.id}`;
-      const removed = createHandler({ providers: adminProviders, admin: { ...admin, emails: [] } });
-      assertEquals((await removed(atDoor("/auth/admin", {}, door, undefined, jar, `https://${door}`))).status, 403);
+      assertEquals((await atAdmin(createHandler({ providers: adminProviders, admin: { ...admin, emails: [] } }), "", {}, jar)).status, 403);
       await sql`update mecha_auth.identity_link set email = null where user_id = ${a.user.id}`;
       assertEquals((await at()).status, 403);
       await sql`update mecha_auth.identity_link set email = 'operator@example.test' where user_id = ${a.user.id}`;
       await sql`delete from admin_test_member where user_id = ${a.user.id}`;
       assertEquals((await at()).status, 403);
+      assertEquals(await members(), 0);
       assertThrows(() => createHandler({ providers: adminProviders, admin: { ...admin, membership: { ...admin.membership, table: 'member";--' } } }), Error, "invalid Admin policy");
+      assertThrows(() => createHandler({ providers: adminProviders, admin: { ...admin, conversions: "yes" as unknown as boolean } }), Error, "invalid Admin policy");
     } finally {
       await sql`drop table admin_test_member`;
     }
@@ -2369,73 +2382,156 @@ Deno.test({
 });
 
 Deno.test({
-  name: "Admin enrollment is explicit, serialized and never restores revoked membership",
+  name: "a Google-verified address qualifies an operator where the program signs in with Google, and another issuer's does not",
   ...opts,
   async fn() {
-    await sql`create table admin_enroll_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
-    const a = await account();
+    await sql`create table admin_google_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    const admin = { emails: ["operator@example.test"], membership: { table: "admin_google_member", ...memberColumns } };
+    const serve = createHandler({ providers: googleProviders, admin });
     const time = Math.floor(Date.now() / 1000);
-    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: a.user.id,
-      way: { kind: "passkey", credential: a.key.id }, since: time, exp: time + 3600,
-      acr: "phr", amr: ["pop", "mfa"], auth_time: time }) };
-    const serve = createHandler({ providers: adminProviders, admin: { emails: ["OPERATOR@example.test"], membership: { table: "admin_enroll_member", group: "group_id", user: "user_id" } } });
-    const at = (route: string) => serve(atDoor(`/auth/admin${route}`, {}, door, undefined, jar, `https://${door}`));
+    const signedIn = async (provider: string, issuer: string, email: string | null) => {
+      const profile = { ...alice, provider, issuer, sub: `admin-${provider}-${crypto.randomUUID()}`, email };
+      const user = await links.userFor(profile, null);
+      assert(!("taken" in user));
+      return { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+        way: { kind: "provider", provider, issuer, sub: profile.sub }, since: time - 86400, exp: time + 3600, email: "operator@example.test" }) };
+    };
     try {
-      assertEquals((await at("/enter")).status, 403);
-      await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
-        values ('email','https://id.example.test',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
-      assertEquals(await (await at("/status")).json(), { enrolled: false, passkey: true, recent: true, setupRecent: true });
-      assertEquals((await at("")).status, 403);
-      const entries = await Promise.all([at("/enter"), at("/enter")]);
-      assertEquals(entries.map(r => r.status), [200, 200]);
-      assertEquals((await sql`select * from admin_enroll_member`).length, 1);
-      assertEquals((await at("")).status, 200);
-      await sql`delete from admin_enroll_member where user_id=${a.user.id}`;
-      assertEquals((await at("/status")).status, 403);
-      assertEquals((await at("/enter")).status, 403);
-      assertEquals((await at("")).status, 403);
-      assertEquals((await sql`select * from admin_enroll_member`).length, 0);
-    } finally { await sql`drop table admin_enroll_member`; }
+      const google = await signedIn("google", "https://accounts.google.com", "operator@example.test");
+      assertEquals((await atAdmin(serve, "", {}, google)).status, 200);
+      assertEquals((await sql`select 1 from admin_google_member`).length, 1);
+      assertEquals((await atAdmin(serve, "", {}, await signedIn("google", "https://accounts.google.com", null))).status, 403);
+      assertEquals((await atAdmin(serve, "", {}, await signedIn("other", "https://other.example.test", "operator@example.test"))).status, 403);
+      assertEquals((await sql`select 1 from admin_google_member`).length, 1);
+    } finally {
+      await sql`drop table admin_google_member`;
+    }
   },
 });
 
 Deno.test({
-  name: "a verified operator can enroll and add a first passkey before Admin data is unlocked",
+  name: "a Google-only program signing in through the identity broker enrolls an operator the broker verified, and no address Google's own issuer names",
   ...opts,
   async fn() {
-    await sql`create table admin_first_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
-    const profile = { ...alice, provider: "email", issuer: "https://id.example.test", sub: `admin-first-${crypto.randomUUID()}` };
-    const user = await links.userFor(profile, null);
-    assert(!("taken" in user));
+    // identity.#Signin puts the broker in Google's place, so its links carry
+    // the broker's issuer; with no email provider, Google's own issuer alone
+    // left every operator refused.
+    await sql`create table admin_brokered_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    const admin = { emails: ["operator@example.test"], membership: { table: "admin_brokered_member", ...memberColumns } };
+    const brokered = providersFrom(k => ({ OIDC_PROVIDERS: "google", OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_ISSUER: "https://broker.example.test" }[k]));
+    const serve = createHandler({ providers: brokered, admin });
     const time = Math.floor(Date.now() / 1000);
-    const jar = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
-      way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub },
-      since: time, exp: time + 3600 }) };
-    const serve = createHandler({ rpId: "localhost", origin: `https://${door}`,
-      providers: adminProviders,
-      admin: { emails: [profile.email!], membership: { table: "admin_first_member", group: "group_id", user: "user_id" } } });
-    const at = (path: string, body: unknown = {}, session: Record<string, string> = jar) => serve(atDoor(`/auth/${path}`, body, door, undefined, session, `https://${door}`));
+    const signedIn = async (email: string | null) => {
+      const profile = { ...alice, provider: "google", issuer: "https://broker.example.test", sub: `admin-brokered-${crypto.randomUUID()}`, email };
+      const user = await links.userFor(profile, null);
+      assert(!("taken" in user));
+      return { id: user.id, jar: { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
+        way: { kind: "provider", provider: "google", issuer: profile.issuer, sub: profile.sub }, since: time - 86400, exp: time + 3600, email: "operator@example.test" }) } };
+    };
     try {
-      assertEquals(await (await at("admin/status")).json(), { enrolled: false, passkey: false, recent: false, setupRecent: true });
-      const stale = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
-        way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub }, since: time - 601, exp: time + 3600 }) };
-      assertEquals((await (await at("admin/status", {}, stale)).json()).setupRecent, false);
-      assertEquals((await at("admin/enter", {}, stale)).status, 401);
-      const providerMfa = { [SESSION_COOKIE]: await signJwt({ purpose: "device-session", sub: user.id,
-        way: { kind: "provider", provider: "email", issuer: profile.issuer, sub: profile.sub }, since: time, exp: time + 3600,
-        acr: "phr", amr: ["mfa"], auth_time: time }) };
-      assertEquals((await at("step-up/check", { level: "strong" }, providerMfa)).status, 401);
-      assertEquals((await at("admin/enter")).status, 200);
-      assertEquals((await at("admin")).status, 401);
-      const start = await (await at("ways/passkey")).json();
-      const key = await passkey();
-      assertEquals((await at("ways/passkey/verify", { state: start.state, response: key.register(start.challenge, `https://${door}`, true) })).status, 200);
-      assertEquals((await at("admin")).status, 401);
-      const proof = await (await at("step-up/start")).json();
-      const confirmed = await at("step-up/verify", { state: proof.state, response: await key.login(proof.challenge, `https://${door}`, { flags: 0x05 }) });
-      assertEquals(confirmed.status, 200);
-      assertEquals((await at("admin", {}, cookies(confirmed))).status, 200);
-    } finally { await sql`drop table admin_first_member`; }
+      const unverified = await signedIn(null);
+      assertEquals((await atAdmin(serve, "", {}, unverified.jar)).status, 403);
+      // Google's own issuer is not the one this program signs Google in through.
+      await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
+        values ('google','https://accounts.google.com',${crypto.randomUUID()},${unverified.id},'operator@example.test')`;
+      assertEquals((await atAdmin(serve, "", {}, unverified.jar)).status, 403);
+      assertEquals((await sql`select 1 from admin_brokered_member`).length, 0);
+      assertEquals((await atAdmin(serve, "", {}, (await signedIn("operator@example.test")).jar)).status, 200);
+      assertEquals((await sql`select 1 from admin_brokered_member`).length, 1);
+    } finally {
+      await sql`drop table admin_brokered_member`;
+    }
+  },
+});
+
+Deno.test({
+  name: "Admin conversions count each destination's outcome per day and name, and nothing of a person",
+  ...opts,
+  async fn() {
+    await sql`create table admin_conv_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    await sql`create table conversion (id uuid primary key, name text not null, key text not null, person text not null,
+      email_google text, email_meta text, amount bigint not null, currency text not null, minor bool not null,
+      at timestamptz not null, google_status text, meta_status text)`;
+    // The ledger's columns as airlock.sql declares those this reads.
+    await sql`create schema if not exists airlock`;
+    await sql`create table if not exists airlock.external_effect_ledger (key text primary key, effect text not null, row jsonb not null, input jsonb not null)`;
+    await sql`alter table airlock.external_effect_ledger add column if not exists outcome jsonb`;
+    const a = await account();
+    await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
+      values ('email','https://id.example.test',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
+    const jar = await standing(a);
+    const admin = { emails: ["operator@example.test"], membership: { table: "admin_conv_member", ...memberColumns }, conversions: true };
+    const serve = createHandler({ providers: adminProviders, admin });
+    const conversions = (body: unknown, session: Record<string, string> = jar) => atAdmin(serve, "/conversions", body, session);
+    const convert = async (name: string, at: string, google: string | null, meta: string | null, skipped: { google?: string; meta?: string } = {}) => {
+      const id = crypto.randomUUID();
+      await sql`insert into conversion values (${id}, ${name}, ${`order-${id}`}, ${`person-${id}`}, 'email-google-hash', 'email-meta-hash',
+        1990, 'BRL', true, ${at}, ${google}, ${meta})`;
+      for (const [destination, effect] of [["google", "conversion-google-ads"], ["meta", "conversion-meta"]] as const) {
+        const status = destination === "google" ? google : meta;
+        if (status !== "sent" && status !== "failed") continue;
+        const data = skipped[destination] ? { skipped: skipped[destination] } : { sent: true };
+        await sql`insert into airlock.external_effect_ledger (key, effect, row, input, outcome)
+          values (${`${effect}:${id}`}, ${effect}, ${sql.json({ id })}, ${sql.json({ person: `person-${id}` })},
+            ${sql.json({ target: "settled", kind: "done", data, reconciled: false })})`;
+      }
+    };
+    try {
+      await convert("purchase", "2026-11-01T00:00:00Z", "sent", "sent", { meta: "consent" });
+      await convert("purchase", "2026-11-01T10:00:00Z", "sent", "sent", { meta: "no website context" });
+      await convert("purchase", "2026-11-01T23:59:59Z", "sent", "sent", { google: "consent", meta: "consent" });
+      await convert("purchase", "2026-11-02T00:00:00Z", "failed", "sending");
+      await convert("signup", "2026-11-02T12:00:00Z", "sent", null, { google: "no match key" });
+      await convert("signup", "2026-11-02T13:00:00Z", "sent", null, { google: "quota" });
+      await convert("purchase", "2026-10-31T23:59:59Z", "sent", "sent");
+      await convert("purchase", "2026-11-03T00:00:00Z", "sent", "sent");
+      // The ledger is read by its primary key, `<effect>:<id>` as pronto's
+      // #ledgerKeySql claims it for the one-field key: a row that names the
+      // conversion under another key is not its outcome.
+      const [{ id: first }] = await sql`select id::text from conversion where at = '2026-11-01T00:00:00Z'`;
+      await sql`insert into airlock.external_effect_ledger (key, effect, row, input, outcome)
+        values (${`conversion-google-ads:${JSON.stringify([first])}`}, 'conversion-google-ads', ${sql.json({ id: first })}, '{}',
+          ${sql.json({ target: "settled", kind: "done", data: { skipped: "another key" }, reconciled: false })})`;
+
+      assertEquals((await conversions({ from: "2026-11-01", to: "2026-11-02" }, {})).status, 401);
+      assertEquals((await conversions({ from: "2026-11-01", to: "2026-11-02" }, cookies(await handler(atDoor("/auth/guest", {}, door))))).status, 401);
+      assertEquals((await conversions({ from: "2026-11-01", to: "2026-11-02" }, await standing(await account()))).status, 403);
+
+      const res = await conversions({ from: "2026-11-01", to: "2026-11-02" });
+      assertEquals(res.status, 200);
+      assertEquals(res.headers.get("cache-control"), "no-store");
+      const text = await res.text();
+      assertEquals(JSON.parse(text), {
+        from: "2026-11-01",
+        to: "2026-11-02",
+        rows: [
+          { day: "2026-11-01", name: "purchase", destination: "google", status: "sent", count: 2 },
+          { day: "2026-11-01", name: "purchase", destination: "google", status: "skipped:consent", count: 1 },
+          { day: "2026-11-01", name: "purchase", destination: "meta", status: "skipped:consent", count: 2 },
+          { day: "2026-11-01", name: "purchase", destination: "meta", status: "skipped:no website context", count: 1 },
+          { day: "2026-11-02", name: "purchase", destination: "google", status: "failed", count: 1 },
+          { day: "2026-11-02", name: "purchase", destination: "meta", status: "sending", count: 1 },
+          { day: "2026-11-02", name: "signup", destination: "google", status: "skipped:no match key", count: 1 },
+          { day: "2026-11-02", name: "signup", destination: "google", status: "skipped:quota", count: 1 },
+        ],
+      });
+      for (const personal of ["person-", "order-", "email-google-hash", "email-meta-hash", "1990", "BRL"]) assert(!text.includes(personal), personal);
+
+      assertEquals((await conversions({ from: "2026-11-03", to: "2026-11-03" })).status, 200);
+      for (const bad of [{}, { from: "2026-11-02", to: "2026-11-01" }, { from: "2026-02-30", to: "2026-03-01" }, { from: "2026-11-01T00:00:00Z", to: "2026-11-02" },
+        { from: 20261101, to: "2026-11-02" }, { from: "2026-01-01", to: "2026-04-01" }]) {
+        assertEquals((await conversions(bad)).status, 400, JSON.stringify(bad));
+      }
+      assertEquals((await conversions({ from: "2026-01-01", to: "2026-03-31" })).status, 200);
+      // An app declaring no conversions has no conversion table to read.
+      const without = createHandler({ providers: adminProviders, admin: { ...admin, conversions: false } });
+      const none = await atAdmin(without, "/conversions", { from: "2026-11-01", to: "2026-11-02" }, jar);
+      assertEquals(await none.json(), { from: "2026-11-01", to: "2026-11-02", rows: [] });
+    } finally {
+      await sql`drop table admin_conv_member`;
+      await sql`delete from airlock.external_effect_ledger where effect like 'conversion-%'`;
+      await sql`drop table conversion`;
+    }
   },
 });
 

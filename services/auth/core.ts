@@ -39,8 +39,19 @@ export type AuthDb = {
 export type AdminPolicy = {
   emails: string[];
   membership: { table: string; group: string; user: string };
+  /** The program declares conversions, so Admin reads its `conversion` table. */
+  conversions?: boolean;
 };
 export const ADMIN_GROUP = "pronto/app/admin";
+/** The longest window Admin reads, in days. */
+const ADMIN_MAX_DAYS = 90;
+const DAY_MS = 86400_000;
+/** A `YYYY-MM-DD` calendar day as its UTC midnight, or null. */
+function utcDay(v: unknown): number | null {
+  if (typeof v !== "string" || !/^\d{4}-\d{2}-\d{2}$/.test(v)) return null;
+  const t = Date.parse(`${v}T00:00:00Z`);
+  return Number.isFinite(t) && new Date(t).toISOString().slice(0, 10) === v ? t : null;
+}
 
 export const DEFAULT_RECOVERY_DELAY_S = 24 * 3600;
 export const DEFAULT_RECOVERY_WINDOW_S = 7 * 24 * 3600;
@@ -1467,62 +1478,81 @@ export function authCore(cfg: AuthCoreConfig) {
   if (admin && (!Array.isArray(admin.emails) || admin.emails.some((email) => typeof email !== "string" || !/^[^\s@]+@[^\s@]+$/.test(email)) ||
     !admin.membership || Object.values(admin.membership).length !== 3 ||
     ![admin.membership.table, admin.membership.group, admin.membership.user].every((name) => typeof name === "string" && /^[a-z_][a-z0-9_]*$/.test(name)) ||
-    admin.membership.group === admin.membership.user)) throw new Error("invalid Admin policy");
+    admin.membership.group === admin.membership.user ||
+    (admin.conversions !== undefined && typeof admin.conversions !== "boolean"))) throw new Error("invalid Admin policy");
 
   const adminEmails = JSON.stringify(admin?.emails.map((email) => email.toLowerCase()) ?? []);
-  async function adminFacts(q: Query, id: string) {
-    const { table, group, user } = admin!.membership;
-    const [facts] = await q(`select
-      exists (select 1 from mecha_auth.identity_link where user_id = $1::uuid
-        and issuer = $4
-        and lower(email) in (select jsonb_array_elements_text($2::text::jsonb))) as eligible,
-      exists (select 1 from public."${table}" where "${group}" = $3 and "${user}" = $1::uuid) as member,
-      exists (select 1 from mecha_auth.admin_enrollment where user_id = $1::uuid) as enrolled,
-      exists (select 1 from mecha_auth.webauthn_credential where user_id = $1::uuid) as passkey`,
-      [id, adminEmails, ADMIN_GROUP, cfg.providers.email?.issuer ?? null]);
-    return facts;
-  }
-  async function adminStatus(req: Request): Promise<Response> {
+  // Whose verified address an operator's link may carry: the email broker's,
+  // and whoever signs Google in, Google itself or the identity broker in its
+  // place. oidc.ts stores an address only where the issuer marks it verified.
+  const adminIssuers = JSON.stringify([...new Set(
+    [cfg.providers.email, cfg.providers.google].filter((p) => p !== undefined).map((p) => p.issuer),
+  )]);
+  /** The operator this session signs in, enrolled on its first visit; a
+   * revoked membership stays revoked. A recovery code restores ways in and
+   * opens nothing else. */
+  async function operator(req: Request): Promise<User | Response> {
     if (!admin) return jsonError(404, "Admin is not configured");
     const own = await owner(req, false, 401);
     if (own instanceof Response) return own;
-    const facts = await adminFacts(db.query, own.user.id);
-    if (!facts.eligible || (facts.enrolled && !facts.member)) return jsonError(403, "not an app administrator");
-    return json(200, {
-      enrolled: facts.enrolled && facts.member,
-      passkey: facts.passkey,
-      recent: freshPasskey(own),
-      setupRecent: own.way.kind !== "recovery_code" && own.since !== null && own.since >= now() - RECENT_S,
-    });
-  }
-  async function adminEnter(req: Request): Promise<Response> {
-    if (!admin) return jsonError(404, "Admin is not configured");
-    const own = await owner(req, true);
-    if (own instanceof Response) return own;
-    if (own.way.kind === "recovery_code") return jsonError(403, "Admin enrollment refused");
+    if (own.way.kind === "recovery_code") return jsonError(403, "not an app administrator");
+    const { table, group, user } = admin.membership;
     const admitted = await db.tx(async (q) => {
-      if (own.way.kind === "recovery_code") return false;
-      if (!(await authorizedBy(q, own.user.id, own))) return false;
-      const facts = await adminFacts(q, own.user.id);
-      if (!facts.eligible || (facts.enrolled && !facts.member)) return false;
-      const inserted = await q(`insert into mecha_auth.admin_enrollment(user_id) values ($1::uuid)
-        on conflict do nothing returning user_id`, [own.user.id]);
-      if (inserted.length && !facts.member) {
-        const { table, group, user } = admin.membership;
-        await q(`insert into public."${table}" ("${group}", "${user}") values ($1, $2::uuid)`, [ADMIN_GROUP, own.user.id]);
-      }
+      // Serialized with the account's credential changes, which unlink addresses.
+      if (!(await authorizedBy(q, own.user.id, own, false))) return false;
+      const [facts] = await q(`select
+        exists (select 1 from mecha_auth.identity_link where user_id = $1::uuid
+          and issuer in (select jsonb_array_elements_text($4::text::jsonb))
+          and lower(email) in (select jsonb_array_elements_text($2::text::jsonb))) as eligible,
+        exists (select 1 from public."${table}" where "${group}" = $3 and "${user}" = $1::uuid) as member,
+        exists (select 1 from mecha_auth.admin_enrollment where user_id = $1::uuid) as enrolled`,
+        [own.user.id, adminEmails, ADMIN_GROUP, adminIssuers]);
+      if (!facts.eligible) return false;
+      if (facts.enrolled) return facts.member === true;
+      await q("insert into mecha_auth.admin_enrollment(user_id) values ($1::uuid)", [own.user.id]);
+      if (!facts.member) await q(`insert into public."${table}" ("${group}", "${user}") values ($1, $2::uuid)`, [ADMIN_GROUP, own.user.id]);
       return true;
     });
-    return admitted ? json(200, { enrolled: true }) : jsonError(403, "Admin enrollment refused");
+    return admitted ? own.user : jsonError(403, "not an app administrator");
   }
   async function adminAccess(req: Request): Promise<Response> {
-    if (!admin) return jsonError(404, "Admin is not configured");
-    const own = await owner(req, false);
-    if (own instanceof Response) return own;
-    const facts = await adminFacts(db.query, own.user.id);
-    if (!facts.eligible || !facts.member) return jsonError(403, "not an app administrator");
-    if (!freshPasskey(own)) return json(401, { error: "insufficient_user_authentication", level: "strong", maxAge: "10m" });
-    return json(200, { user: { id: own.user.id }, asOf: new Date(now() * 1000).toISOString() });
+    const op = await operator(req);
+    if (op instanceof Response) return op;
+    return json(200, { user: { id: op.id }, asOf: new Date(now() * 1000).toISOString() });
+  }
+
+  /** Per UTC day, conversion name and destination, how many reports stand in
+   * each status, a sent one the airlock skipped as `skipped:<reason>`. */
+  async function adminConversions(req: Request): Promise<Response> {
+    const op = await operator(req);
+    if (op instanceof Response) return op;
+    const body = await readBody(req);
+    const from = utcDay(body?.from), to = utcDay(body?.to);
+    if (from === null || to === null || to < from || (to - from) / DAY_MS >= ADMIN_MAX_DAYS) {
+      return jsonError(400, `from and to are YYYY-MM-DD days, from first, at most ${ADMIN_MAX_DAYS} days`);
+    }
+    const window = { from: body!.from as string, to: body!.to as string };
+    if (!admin!.conversions) return json(200, { ...window, rows: [] });
+    const rows = await db.tx(async (q) => {
+      await q("set transaction read only");
+      return await q(`select day, name, destination, status, count(*)::int as count from (
+          select to_char(c.at at time zone 'UTC', 'YYYY-MM-DD') as day, c.name::text as name, d.destination,
+            case when d.status = 'sent' and l.outcome->'data'->>'skipped' is not null
+              then 'skipped:' || (l.outcome->'data'->>'skipped') else d.status::text end as status
+          from public.conversion c
+          cross join lateral (values ('google', c.google_status, 'conversion-google-ads'), ('meta', c.meta_status, 'conversion-meta'))
+            as d(destination, status, effect)
+          left join airlock.external_effect_ledger l on l.key = d.effect || ':' || c.id::text
+          where d.status is not null
+            and c.at >= ($1::date)::timestamp at time zone 'UTC' and c.at < ($2::date + 1)::timestamp at time zone 'UTC'
+        ) reports
+        group by day, name, destination, status
+        order by day, name collate "C", destination, status collate "C"`, [window.from, window.to]);
+    });
+    return json(200, {
+      ...window,
+      rows: rows.map((r) => ({ day: r.day, name: r.name, destination: r.destination, status: r.status, count: r.count })),
+    });
   }
 
   async function stepUpCheck(req: Request): Promise<Response> {
@@ -1801,8 +1831,7 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/login/start": loginStart,
     "POST /auth/login/verify": loginVerify,
     "POST /auth/admin": adminAccess,
-    "POST /auth/admin/status": adminStatus,
-    "POST /auth/admin/enter": adminEnter,
+    "POST /auth/admin/conversions": adminConversions,
     "POST /auth/step-up/start": stepUpStart,
     "POST /auth/step-up/check": stepUpCheck,
     "POST /auth/step-up/verify": (req) => loginVerify(req, true),

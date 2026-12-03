@@ -320,7 +320,7 @@ bound.
   - `POST /auth/recovery/code {code}` atomically consumes one unused, unrevoked code and issues a `recovery_code` session (`acr: "1"`, `amr: ["otp"]`, never `phr`/`mfa`), returning `409 login_required` held offer if a guest token for another account was presented.
 - **Delayed recovery and cancellation** (`mecha_auth.pending_recovery`, enabled only when recovery is opted in via `AUTH_RECOVERY_DELAY_S`):
   - `POST /auth/recovery/request` (requires a recent standing non-passkey session on an account that holds a passkey, a configured notification channel, and at least one independent contactable recipient) delivers the `recovery_requested` security event carrying a single-use `cancelToken` synchronously before scheduling the waiting period (`ready_at = now() + AUTH_RECOVERY_DELAY_S`, default 86400s, expiring after 7 days) and binding the initiating `session_binding`. If webhook delivery fails, it fails loudly with `503` without creating a pending recovery so the user can retry cleanly.
-  - Once `ready_at <= now()` and before expiry, the initiating standing session (or a recent non-passkey session) may complete credential-recovery actions (`POST /auth/ways/passkey/verify`, `POST /auth/ways/remove`, `add` provider, or recovery code management) without fresh passkey proof; `POST /auth/admin/enter` refuses both delayed recovery and `recovery_code` sessions.
+  - Once `ready_at <= now()` and before expiry, the initiating standing session (or a recent non-passkey session) may complete credential-recovery actions (`POST /auth/ways/passkey/verify`, `POST /auth/ways/remove`, `add` provider, or recovery code management) without fresh passkey proof; Admin refuses `recovery_code` sessions.
   - `POST /auth/recovery/cancel` cancels an active pending recovery via either `{token}` (single-use notification cancellation token, no session required) or any standing session of the account.
 - **Security notifications** (`mecha_auth.security_event`, `notify.ts`):
   - Every credential addition/removal (`https://schemas.openid.net/secevent/caep/event-type/credential-change`) and recovery lifecycle transition (`https://schemas.openid.net/secevent/risc/event-type/recovery-information-changed`) records an event row in `mecha_auth.security_event` and resolves `recipients` across bound `identity_link` emails, flagging links with a distinct normalized inbox from the acting `Way` as `independent: true`.
@@ -392,22 +392,32 @@ refuses unassigned rows because the provider label cannot identify their issuer.
 
 ## Admin authorization
 
-`AuthCoreConfig.admin` opts in to `POST /auth/admin`, with an `AdminPolicy`
-containing `emails` and `membership: {table, group, user}` for the app's existing
-service-written membership table. The endpoint accepts the current HttpOnly
-device session, never an asserted browser identity. It requires membership in
-`pronto/app/admin`, a verified email linked through the currently configured
-email provider and issuer in `mecha_auth.identity_link` and still in the allowlist, and fresh passkey proof within ten minutes. It returns
-`{user: {id}, asOf}`, where `asOf` is the authorization server’s UTC time. Missing policy returns 404, missing session 401, absent
-membership or allowed email 403, and insufficient proof the step-up 401.
-Database errors fail the request; no membership decision is cached.
+`AuthCoreConfig.admin` opts in to `POST /auth/admin` and
+`POST /auth/admin/conversions`, with an `AdminPolicy` containing `emails`,
+`membership: {table, group, user}` for the app's service-written membership
+table, and `conversions`, whether the program declares conversions. Both
+accept the current HttpOnly device session, never an asserted browser
+identity, and refuse `recovery_code` sessions. An operator holds a link in
+`mecha_auth.identity_link` whose verified email is on the allowlist
+(case-insensitive) and whose issuer is the configured `email` or `google`
+provider's: Google's own or the broker a deployment puts in its place. The
+service stores only an address its issuer marks verified. No passkey proof is
+asked.
 
-`POST /auth/admin/status` reports `{enrolled, passkey, recent, setupRecent}` after checking
-eligibility. `setupRecent` reports whether the current sign-in is recent enough
-for first-time setup without a passkey (excluding `recovery_code` sessions). `POST /auth/admin/enter` requires a recent non-recovery-code authorized sign-in
-(and step-up if a passkey exists), takes the account's credential-change lock,
-and writes membership once. A sealed `admin_enrollment` record prevents later
-entry from restoring a deleted membership. Status and read authorization
-never provision. The compiler supplies the policy through `ADMIN_POLICY` in
+The first request of such an account takes its credential-change lock, writes
+the sealed `admin_enrollment` record and the `pronto/app/admin` membership in
+one transaction; once enrolled, a deleted membership is never restored. Every
+request checks membership, link and allowlist again; no decision is cached and
+database errors fail the request. Missing policy returns 404, no session or a
+guest 401, anyone else not an operator 403.
+
+`POST /auth/admin` returns `{user: {id}, asOf}`, `asOf` the server's UTC time.
+`POST /auth/admin/conversions {from, to}` (UTC `YYYY-MM-DD` days, inclusive, at
+most 90; otherwise 400) returns `{from, to, rows: [{day, name, destination,
+status, count}]}`, counting `public.conversion` rows per day, name and
+destination (`google`, `meta`) by status column, a `sent` one the airlock's
+ledger records as skipped being `skipped:<reason>`. It reads in a read-only
+transaction and returns nothing of a person; with `conversions` false it
+returns no rows. The compiler supplies the policy through `ADMIN_POLICY` in
 containers and the bound cluster configuration at the edge. See
 [[../../../../plugins/pronto/docs/admin|Admin]].

@@ -717,8 +717,9 @@ Deno.test({
       // Unrelated stale session is rejected (401)
       assert.equal((await callWithCookie(staleOtherCookie, '/auth/ways/passkey', {})).status, 401)
 
-      // Admin enrollment ALWAYS requires fresh passkey (401 even when initiating recovery session is ready!)
-      assert.equal((await callWithCookie(staleInitiatingCookie, '/auth/admin/enter', {})).status, 401)
+      // A recovery code restores ways in, never Admin, even for an allowlisted verified address
+      // and with the delayed recovery it initiated ready.
+      assert.equal((await callWithCookie(staleInitiatingCookie, '/auth/admin', {})).status, 403)
 
       // Initiating standing session past 24h succeeds on ways + replacement passkey enrollment!
       const staleWays = await callWithCookie(staleInitiatingCookie, '/auth/ways', {})
@@ -733,7 +734,8 @@ Deno.test({
       })
       assert.equal(addVerifyStale.status, 200)
 
-      // Allowlisted Admin user without a passkey signed in via recovery_code cannot bootstrap Admin
+      // Allowlisted Admin user without a passkey signed in via recovery_code cannot bootstrap Admin:
+      // a code is single-factor and proves no address, and enrollment would outlive it.
       const noPasskeyAdminId = crypto.randomUUID()
       const freshTime = Math.floor(Date.now() / 1000)
       await db.query(`INSERT INTO app_user (id, handle) VALUES ($1::uuid, $2)`, [noPasskeyAdminId, `adm2-${noPasskeyAdminId.slice(0, 8)}`])
@@ -757,16 +759,14 @@ Deno.test({
       assert.equal(adm2Gen.status, 200)
       const adm2CodeJar = cookieJar()
       assert.equal((await post(adm2CodeJar, '/auth/recovery/code', { code: adm2Gen.body.codes[0] })).status, 200)
-      const adm2Status = await post(adm2CodeJar, '/auth/admin/status', {})
-      assert.equal(adm2Status.status, 200)
-      assert.equal(adm2Status.body.setupRecent, false)
-      assert.equal(adm2Status.body.enrolled, false)
-      assert.equal((await post(adm2CodeJar, '/auth/admin/enter', {})).status, 403)
+      assert.equal((await post(adm2CodeJar, '/auth/admin', {})).status, 403)
+      assert.equal((await post(adm2CodeJar, '/auth/admin/conversions', { from: '2026-11-01', to: '2026-11-02' })).status, 403)
       const { rows: adm2Enrolled } = await db.query(
         `SELECT 1 FROM mecha_auth.admin_enrollment WHERE user_id = $1::uuid`,
         [noPasskeyAdminId],
       )
       assert.equal(adm2Enrolled.length, 0)
+      assert.equal((await callWithCookie(`__Host-mecha_session=${adm2ProviderJwt}`, '/auth/admin', {})).status, 200)
 
       // /auth/ways recoverability uses selectRecipients: Bluesky (no email) + Email link (0 codes) IS recoverable,
       // whereas Google + Email sharing the same normalized address (0 codes) is NOT recoverable.

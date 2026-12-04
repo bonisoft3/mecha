@@ -420,6 +420,7 @@ export async function verifyIdToken(
 export function safeReturn(raw: string | null): string {
   if (raw === null || !raw.startsWith("/") || raw.startsWith("//") || raw.startsWith("/\\") || raw.startsWith("/auth/")) return "/";
   if ([...raw].some((ch) => ch.charCodeAt(0) < 0x20 || ch.charCodeAt(0) === 0x7f)) return "/";
+  if (new URL(raw, "https://return.invalid").pathname.startsWith("/auth/")) return "/";
   return raw;
 }
 
@@ -1069,7 +1070,7 @@ go.addEventListener("click", async () => {
     if (code === null || stateToken === null) return refuse(400, "no code");
     const state = await verifyJwt(cfg.secret, stateToken);
     if (state === null || state.purpose !== "oidc" || state.provider !== name || state.issuer !== p.issuer || typeof state.nonce !== "string") {
-      return refuse(400, "invalid state");
+      return redirect("/", []);
     }
     const native = isObject(state.native) ? state.native : null;
     let verifier: string | null;
@@ -1084,7 +1085,9 @@ go.addEventListener("click", async () => {
       if (verifier === null) return refuse(400, "invalid state");
     } else {
       verifier = cookieOf(req, stateName(origin, name));
-      if (verifier === null || (await sha256url(verifier)) !== state.bind) return refuse(400, "state is another browser's");
+      if (verifier === null || (await sha256url(verifier)) !== state.bind) {
+        return redirect(safeReturn(typeof state.ret === "string" ? state.ret : null), []);
+      }
     }
     const client = clientOf(p, origin);
     const ends = await endpoints(p);

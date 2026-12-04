@@ -178,7 +178,13 @@ a page the door serves:
   subject to an `app_user` in `identity_link`, making both the first time. It
   makes the account the device's session, which stands while the provider is
   enabled under the same issuer and the link is there, and returns to
-  `return`, a same-origin path.
+  `return`, a same-origin path. For OpenID Connect providers, a callback with
+  invalid or expired state returns to `/`; one with valid state but a missing or mismatched browser verifier
+  returns to its safe `return` path. Neither redeems the code, signs anyone in,
+  nor changes cookies, so an older callback cannot cancel a newer login attempt.
+  Native state that is expired or fails verification also returns to the web
+  root: no native ticket or deep-link callback is issued, and the native app
+  remains signed out.
 - A guest's sign-in links the subject to the guest, keeping its id, suffix and
   rows and taking the provider's first name (else its whole one) where no
   account goes by it, while the guest is still one and no account holds the

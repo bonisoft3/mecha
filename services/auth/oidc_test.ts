@@ -328,30 +328,87 @@ Deno.test("signing in again is the same person, with the provider's new name", a
   assertEquals(s.links.users.get("google:https://accounts.google.com:alice-sub")!.name, "Alice B.");
 });
 
-Deno.test("a callback is refused without this browser's verifier, and its code is then spent for nobody", async () => {
+function returnedWithoutSignIn(response: Response, to: string) {
+  assertEquals(response.status, 303);
+  assertEquals(response.headers.get("location"), to);
+  assertEquals(response.headers.getSetCookie(), []);
+  assertEquals(response.headers.get("cache-control"), "no-store");
+  assertEquals(response.headers.get("referrer-policy"), "no-referrer");
+}
+
+Deno.test("a stale callback returns to the app without clearing a newer sign-in's verifier", async () => {
   const s = await setup();
-  const { to, state } = await begin(s.serve);
+  const older = await begin(s.serve);
+  const code = s.idp.authorize(older.to);
+  returnedWithoutSignIn(await s.serve(callback({ code, state: older.state }, null)), "/chapter/8");
+  const current = await begin(s.serve, "/newer");
+  const asked = [...s.idp.asked];
+  returnedWithoutSignIn(await s.serve(callback({ code, state: older.state }, current.verifier)), "/chapter/8");
+  assertEquals(s.idp.asked, asked);
+  assertEquals(s.links.users.size, 0);
+  const signedIn = await s.serve(callback({ code: s.idp.authorize(current.to), state: current.state }, current.verifier));
+  assertEquals(signedIn.headers.get("location"), "/newer");
+  assert(jar(signedIn)[SESSION_COOKIE]);
+  assertEquals(s.links.users.size, 1);
+});
+
+Deno.test("a replayed callback returns to the app without replacing the signed-in session", async () => {
+  const s = await setup();
+  const { to, state, verifier } = await begin(s.serve);
   const code = s.idp.authorize(to);
-  assertEquals((await s.serve(callback({ code, state }, null))).status, 400);
-  const other = await begin(s.serve);
-  assertEquals((await s.serve(callback({ code, state }, other.verifier))).status, 400);
+  const signedIn = await s.serve(callback({ code, state }, verifier));
+  const session = jar(signedIn)[SESSION_COOKIE];
+  assert(session);
+  const asked = [...s.idp.asked];
+  const replay = new Request(callback({ code, state }, null), { headers: { cookie: `${SESSION_COOKIE}=${session}` } });
+  returnedWithoutSignIn(await s.serve(replay), "/chapter/8");
+  assertEquals(s.idp.asked, asked);
+  assertEquals(s.links.users.size, 1);
+  assertEquals((await s.serve(exchange(session))).status, 200);
+});
+
+Deno.test("a forged, foreign or expired callback returns home without disturbing a pending sign-in", async () => {
+  const s = await setup();
+  const { to, verifier, state: current } = await begin(s.serve);
+  const code = s.idp.authorize(to);
+  const asked = [...s.idp.asked];
+  const bind = await sha256url(verifier);
+  const claims = { purpose: "oidc", provider: "google", issuer: "https://accounts.google.com", nonce: to.searchParams.get("nonce"), bind, ret: "/untrusted-return", exp: now() + 60 };
+  for (const state of [
+    "malformed",
+    await signJwt("another-secret-that-is-at-least-32-chars", claims),
+    await signJwt(SECRET, { ...claims, purpose: "login" }),
+    await signJwt(SECRET, { ...claims, provider: "apple" }),
+    await signJwt(SECRET, { ...claims, exp: now() - 1 }),
+  ]) {
+    returnedWithoutSignIn(await s.serve(callback({ code, state }, verifier)), "/");
+  }
+  assertEquals(s.idp.asked, asked);
+  assertEquals(s.links.users.size, 0);
+  const signedIn = await s.serve(callback({ code, state: current }, verifier));
+  assert(jar(signedIn)[SESSION_COOKIE]);
+});
+
+Deno.test("expired native state returns to the web root without issuing a session", async () => {
+  const s = await setup();
+  const state = await signJwt(SECRET, {
+    purpose: "oidc", provider: "google", issuer: "https://accounts.google.com",
+    nonce: "nonce", exp: now() - 1, ret: "native",
+    native: { scheme: "snapcards", challenge: "challenge" },
+  });
+  returnedWithoutSignIn(await s.serve(callback({ code: "unused", state }, null)), "/");
+  assertEquals(s.idp.asked, []);
   assertEquals(s.links.users.size, 0);
 });
 
-Deno.test("a callback is refused with a forged, foreign or expired state", async () => {
+Deno.test("a stale callback's return path cannot leave the app or restart authentication", async () => {
   const s = await setup();
-  const { to, verifier } = await begin(s.serve);
-  const code = s.idp.authorize(to);
-  const bind = await sha256url(verifier);
-  const claims = { purpose: "oidc", provider: "google", issuer: "https://accounts.google.com", nonce: to.searchParams.get("nonce"), bind, ret: "/", exp: now() + 60 };
-  for (const [why, state] of [
-    ["another secret", await signJwt("another-secret-that-is-at-least-32-chars", claims)],
-    ["a passkey's", await signJwt(SECRET, { ...claims, purpose: "login" })],
-    ["another provider's", await signJwt(SECRET, { ...claims, provider: "apple" })],
-    ["expired", await signJwt(SECRET, { ...claims, exp: now() - 1 })],
-  ]) {
-    assertEquals((await s.serve(callback({ code, state }, verifier))).status, 400, why);
+  for (const ret of ["https://evil.test", "//evil.test", "/auth/oidc/google/start", "/./auth/oidc/google/start", "/x/../auth/oidc/google/start", "/%2e/auth/oidc/google/start"]) {
+    const state = await signJwt(SECRET, { purpose: "oidc", provider: "google", issuer: "https://accounts.google.com", nonce: "nonce", bind: "other-browser", ret, exp: now() + 60 });
+    returnedWithoutSignIn(await s.serve(callback({ code: "unused", state }, null)), "/");
   }
+  assertEquals(s.idp.asked, []);
+  assertEquals(s.links.users.size, 0);
 });
 
 Deno.test("a provider's refusal, and a code it will not redeem, sign nobody in", async () => {
@@ -603,7 +660,7 @@ Deno.test("replacing an issuer cannot inherit its subject or its browser session
   const broker = await setup(BROKERED, links);
   assertEquals((await broker.serve(exchange(previous))).status, 401);
   const pending = await begin(google.serve);
-  assertEquals((await broker.serve(callback({ code: google.idp.authorize(pending.to), state: pending.state }, pending.verifier))).status, 400);
+  returnedWithoutSignIn(await broker.serve(callback({ code: google.idp.authorize(pending.to), state: pending.state }, pending.verifier)), "/");
   const current = jar(await signIn(broker))[SESSION_COOKIE];
   const other = (await (await broker.serve(exchange(current))).json()).user;
   assert(alice.id !== other.id);
@@ -1355,7 +1412,8 @@ Deno.test("HTTPS provider state ignores an otherwise valid verifier under the ol
   const res = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/callback?${new URLSearchParams({ code, state: start.state })}`, {
     headers: { cookie: `mecha_oidc_state=${start.verifier}` },
   }));
-  assertEquals(res.status, 400);
+  returnedWithoutSignIn(res, "/chapter/8");
+  assertEquals(s.links.users.size, 0);
 });
 
 Deno.test("HTTP development completes provider sign-in with callback-scoped state and unprefixed session cookies", async () => {

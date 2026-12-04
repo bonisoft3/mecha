@@ -686,6 +686,12 @@ Deno.test("electric's password reaches the role and its URL from one variable", 
   assert.equal(got.value.crud.compose.environment.PGRST_DB_AGGREGATES_ENABLED, "true");
 });
 
+Deno.test("the database publishes its port on loopback only", async () => {
+  const got = await exported({}, "surface.targets.database.compose.ports");
+  assert.equal(got.ok, true, got.stderr);
+  assert.deepEqual(got.value, ["127.0.0.1::5432"]);
+});
+
 Deno.test("initdb guards receive the HMAC secret independently of CRUD verification mode", async () => {
   const secret = "${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}";
   const cases: [Partial<State>, Record<string, unknown>, string | undefined][] = [

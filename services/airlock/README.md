@@ -75,6 +75,11 @@ Environment, all required:
 
 At startup the airlock parses `effects.json` and admits every handler, and it dies on
 one it refuses; `admit.ts <effects.json> <dir>` runs the same admission and exits.
+Admission reuses one native Deno worker for the batch, with a fresh SES compartment
+per handler and a 90-second admission deadline. SES and its helper libraries load
+once. Handlers are read and admitted in manifest order; the first failure stops
+the batch. The worker has no Deno permissions and terminates when the batch ends
+or fails. Invocation still uses a fresh cage per call.
 
 ## A deployment's configuration
 

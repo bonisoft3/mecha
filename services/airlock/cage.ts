@@ -82,6 +82,8 @@ addEventListener("message", async (event) => {
     if ("source" in data) {
       const { namespace } = await compartment(data.file, data.source, data.endowments, "a handler").import(data.file);
       module = namespace as Module;
+      // A guest's unbounded microtasks must fail its own admission, not starve the next handler.
+      if (data.admission) await new Promise((resolve) => setTimeout(resolve, 0));
       postMessage({ exports: Object.keys(namespace).sort() });
     } else {
       const fn = module[data.call as "issue" | "reconcile"];

@@ -8,6 +8,7 @@
 // cluster's wall), and each endpoint's target is the program's declaration, so
 // nothing here can reach an origin the program did not declare.
 
+import { Admission } from "./admission.ts";
 import { compile } from "../compute/workers.ts";
 import { endowable } from "../compute/language.ts";
 import { type Deployment, tieredBody } from "./config.ts";
@@ -118,14 +119,18 @@ export class Handler {
   /** The handler at `file`, refused unless it exports `issue`, and `reconcile`
    * where its effect reconciles, and nothing else. */
   static async admit(name: string, file: string, effect: Effect, timeoutMs = HANDLER_TIMEOUT_MS): Promise<Handler> {
+    using admission = new Admission();
+    return await Handler.admitWith(admission, name, file, effect, timeoutMs);
+  }
+
+  static async admitWith(admission: Admission, name: string, file: string, effect: Effect, timeoutMs = HANDLER_TIMEOUT_MS): Promise<Handler> {
     const endowments = endowable(effect.endowments ?? [], `effect ${name}`);
     const compiled = compile(file, await Deno.readTextFile(file));
-    const worker = new Worker(new URL("./cage.ts", import.meta.url), NONE);
     let exports: string[];
     try {
-      exports = (await exchange(worker, { source: compiled, file, endowments }, () => {})).exports as string[];
-    } finally {
-      worker.terminate();
+      exports = await admission.run({ compiled, file, endowments });
+    } catch (error) {
+      throw new Error(`effect ${name}: ${file} admission failed: ${error}`, { cause: error });
     }
     const reconciles = !effect.idempotent && effect.reentry === "reconcile";
     const wanted = reconciles ? ["issue", "reconcile"] : ["issue"];
@@ -266,8 +271,10 @@ function exchange(
  * and admitted: the airlock's startup and pronto's lint both go through here. */
 export async function admitAll(manifest: string, dir: string): Promise<{ effects: Record<string, Effect>; handlers: Record<string, Handler> }> {
   const effects = parseManifest(await Deno.readTextFile(manifest));
-  const handlers = Object.fromEntries(
-    await Promise.all(Object.entries(effects).map(async ([name, e]) => [name, await Handler.admit(name, `${dir}/${e.handler}`, e)] as const)),
-  );
+  using admission = new Admission();
+  const handlers: Record<string, Handler> = {};
+  for (const [name, effect] of Object.entries(effects)) {
+    handlers[name] = await Handler.admitWith(admission, name, `${dir}/${effect.handler}`, effect);
+  }
   return { effects, handlers };
 }

@@ -48,7 +48,14 @@ const PKCE_VERIFIER = /^[A-Za-z0-9._~-]{43,128}$/;
 /** The client id that stands for the door a request came through. */
 export const ORIGIN_CLIENT = "origin";
 
-type Preset = { issuer: string; issuers: string[]; scope: string; params: Record<string, string> };
+type Preset = {
+  issuer: string;
+  issuers: string[];
+  scope: string;
+  params: Record<string, string>;
+  /** Its token endpoint redeems a code only with the client's secret. */
+  confidential: boolean;
+};
 
 /** What a provider name means when the deployment names nothing else. */
 export const PRESETS: Record<string, Preset> = {
@@ -58,12 +65,14 @@ export const PRESETS: Record<string, Preset> = {
     issuers: ["https://accounts.google.com", "accounts.google.com"],
     scope: "openid profile email",
     params: { prompt: "select_account" },
+    confidential: true,
   },
   apple: {
     issuer: "https://appleid.apple.com",
     issuers: ["https://appleid.apple.com", "appleid.apple.com"],
     scope: "openid",
     params: {},
+    confidential: true,
   },
 };
 
@@ -149,6 +158,9 @@ export function providersFrom(env: (name: string) => string | undefined, identit
     const credential = get("CREDENTIAL");
     if (credential !== undefined && credential !== "true") throw new Error(`${key("CREDENTIAL")} is ${credential}, not true`);
     if (credential !== undefined && client === ORIGIN_CLIENT) throw new Error(`${name} signs in by credential, so ${key("CLIENT_ID")} is a registered client, not ${ORIGIN_CLIENT}`);
+    if (credential !== undefined && configured === undefined && preset?.confidential && get("CLIENT_SECRET") === undefined) {
+      throw new Error(`${name} signs in by credential, and by redirect where the browser cannot, so ${key("CLIENT_SECRET")} is required`);
+    }
     const rawBrokered = get("BROKERED");
     if (rawBrokered !== undefined && rawBrokered !== "true") throw new Error(`${key("BROKERED")} is ${rawBrokered}, not true`);
     const isBrokered = standIn || rawBrokered === "true" ||

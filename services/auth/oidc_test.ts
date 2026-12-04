@@ -573,6 +573,8 @@ Deno.test("a provider is configured by name, and refused at startup when it cann
     "OIDC_EMAIL_BROKERED is yes, not true",
   );
   assertEquals(from({ OIDC_ACME_ISSUER: "https://id.acme.test/", OIDC_ACME_CLIENT_ID: "c" }, ["acme"]).acme.issuer, "https://id.acme.test/");
+  // An issuer standing in Google's place may redeem a code for a public client.
+  assertEquals(from({ OIDC_GOOGLE_CLIENT_ID: "c", OIDC_GOOGLE_ISSUER: "https://id.acme.test", OIDC_GOOGLE_CREDENTIAL: "true" }, ["google"]).google.secret, null);
   for (const [vars, providers, why] of [
     [{}, ["google"], "OIDC_GOOGLE_CLIENT_ID is required"],
     [{ OIDC_ACME_CLIENT_ID: "c" }, ["acme"], "OIDC_ACME_ISSUER is required"],
@@ -581,6 +583,10 @@ Deno.test("a provider is configured by name, and refused at startup when it cann
     [{ OIDC_GOOGLE_CLIENT_ID: "c" }, ["Google"], "not a lowercase word"],
     [{ ...GOOGLE, OIDC_GOOGLE_CREDENTIAL: "yes" }, ["google"], "not true"],
     [{ OIDC_GOOGLE_CLIENT_ID: "origin", OIDC_GOOGLE_CREDENTIAL: "true" }, ["google"], "a registered client"],
+    // Regression: a credential provider with no secret started, and its
+    // redirect, taken where the browser has no FedCM, ended at the token
+    // endpoint in "the provider refused the code".
+    [{ OIDC_GOOGLE_CLIENT_ID: "c", OIDC_GOOGLE_CREDENTIAL: "true" }, ["google"], "OIDC_GOOGLE_CLIENT_SECRET is required"],
     // The providers are the deployment's identity alone: a stale
     // OIDC_PROVIDERS beside it would read as a second source.
     [{ ...GOOGLE, OIDC_PROVIDERS: "google" }, ["google"], "OIDC_PROVIDERS is set"],
@@ -924,7 +930,7 @@ Deno.test("the providers a deployment turns on are the ways in it tells the page
 
 // Google's own button (Identity Services, FedCM where the browser has it)
 // hands the page an ID token for the client registered to the page's origins.
-const CREDENTIAL: Record<string, string> = { OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CREDENTIAL: "true" };
+const CREDENTIAL: Record<string, string> = { OIDC_GOOGLE_CLIENT_ID: "client-123", OIDC_GOOGLE_CLIENT_SECRET: "s3cret", OIDC_GOOGLE_CREDENTIAL: "true" };
 
 async function credentialSignIn(s: Awaited<ReturnType<typeof setup>>, bend: { claims?: Record<string, unknown>; nonce?: (asked: string) => string; cookie?: (c: string, nonce: string) => string | Promise<string>; origin?: string; hint?: string; add?: boolean } = {}) {
   const asked = await s.serve(new Request(`${ORIGIN}/auth/oidc/google/nonce${bend.add ? "?add" : ""}`));

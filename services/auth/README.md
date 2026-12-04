@@ -131,7 +131,10 @@ a page the door serves:
   Google's native Web FedCM): signs in on the page with no redirect when the
   browser supports FedCM (sending `params: {response_type: "id_token", scope:
   "email profile openid", ss_domain, nonce}` and unwrapping JSON `{id_token}`
-  credentials), and falls back to `/auth/oidc/<name>/start` otherwise.
+  credentials), and falls back to `/auth/oidc/<name>/start` otherwise. That
+  redirect is the code flow, and Google's token endpoint redeems a code only
+  with the client's secret, so the service refuses to start a credential
+  provider at a preset's own issuer without `OIDC_<NAME>_CLIENT_SECRET`.
   `GET /auth/oidc/<name>/nonce` keeps a random secret in this browser
   (`__Host-mecha_oidc_nonce_<name>` over HTTPS, as the state cookie is named) and
   hands the page its hash as the nonce, and `POST /auth/oidc/<name>/credential`
@@ -379,7 +382,7 @@ and a provider whose client neither gives refuses to start:
 | `OIDC_<NAME>_CLIENT_ID` | required; `origin` makes the client the door's own origin, a public client as an issuer that registers none takes it |
 | `OIDC_<NAME>_ISSUER` | the issuer, required unless the name is a preset (`google`); setting it puts another issuer in the preset's place |
 | `OIDC_<NAME>_INTERNAL` | where this service reaches the issuer when the cluster's way differs from the reader's |
-| `OIDC_<NAME>_CLIENT_SECRET` | where the provider wants one; Google's code flow does |
+| `OIDC_<NAME>_CLIENT_SECRET` | where the provider wants one; Google's code flow does. Required with `OIDC_<NAME>_CREDENTIAL` at a preset's own issuer |
 | `OIDC_<NAME>_SCOPE` | `openid`, or the preset's |
 | `OIDC_<NAME>_AUTHORIZE_PARAMS` | further authorization parameters, URL-encoded; never one the flow sets |
 

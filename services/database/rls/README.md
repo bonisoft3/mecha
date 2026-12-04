@@ -122,10 +122,12 @@ list a reviewer reads. The derivations in use:
 
 The share policies are the one place a row reaches a subject whose scopes do not
 include it, so their bugs are breaches rather than outages, and they are the
-policies most in need of tests of their own. A row shared with a group is
-among them: its shape is keyed on a column naming the group, and
-`mecha.shape_reach` admits it to whoever reads a membership row for that
-value, which the list's own floor makes its members.
+policies most in need of tests of their own. A table whose rows are shared
+states its reach in `mecha.reach` ([reach.sql](reach.sql), applied by the
+program that shares a row and not with the floor): an edge table naming, per row, the
+subjects and groups it is shared with, and the membership list that says who
+is in a group. `mecha.reach_where` is the one predicate over them a shape
+carries, and what the share policies read.
 
 The sync path reads the same scopes. A shape token's `where` is
 `scope_id IN (<the subject's scopes>)`, built from `subject_scopes` by

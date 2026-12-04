@@ -18,6 +18,17 @@
 		reverse_proxy {$PRONTO_UPSTREAM_CRUD:crud:3000}
 	}
 
+	# A page's live polls as one request, held against Electric by the auth
+	# service, which judges each as the gate below would (services/auth/live.ts).
+	# Here and not under /auth because it waits as a poll does.
+	handle /electric/v1/live {
+		rewrite * /auth/shape/live
+		reverse_proxy {$PRONTO_UPSTREAM_AUTH:auth:9999} {
+			transport http {
+				read_timeout 300s
+			}
+		}
+	}
 	# Electric's `table` and `where` are the authorization, so a request reaches
 	# it only through the gatekeeper, which compares both against the shape
 	# token. `route` keeps the order as written: outside one, Caddy sorts `uri`

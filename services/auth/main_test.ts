@@ -99,9 +99,8 @@ await sql`CREATE TABLE IF NOT EXISTS inherited_article (
 await sql`CREATE TABLE IF NOT EXISTS inherited_article_child (
   scope_id text generated always as ('user:' || owner_id) stored not null
 ) INHERITS (inherited_article)`;
-// A per-row shape is answered as the subject, so the role the gate switches
-// to has to exist, and the fixture needs a policy for it to read through:
-// gk_doc is readable by its owner, gk_line is content of a doc.
+// A table that states its reach: gk_doc is readable by its owner, gk_line is
+// content of a doc.
 await sql`DO $$ BEGIN
   IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'app_user') THEN CREATE ROLE app_user NOLOGIN; END IF;
 END $$`;
@@ -119,9 +118,11 @@ await sql`ALTER TABLE gk_doc ENABLE ROW LEVEL SECURITY`;
 await sql`DROP POLICY IF EXISTS gk_doc_own ON gk_doc`;
 await sql`CREATE POLICY gk_doc_own ON gk_doc FOR SELECT TO app_user USING (owner_id = auth_uid())`;
 await sql`GRANT SELECT ON gk_doc, gk_line TO app_user`;
-await sql`INSERT INTO mecha.shape_key VALUES
-  ('public.gk_doc', 'id', 'public.gk_doc', 'id'),
-  ('public.gk_line', 'doc_id', 'public.gk_doc', 'id')
+await sql.unsafe(await Deno.readTextFile(new URL("../database/rls/reach.sql", import.meta.url)));
+await sql`CREATE TABLE IF NOT EXISTS gk_doc_reach (row_id uuid not null references gk_doc(id) on delete cascade, group_id text not null, primary key (row_id, group_id))`;
+await sql`INSERT INTO mecha.reach VALUES
+  ('public.gk_doc', 'id', 'public.gk_doc_reach', NULL, NULL, NULL),
+  ('public.gk_line', 'doc_id', 'public.gk_doc_reach', NULL, NULL, NULL)
   ON CONFLICT DO NOTHING`;
 await migrate();
 await sql`delete from mecha_auth.webauthn_credential`;
@@ -795,95 +796,38 @@ Deno.test({
   },
 });
 
-// --- per-row shapes ---
+// --- a table that states its reach ---
 //
-// A row the floor does not deliver is reached one shape at a time, keyed on a
-// column the app declared (mecha.shape_key), and the gate answers as the
-// subject: the app's own policies decide whether the parent row is readable.
-
-async function mintRow(userToken: string, table: string, column: string, value: string) {
-  return await handler(
-    new Request("http://auth:9999/auth/shape", {
-      method: "POST",
-      headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
-      body: JSON.stringify({ table, key: { column, value } }),
-    }),
-  );
-}
+// A row the floor does not deliver is reached through the edges its table
+// declares (mecha.reach), and the gate mints the one predicate over them.
 
 Deno.test({
-  name: "a per-row shape is minted for a row the subject reads, keyed by itself or by its parent",
+  name: "a table that states its reach is minted the one question of its edges, for the subject and their groups",
   ...opts,
   async fn() {
     const { userToken, uid } = await mint("article");
-    const [doc] = await sql`INSERT INTO gk_doc (owner_id) VALUES (${uid}::uuid) RETURNING id`;
-    const own = await mintRow(userToken, "gk_doc", "id", doc.id);
+    const own = await handler(
+      new Request("http://auth:9999/auth/shape", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ table: "gk_doc" }),
+      }),
+    );
     assertEquals(own.status, 200);
     const body = await own.json();
-    assertEquals(body.where, `id = '${doc.id}'`);
+    assertEquals(body.where, `id IN (SELECT row_id FROM gk_doc_reach WHERE group_id = 'user:${uid}')`);
     const claims = await verifyJwt(body.token);
-    assertEquals(claims!.table, "gk_doc");
-    assertEquals(claims!.where, body.where);
-    const uri = `/v1/shape?table=gk_doc&where=${encodeURIComponent(body.where)}`;
-    assertEquals((await handler(shapeReq(body.token, uri))).status, 200);
+    assertEquals([claims!.table, claims!.where], ["gk_doc", body.where]);
+    assertEquals((await handler(shapeReq(body.token, `/v1/shape?table=gk_doc&where=${encodeURIComponent(body.where)}`))).status, 200);
 
-    const lines = await mintRow(userToken, "gk_line", "doc_id", doc.id);
-    assertEquals(lines.status, 200);
-    assertEquals((await lines.json()).where, `doc_id = '${doc.id}'`);
-  },
-});
-
-Deno.test({
-  name: "a per-row shape over another subject's row is refused, and so is one over no row",
-  ...opts,
-  async fn() {
-    const { userToken } = await mint("article");
-    const other = await mint("article");
-    const [doc] = await sql`INSERT INTO gk_doc (owner_id) VALUES (${other.uid}::uuid) RETURNING id`;
-    // The policy is the judge: the row exists, and this subject is not its owner.
-    assertEquals((await mintRow(userToken, "gk_doc", "id", doc.id)).status, 403);
-    assertEquals((await mintRow(userToken, "gk_line", "doc_id", doc.id)).status, 403);
-    assertEquals((await mintRow(userToken, "gk_doc", "id", crypto.randomUUID())).status, 403);
-  },
-});
-
-Deno.test({
-  name: "a per-row shape keyed on an undeclared column is refused, whatever the row",
-  ...opts,
-  async fn() {
-    const { userToken, uid } = await mint("article");
-    const [doc] = await sql`INSERT INTO gk_doc (owner_id) VALUES (${uid}::uuid) RETURNING id`;
-    // owner_id names a row the subject reads (their own app_user), but no edge
-    // says gk_doc rows keyed by owner are that row's content.
-    assertEquals((await mintRow(userToken, "gk_doc", "owner_id", uid)).status, 403);
-    assertEquals((await mintRow(userToken, "article", "id", doc.id)).status, 403);
-  },
-});
-
-Deno.test({
-  name: "a per-row key that could carry a predicate is refused",
-  ...opts,
-  async fn() {
-    const { userToken, uid } = await mint("article");
-    const [doc] = await sql`INSERT INTO gk_doc (owner_id) VALUES (${uid}::uuid) RETURNING id`;
-    for (const column of ["id = 'x' OR 1=1 --", "Id", ""]) {
-      assertEquals((await mintRow(userToken, "gk_doc", column, doc.id)).status, 400, column);
-    }
-    // A key that is not an object is a bad request, not an outage.
-    for (const key of [null, 5, "id"]) {
-      const res = await handler(
-        new Request("http://auth:9999/auth/shape", {
-          method: "POST",
-          headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
-          body: JSON.stringify({ table: "gk_doc", key }),
-        }),
-      );
-      assertEquals(res.status, 400, JSON.stringify(key));
-    }
-    // A value is a literal whatever it holds: quoted on the way out, and never
-    // reaching a row it does not name.
-    const res = await mintRow(userToken, "gk_doc", "id", `${doc.id}' OR '1'='1`);
-    assertEquals(res.status, 403);
+    const lines = await handler(
+      new Request("http://auth:9999/auth/shape", {
+        method: "POST",
+        headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
+        body: JSON.stringify({ table: "gk_line" }),
+      }),
+    );
+    assertEquals((await lines.json()).where, `doc_id IN (SELECT row_id FROM gk_doc_reach WHERE group_id = 'user:${uid}')`);
   },
 });
 

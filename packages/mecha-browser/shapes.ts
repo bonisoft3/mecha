@@ -35,15 +35,17 @@ export interface ShapesConfig {
   fail: (error: Error) => void
 }
 
-export interface ShapeKey {
-  column: string
-  value: string
-}
-
 export interface Shapes {
   has: (table: string) => boolean
-  /** Answers `/electric/v1/shape` for a subject reaching `reach()`'s scopes, or a keyed row predicate. */
-  serve: (req: Request, reach: () => Promise<string[]>, key?: ShapeKey) => Promise<Response>
+  /** Answers `/electric/v1/shape` for `subject`, who reaches `reach()`'s
+   * scopes and, of a table that declares its reach (mecha.reach), the rows it
+   * names for them. */
+  serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null) => Promise<Response>
+  /** The predicate a shape over `table` carries for `subject`, or null where
+   * the table declares no reach and its scopes are the predicate: answered
+   * then without a turn of the connection, which a public table's token
+   * must not wait for. */
+  reachWhere: (table: string, subject: string | null | undefined) => Promise<string | null>
 }
 
 /** Entries kept per table; a client further behind than this refetches. */
@@ -128,6 +130,28 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     logs.set(table, { handle: `${table}-${bootId}`, tail: 0, filled: 0, trimmed: 0, entries: [], waiters: new Map(), waitersAll: new Set(), schema, pk })
   }
 
+  // The tables whose reach is one question of an edge table (mecha.reach,
+  // rls.sql), each by the column that names the row the edges are of.
+  const reaches = new Map<string, string>()
+  const bare = (name: string) => name.replace(/^public\./, '')
+  const declared = (await db.query<{ has: boolean }>("SELECT to_regclass('mecha.reach') IS NOT NULL AS has")).rows[0].has
+    ? (await db.query<{ table_name: string; key_column: string; reach_table: string; members: string | null; row_type: string }>(`SELECT r.table_name, r.key_column, r.reach_table, r.members,
+        (SELECT format_type(a.atttypid, a.atttypmod) FROM pg_attribute a WHERE a.attrelid = to_regclass(r.reach_table) AND a.attname = 'row_id' AND NOT a.attisdropped) AS row_type FROM mecha.reach r`)).rows
+    : []
+  // What an edge's key is typed as: a table's own is read as that to meet it,
+  // as mecha.reach_where reads it.
+  const edgeTypes = new Map<string, string>()
+  for (const r of declared) {
+    if (!logs.has(bare(r.table_name))) continue
+    reaches.set(bare(r.table_name), r.key_column)
+    edgeTypes.set(bare(r.table_name), r.row_type)
+  }
+  const reachWhere = async (table: string, subject: string | null | undefined): Promise<string | null> => {
+    if (!reaches.has(table)) return null
+    if (!subject) return 'false'
+    return (await serialize(() => db.query<{ w: string }>('SELECT mecha.reach_where($1, $2) AS w', [`public.${table}`, subject]))).rows[0].w
+  }
+
   // The notification carries the key and the scope, not the row: pg_notify
   // caps a payload at eight kilobytes and a row need not fit. The transaction's
   // own id rides along, since a deleted row's column holds the transaction that
@@ -165,10 +189,42 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       END LOOP;
       RETURN NULL;
     END $$;`)
+  // An edge that appears says its row again, to whoever reaches it now. One
+  // that goes while its row stays has taken a reader's reach with it, and so
+  // has any change of the membership list, and so has a row moved under
+  // another (`rekeyed`): nothing here says which rows a reader lost, so the
+  // tables they decide start over.
+  await db.exec(`CREATE OR REPLACE FUNCTION shape_reach_moved() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE dep text; rid text; kept boolean := false; n integer;
+    BEGIN
+      IF TG_ARGV[0] = 'rekeyed' THEN
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM shape_gone g JOIN shape_rows n ON n.%1$I = g.%1$I WHERE n.%2$I IS DISTINCT FROM g.%2$I)', TG_ARGV[1], TG_ARGV[2]) INTO kept;
+        IF kept THEN PERFORM pg_notify('shape', json_build_object('table', TG_TABLE_NAME, 'op', 'RESET')::text); END IF;
+        RETURN NULL;
+      ELSIF TG_ARGV[0] = 'members' OR TG_OP = 'TRUNCATE' THEN
+        kept := true;
+      ELSIF TG_OP <> 'INSERT' THEN
+        EXECUTE format('SELECT EXISTS (SELECT 1 FROM shape_gone g JOIN %s r ON r.%I = g.row_id)', TG_ARGV[1], TG_ARGV[2]) INTO kept;
+      END IF;
+      IF NOT kept AND TG_OP IN ('INSERT', 'UPDATE') THEN
+        SELECT count(*) INTO n FROM shape_rows;
+        IF n > 200 THEN kept := true; END IF;
+      END IF;
+      FOR dep IN SELECT d FROM unnest(TG_ARGV[3:]) d LOOP
+        IF kept THEN
+          PERFORM pg_notify('shape', json_build_object('table', dep, 'op', 'RESET')::text);
+        ELSIF TG_OP IN ('INSERT', 'UPDATE') THEN
+          FOR rid IN SELECT DISTINCT row_id::text FROM shape_rows LOOP
+            PERFORM pg_notify('shape', json_build_object('table', dep, 'op', 'REACH', 'row', rid)::text);
+          END LOOP;
+        END IF;
+      END LOOP;
+      RETURN NULL;
+    END $$;`)
   const installed = await db.query<{ schema: string; table: string; trigger: string }>(`
     SELECT n.nspname AS schema, c.relname AS table, t.tgname AS trigger
     FROM pg_trigger t JOIN pg_class c ON c.oid=t.tgrelid JOIN pg_namespace n ON n.oid=c.relnamespace
-    WHERE t.tgfoid='shape_notify()'::regprocedure AND NOT t.tgisinternal`)
+    WHERE t.tgfoid IN ('shape_notify()'::regprocedure, 'shape_reach_moved()'::regprocedure) AND NOT t.tgisinternal`)
   for (const row of installed.rows) {
     await db.exec(`DROP TRIGGER ${ident(row.trigger)} ON ${ident(row.schema)}.${ident(row.table)}`)
   }
@@ -178,6 +234,43 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       const transition = op === 'TRUNCATE' ? '' : `REFERENCING ${op === 'DELETE' ? 'OLD' : 'NEW'} TABLE AS shape_rows`
       await db.exec(`CREATE TRIGGER ${trigger} AFTER ${op} ON ${ident(table)} ${transition}
         FOR EACH STATEMENT EXECUTE FUNCTION shape_notify(${l.pk.map(literal).join(', ')});`)
+    }
+  }
+
+  const edges = new Map<string, { root: string; rootKey: string; deps: string[] }>()
+  const lists = new Map<string, string[]>()
+  for (const r of declared) {
+    const dep = bare(r.table_name)
+    if (!logs.has(dep)) continue
+    const held = edges.get(r.reach_table) ?? { root: '', rootKey: '', deps: [] }
+    held.deps.push(dep)
+    // The row an edge is of is the table's that keys its reach by its own key.
+    if (logs.get(dep)!.pk.length === 1 && logs.get(dep)!.pk[0] === r.key_column) Object.assign(held, { root: r.table_name, rootKey: r.key_column })
+    edges.set(r.reach_table, held)
+    if (r.members !== null) lists.set(r.members, [...new Set([...(lists.get(r.members) ?? []), dep])])
+  }
+  // The table a reach's edges are of, and every table that reach decides.
+  const roots = new Map<string, string[]>()
+  for (const { root, deps } of edges.values()) if (root !== '') roots.set(bare(root), deps)
+  for (const [reach, { root, rootKey, deps }] of edges) {
+    if (root === '') throw new Error(`${reach} names the reach of ${deps.join(', ')} and of no table by its own key`)
+    const args = ['edges', root, rootKey, ...deps].map(literal).join(', ')
+    await db.exec(`CREATE TRIGGER shape_reach_insert AFTER INSERT ON ${reach} REFERENCING NEW TABLE AS shape_rows FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved(${args});
+      CREATE TRIGGER shape_reach_update AFTER UPDATE ON ${reach} REFERENCING OLD TABLE AS shape_gone NEW TABLE AS shape_rows FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved(${args});
+      CREATE TRIGGER shape_reach_delete AFTER DELETE ON ${reach} REFERENCING OLD TABLE AS shape_gone FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved(${args});
+      CREATE TRIGGER shape_reach_truncate AFTER TRUNCATE ON ${reach} FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved(${args});`)
+  }
+  // A row under another, by a key of one column: moved, its former readers hold it still.
+  for (const [table, column] of reaches) {
+    const l = logs.get(table)!
+    if (l.pk.length !== 1 || l.pk[0] === column) continue
+    await db.exec(`CREATE TRIGGER shape_reach_rekeyed AFTER UPDATE ON ${ident(table)} REFERENCING OLD TABLE AS shape_gone NEW TABLE AS shape_rows
+      FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved('rekeyed', ${literal(l.pk[0])}, ${literal(column)});`)
+  }
+  for (const [members, deps] of lists) {
+    const args = ['members', '', '', ...deps].map(literal).join(', ')
+    for (const op of ['INSERT', 'UPDATE', 'DELETE', 'TRUNCATE']) {
+      await db.exec(`CREATE TRIGGER ${ident('shape_reach_' + op.toLowerCase())} AFTER ${op} ON ${members} FOR EACH STATEMENT EXECUTE FUNCTION shape_reach_moved(${args});`)
     }
   }
 
@@ -224,18 +317,42 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
   // as seen. Its row is read back by its key, in the order the notifications
   // came; a row already gone by then is left to the delete that follows it.
   await db.listen('shape', (payload: string) => {
-    const { table, op, key, scope, txid } = JSON.parse(payload) as { table: string; op: string; key: Row; scope: string | null; txid: number }
+    const said = JSON.parse(payload) as { table: string; op: string; key: Row; scope: string | null; txid: number | null; row?: string }
+    const { table, op, scope, txid } = said
     const l = logs.get(table)
     if (!l) return
-    if (op === 'RESET') {
+    if (op === 'REACH') {
+      // The rows an edge now reaches, each said again as it stands.
+      const generation = l.handle
+      serialize(async () => {
+        if (l.handle !== generation) return
+        const scoped = 'scope_id' in l.schema ? ', scope_id' : ''
+        const rows = await db.query<Row>(`SELECT ${l.pk.map(ident).join(', ')}${scoped} FROM ${ident(table)} WHERE ${ident(reaches.get(table)!)}::${edgeTypes.get(table)!} = $1::${edgeTypes.get(table)!}`, [said.row])
+        for (const r of rows.rows) append(l, table, 'UPDATE', Object.fromEntries(l.pk.map((c) => [c, r[c]])), (r.scope_id as string | null) ?? null, null)
+      }).catch((e) => fail(e instanceof Error ? e : new Error(String(e))))
+      return
+    }
+    // A row whose edges went with it: who read it is no longer known, and its
+    // key is theirs alone, so its table and those under it start over. A row
+    // that went from under one that stands is its readers' to hear of, by
+    // the key that names the row above it.
+    const rooted = op === 'DELETE' && roots.has(table)
+    for (const reset of rooted ? roots.get(table)! : op === 'RESET' ? [table] : []) {
+      const l = logs.get(reset)!
       l.handle = `${table}-${crypto.randomUUID().slice(0, 8)}`
       l.tail = l.filled = l.trimmed = 0
       l.entries = []
       wakeAll(l)
       l.waiters.clear()
       l.waitersAll.clear()
-      return
     }
+    if (rooted || op === 'RESET') return
+    const under = op === 'DELETE' ? reaches.get(table) : undefined
+    const key = under === undefined ? said.key : Object.fromEntries([...l.pk, under].map((c) => [c, said.key[c]]))
+    append(l, table, op, key, scope, txid)
+  })
+
+  function append(l: Log, table: string, op: string, key: Row, scope: string | null, txid: number | null) {
     const generation = l.handle
     const entry: Entry = { offset: ++l.tail, message: null, scope }
     l.entries.push(entry)
@@ -255,7 +372,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
         row = r.rows[0].r
       }
       const operation = op === 'INSERT' ? 'insert' : op === 'UPDATE' ? 'update' : 'delete'
-      const base = rowMessage(table, operation, row, Number(txid))
+      const base = rowMessage(table, operation, row, txid === null ? null : Number(txid))
       entry.message = { ...base, headers: { ...base.headers, lsn: String(entry.offset), op_position: 0, last: true } }
       l.filled = entry.offset
       const trim = l.entries.length - (l.tail - l.filled) - RETAINED
@@ -271,7 +388,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       wakeAll(l)
       if (first) fail(new Error(`cluster lost a change to ${table}: ${l.broken.message}`, { cause: l.broken }))
     })
-  })
+  }
 
   /** Until the log moves, the time runs out, or the request is abandoned. */
   function waitFor(l: Log, reach: string[], ms: number, signal: AbortSignal | null): Promise<void> {
@@ -315,7 +432,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     status: 409, headers: { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' },
   })
 
-  async function serve(req: Request, reachOf: () => Promise<string[]>, key?: ShapeKey): Promise<Response> {
+  async function serve(req: Request, reachOf: () => Promise<string[]>, subject?: string | null): Promise<Response> {
     const p = new URL(req.url).searchParams
     const table = p.get('table') ?? ''
     const offset = p.get('offset') ?? '-1'
@@ -324,7 +441,8 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const changesOnly = p.get('log') === 'changes_only'
     const l = logs.get(table)
     if (!l) return json(400, { error: `${table} is not a shape table` })
-    if (key !== undefined && !(key.column in l.schema)) return json(400, { error: `${key.column} is not a column of ${table}` })
+    const edged = reaches.get(table)
+    const predicate = async () => (await reachWhere(table, subject)) ?? shapeWhere(await reachOf())
     const generation = l.handle
     // A 410, which Electric's client does not retry as it does a 500: its
     // stream stops, and a subset's read fails.
@@ -346,7 +464,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const base: Record<string, string> = { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' }
     const upToDate = () => ({ headers: { control: 'up-to-date', global_last_seen_lsn: String(l.filled) } })
 
-    if (subset.length > 0) return await snapshot(table, l, p, reachOf, key, base)
+    if (subset.length > 0) return await snapshot(table, l, p, predicate, base)
     // From now, or from the start with no snapshot: no rows, only the position.
     if (offset === 'now' || (offset === '-1' && changesOnly)) {
       return new Response(JSON.stringify([upToDate()]), {
@@ -354,7 +472,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       })
     }
     if (offset === '-1') {
-      const whereClause = key ? `${ident(key.column)} = ${literal(key.value)}` : shapeWhere(await reachOf())
+      const whereClause = await predicate()
       if (l.handle !== generation) return refetch(l)
       // Snapshot visibility confirms committed deletes too, when no surviving
       // row's xmin can acknowledge the transaction after a reset.
@@ -375,12 +493,16 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const expired = () => handle !== l.handle || after < l.trimmed
     if (expired()) return refetch(l)
     let reached: string[] | undefined
-    // The snapshot's predicate names scopes, or a keyed column value.
+    // What of the log is the reader's: an entry of a scope they hold, or,
+    // of a table that states its reach, a row the edges name for them now.
     const pending = async () => {
-      if (key !== undefined) {
+      if (edged !== undefined) {
         const upTo = l.filled
-        const entries = l.entries.filter((e) => e.offset > after && e.offset <= upTo && (e.message as { value?: Row } | null)?.value?.[key.column] === key.value)
-        return { entries, upTo }
+        const since = l.entries.filter((e) => e.offset > after && e.offset <= upTo)
+        const named = [...new Set(since.map((e) => (e.message as { value: Row }).value[edged]).filter((v) => v !== null && v !== undefined).map(String))]
+        const held = new Set(named.length === 0 || !subject ? [] : (await serialize(() => db.query<{ v: string }>(
+          'SELECT mecha.reach_holds($1, $2, $3::text[]) AS v', [`public.${table}`, subject, named]))).rows.map((r) => r.v))
+        return { entries: since.filter((e) => held.has(String((e.message as { value: Row }).value[edged]))), upTo }
       }
       const reach = reached ??= await reachOf()
       const upTo = l.filled
@@ -391,7 +513,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     let { entries, upTo } = await pending()
     if (expired()) return refetch(l)
     if (entries.length === 0 && live) {
-      const reach = key !== undefined ? [] : (reached ??= await reachOf())
+      const reach = edged !== undefined ? [] : (reached ??= await reachOf())
       await waitFor(l, reach, 20_000, req.signal)
       if (expired()) return refetch(l)
       const gone = lost()
@@ -420,7 +542,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     'SELECT pg_snapshot_xmin(s)::xid::text AS xmin, pg_snapshot_xmax(s)::xid::text AS xmax, ARRAY(SELECT pg_snapshot_xip(s)::xid::text) AS xip FROM pg_current_snapshot() s',
   )).rows[0]
   let marks = 0
-  async function snapshot(table: string, l: Log, p: URLSearchParams, reachOf: () => Promise<string[]>, key: ShapeKey | undefined, base: Record<string, string>): Promise<Response> {
+  async function snapshot(table: string, l: Log, p: URLSearchParams, predicate: () => Promise<string>, base: Record<string, string>): Promise<Response> {
     const bound = subsetParams(p.get('subset__params'))
     if (bound === undefined) return refuse('params', `subset__params=${p.get('subset__params')} is not an object of positions to strings`)
     const where = p.get('subset__where')
@@ -443,7 +565,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const own = from === null || from === 'now' || from === '-1' ? null : from
     if (own !== null && !/^[0-9]+_0$/.test(own)) return refuse('offset', `offset=${own} is not a position`)
     const generation = l.handle
-    const whereClause = key ? `${ident(key.column)} = ${literal(key.value)}` : shapeWhere(await reachOf())
+    const whereClause = await predicate()
     if (l.handle !== generation) return refetch(l)
     const sql = `SELECT ${asText(table)} AS r FROM ${ident(table)} t WHERE (${whereClause})` +
       (where === null ? '' : ` AND (${where})`) + (order === null ? '' : ` ORDER BY ${order}`) + (limit === null ? '' : ` LIMIT ${limit}`)
@@ -475,5 +597,5 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     })
   }
 
-  return { has: (table) => logs.has(table), serve }
+  return { has: (table) => logs.has(table), serve, reachWhere }
 }

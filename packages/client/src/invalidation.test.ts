@@ -138,6 +138,22 @@ describe("dependency invalidation", () => {
     } finally { stop() }
   })
 
+  // Electric says a row its reader lost reach of by a pattern, with no
+  // operation: read for operations alone, a withdrawn grant moved no read.
+  it("hands listeners nothing, so they read again, when rows move out of reach", async () => {
+    const server = protocol()
+    const c = client(server)
+    const wake = vi.fn()
+    const stop = c.subscribeInvalidation("tasks", wake)
+    try {
+      await pending(server)
+      expect(wake).toHaveBeenCalledTimes(1)
+      server.send({ headers: { event: "move-out", patterns: [{ pos: 0, value: "x" }] } })
+      await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2))
+      expect(wake).toHaveBeenLastCalledWith(undefined)
+    } finally { stop() }
+  })
+
   it("invalidates after initial catch-up and after reset catch-up, closing reads made during either gap", async () => {
     const server = protocol()
     server.holdInitial()
@@ -227,31 +243,6 @@ describe("dependency invalidation", () => {
     }
   })
 
-  it("retains the authorized family union for grant-reachable dependencies", async () => {
-    const server = protocol()
-    const c = createMechaClient({
-      tables: [
-        { id: "note", table: "note", access: { scope: "private", owner: "owner_id", shared: { via: "note_share", on: "note_id", user: "user_id" } } },
-        { id: "note_share", table: "note_share", access: { scope: "folder", parent: "note", on: "note_id" } },
-      ],
-      electricUrl: server.url,
-      authUrl: "http://fake/auth",
-      fetcher: server.fetcher,
-      subject: () => null,
-    })
-    const wake = vi.fn()
-    const stop = c.subscribeInvalidation("note", wake)
-    try {
-      await vi.waitFor(() => expect(wake).toHaveBeenCalled())
-      expect(c.collections.note.status).toBe("ready")
-      expect(server.requests.every(r => r.url.searchParams.get("log") !== "changes_only")).toBe(true)
-      expect(server.mints.map(m => m.table)).toEqual(["note"])
-    } finally {
-      stop()
-      await c.collections.note.cleanup()
-    }
-  })
-
   it("keeps local dependencies local", async () => {
     const server = protocol()
     const c = createMechaClient({ tables: [{ id: "drafts", table: "draft", durability: "tab" }], authUrl: "http://fake/auth", fetcher: server.fetcher })
@@ -265,53 +256,5 @@ describe("dependency invalidation", () => {
       expect(server.requests).toHaveLength(0)
       expect(server.mints).toHaveLength(0)
     } finally { stop() }
-  })
-
-  it.each(["invalidation", "collection"])("requires a fresh client after an account used a grant family through %s", async (reader) => {
-    const server = protocol()
-    let account = "alice"
-    let token = "alice-1"
-    const makeClient = () => createMechaClient({
-      tables: [
-        { id: "note", table: "note", access: { scope: "private", owner: "owner_id", shared: { via: "note_share", on: "note_id", user: "user_id" } } },
-        { id: "note_share", table: "note_share", access: { scope: "folder", parent: "note", on: "note_id" } },
-      ],
-      electricUrl: server.url,
-      authUrl: "http://fake/auth",
-      fetcher: server.fetcher,
-      subject: () => account,
-      token: () => token,
-    })
-    const alice = makeClient()
-    const first = reader === "invalidation"
-      ? alice.subscribeInvalidation("note", vi.fn())
-      : (() => {
-        const subscription = alice.collections.note.subscribeChanges(() => {})
-        return () => subscription.unsubscribe()
-      })()
-    let stopBob: (() => void) | undefined
-    let bob: ReturnType<typeof makeClient> | undefined
-    try {
-      await vi.waitFor(() => expect(alice.collections.note.isReady()).toBe(true))
-      expect(server.mints).toContainEqual({ table: "note_share", authorization: "Bearer alice-1", key: { column: "user_id", value: "alice" } })
-      first()
-      token = "alice-2"
-      const refreshed = alice.subscribeInvalidation("note", vi.fn())
-      refreshed()
-      expect(alice.collections.note.status).toBe("ready")
-      account = "bob"
-      token = "bob-1"
-      expect(() => alice.subscribeInvalidation("note", vi.fn())).toThrow(/create a new client/)
-      expect(() => alice.subscribeInvalidation("note_share", vi.fn())).toThrow(/create a new client/)
-      bob = makeClient()
-      const wake = vi.fn()
-      stopBob = bob.subscribeInvalidation("note", wake)
-      await vi.waitFor(() => expect(wake).toHaveBeenCalled())
-      expect(server.mints).toContainEqual({ table: "note_share", authorization: "Bearer bob-1", key: { column: "user_id", value: "bob" } })
-    } finally {
-      first()
-      stopBob?.()
-      await Promise.all([alice, bob].flatMap(c => c ? Object.values(c.collections).map(collection => collection.cleanup()) : []))
-    }
   })
 })

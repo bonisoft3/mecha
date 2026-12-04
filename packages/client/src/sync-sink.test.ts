@@ -2,7 +2,6 @@ import { describe, expect, it } from "vitest"
 import { createCollection, createTransaction, localOnlyCollectionOptions } from "@tanstack/db"
 import { createMechaClient } from '../test/client.js'
 import { fakeElectric } from "./fake-electric.js"
-import { unionCollectionOptions } from "./union.js"
 
 // A write persists until the shape confirms it, and the collection holds
 // every synced transaction back while one does. The interleaving under test
@@ -53,29 +52,5 @@ describe("a shape's sink", () => {
     } finally {
       process.off("uncaughtException", catchAll)
     }
-  })
-})
-
-describe("a union's sink", () => {
-  function source(id: string, rows: Array<{ id: string; body: string }> = []) {
-    const c = createCollection(localOnlyCollectionOptions({ id, getKey: (r: any) => r.id }))
-    for (const r of rows) c.insert(r)
-    return c
-  }
-
-  it("takes a row back that a source dropped and re-delivered while a write was in flight", async () => {
-    const base = source("base", [{ id: "a", body: "one" }])
-    const c = createCollection({
-      gcTime: 60_000,
-      ...unionCollectionOptions({ id: "u:held", getKey: (r: any) => r.id, base }),
-    } as any) as any
-    c.subscribeChanges(() => {})
-    await c.preload()
-    const held = persisting(c, { id: "j", body: "me" })
-    base.delete("a")
-    base.insert({ id: "a", body: "two" })
-    held.release()
-    await held.done
-    expect(c.get("a")?.body).toBe("two")
   })
 })

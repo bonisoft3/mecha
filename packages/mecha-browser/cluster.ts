@@ -207,7 +207,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
     const body = (await req.json()) as { table?: string; key?: unknown }
     if (!body.table || !shapes.has(body.table)) return json(400, { error: 'table required' })
     if (body.key !== undefined) return json(400, { error: 'keyed shapes are not served here' })
-    const where = shapeWhere(await serialize(scopes))
+    const where = (await shapes.reachWhere(body.table!, user.id)) ?? shapeWhere(await serialize(scopes))
     // The client caches a shape token until expires_in; nothing here expires.
     return json(200, { token: token({ typ: 'shape', table: body.table, where }), table: body.table, where, expires_in: 86_400 })
   }
@@ -223,7 +223,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
       // Browser-tier sessions live solely in memory with no cookie handoff.
       if (req.method === 'POST' && (path === '/auth/session/adopt' || path === '/auth/signout')) return new Response(null, { status: 204 })
       if (path.startsWith('/crud/')) return await crud(req)
-      if (path === '/electric/v1/shape') return await shapes.serve(req, () => serialize(scopes))
+      if (path === '/electric/v1/shape') return await shapes.serve(req, () => serialize(scopes), user.id)
       return json(404, { error: `no route for ${path}` })
     } catch (e) {
       log(`cluster error on ${req.method} ${path}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`)

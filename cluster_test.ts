@@ -647,10 +647,8 @@ Deno.test("a cluster given an effect refuses the data plane off", async () => {
   assert.match(got.stderr, /capabilities\.server: conflicting values/);
 });
 
-// The shape gate admits subset snapshots on the premise that Electric parses a
-// subset with no subquery (services/auth/main.ts). A feature flag would turn
-// subqueries on, and with them a subset that reads another table as Electric's
-// BYPASSRLS role.
+// Electric is run as released: a flag is a behaviour nothing here has
+// weighed against the premises the shape gate states (services/auth/main.ts).
 Deno.test("electric runs with no feature flags", async () => {
   const got = await exported({}, "surface.targets.electric.compose.environment", { server: true });
   assert.equal(got.ok, true, got.stderr);

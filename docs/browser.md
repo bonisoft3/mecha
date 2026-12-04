@@ -226,9 +226,11 @@ and boot fails. `container` is the only tier name the grammar knows.
 - **A service writer in `bootPlatform`.** A pipeline sink writes on the
   reader's session, confined to the reader's scopes. On a server, and for
   `createCluster`'s drains and clock, the `service` role holds `BYPASSRLS`.
-- **Sharing.** There is one user, minted at every boot, and shapes go by scope
-  only: a keyed shape for a row granted by key is refused. A database that
-  outlives the page holds rows the next boot's subject cannot see.
+- **Sharing.** There is one user, minted at every boot. A table that states
+  its reach (`mecha.reach`) is served by its edges, and reach withdrawn,
+  a membership changed or a row moved under another starts the table over
+  where Electric would move the rows out. A database
+  that outlives the page holds rows the next boot's subject cannot see.
 - **Durability, beyond what the embedder chose.** `createCluster` keeps
   whatever PGlite it is handed. `bootPlatform`'s IndexedDB can be evicted by
   the browser.

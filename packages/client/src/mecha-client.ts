@@ -10,7 +10,6 @@ import { BroadcastChannelLeader, NonRetriableError, startOfflineExecutor, WebLoc
 import type { LeaderElection } from "@tanstack/offline-transactions"
 import { localOnlyCollectionOptions } from "@tanstack/db"
 import { idempotentSink } from "./sync-sink.js"
-import { unionCollectionOptions } from "./union.js"
 import { carriers, types } from "./types.js"
 import type { CarrierField, Carriers, CarrierTable, TypeField, Types, TypeTable } from "./types.js"
 import { createStorageAdapter } from "./storage.js"
@@ -18,6 +17,7 @@ import type { SqlBridge, StorageAdapter } from "./storage.js"
 import { SqliteShapeSnapshotStore } from "./shape-snapshot.js"
 import type { ShapeSnapshotOp, ShapeSnapshotStore } from "./shape-snapshot.js"
 import { PUBLIC_WHERE } from "./public-where.js"
+import { liveMux } from "./live-mux.js"
 
 /**
  * Mecha client v2 — the platform's at-least-once data plane for one app.
@@ -53,19 +53,16 @@ export interface MechaTable {
    */
   durability?: "crud" | "tab" | "device"
   /**
-   * The table's row visibility as the app declared it.
-   * Two arms matter here, and they are what the floor cannot deliver: a
-   * per-object share on an owned table, and a composition under one. Such a
-   * table is reached by a changing set of shapes rather than one.
+   * The table's row visibility as the app declared it. Whatever it is, the
+   * table is one shape: the gate mints the predicate that carries its reach.
    */
   access?: TableAccess
   /**
    * How the rows arrive. "eager" (the default) syncs the whole shape before
    * the collection is ready; "on-demand" syncs only changes from the moment
    * it opens, and loads the rows each live query asks for as a subset
-   * snapshot of the same shape. Only a "crud" table a grant cannot reach can
-   * be on demand: a local tier has no shape, and a family is a union of
-   * per-row shapes with no single one to take a subset of.
+   * snapshot of the same shape. Only a "crud" table can be on demand: a
+   * local tier has no shape.
    */
   sync?: "eager" | "on-demand"
 }
@@ -141,6 +138,11 @@ export interface MechaClientConfig {
    * the predicate the mint answers: the proxy admits nothing else.
    */
   authUrl: string
+  /**
+   * Sends every shape's live poll as one request, `/v1/live` beside
+   * `/v1/shape` (live-mux.ts), for a cluster that serves it.
+   */
+  batchLive?: boolean
   /** The signed-in subject, which is what a grant is addressed to. */
   subject?: () => string | null
   /** Native SQLite bridge backing both the offline outbox and Electric cold-boot snapshots. */
@@ -161,8 +163,6 @@ export interface MechaClientConfig {
 // between requests.
 const SHAPE_TOKEN_SKEW_MS = 400_000
 
-export type RowKey = { column: string; value: string }
-
 /**
  * Mints and holds one shape token per shape, and answers the two things a
  * shape request carries from it: the header and the predicate.
@@ -181,19 +181,17 @@ function shapeAuthority(
   type Held = { token: string; where: string; expiresAt: number }
   const held = new Map<string, Held>()
   const inflight = new Map<string, Promise<Held>>()
-  const nameOf = (table: string, key?: RowKey) => (key ? `${table}|${key.column}=${key.value}` : table)
-
-  async function mint(table: string, key: RowKey | undefined, session: string | null | undefined, name: string): Promise<Held> {
+  async function mint(table: string, session: string | null | undefined, name: string): Promise<Held> {
     const res = await fetcher(`${authUrl}/shape`, {
       method: "POST",
       headers: {
         "content-type": "application/json",
         ...(session ? { Authorization: `Bearer ${session}` } : {}),
       },
-      body: JSON.stringify({ table, ...(key ? { key } : {}) }),
+      body: JSON.stringify({ table }),
     })
     if (!res.ok) {
-      throw new Error(`shape token refused for ${nameOf(table, key)}: ${res.status}`)
+      throw new Error(`shape token refused for ${table}: ${res.status}`)
     }
     const body = await res.json()
     const rec: Held = {
@@ -207,14 +205,14 @@ function shapeAuthority(
 
   // One mint per shape in flight. Without this the `where` and the header --
   // two lazy values resolved for the same request -- each start their own.
-  function current(table: string, key?: RowKey): Promise<Held> {
+  function current(table: string): Promise<Held> {
     const session = token?.()
-    const name = JSON.stringify([session, nameOf(table, key)])
+    const name = JSON.stringify([session, table])
     const rec = held.get(name)
     if (rec && rec.expiresAt - Date.now() > SHAPE_TOKEN_SKEW_MS) return Promise.resolve(rec)
     let p = inflight.get(name)
     if (!p) {
-      p = mint(table, key, session, name).finally(() => inflight.delete(name))
+      p = mint(table, session, name).finally(() => inflight.delete(name))
       inflight.set(name, p)
     }
     return p
@@ -224,22 +222,22 @@ function shapeAuthority(
   // Authorization otherwise: its `where` (`PUBLIC_WHERE`) is identical for
   // every subject, and the server gate still refuses non-public or
   // auth-required tables when unauthenticated.
-  const open = (table: string, key?: RowKey) => key === undefined && publicTables.has(table)
+  const open = (table: string) => publicTables.has(table)
 
   return {
-    authorization: (table: string, key?: RowKey) => async () => {
-      if (open(table, key)) {
+    authorization: (table: string) => async () => {
+      if (open(table)) {
         const session = token?.()
         return session ? `Bearer ${session}` : ""
       }
-      return `Bearer ${(await current(table, key)).token}`
+      return `Bearer ${(await current(table)).token}`
     },
-    where: (table: string, key?: RowKey) => async () => open(table, key) ? PUBLIC_WHERE : (await current(table, key)).where,
+    where: (table: string) => async () => open(table) ? PUBLIC_WHERE : (await current(table)).where,
     /** Drops a held token, so the next request mints; false when the shape
      * carries the session, which a refusal leaves nothing to re-mint for. */
-    forget: (table: string, key?: RowKey) => {
-      if (open(table, key)) return false
-      held.delete(JSON.stringify([token?.(), nameOf(table, key)]))
+    forget: (table: string) => {
+      if (open(table)) return false
+      held.delete(JSON.stringify([token?.(), table]))
       return true
     },
   }
@@ -281,10 +279,8 @@ export interface MechaClient {
    * listener is handed the changed rows, normalized as a collection holds
    * them, so a read can tell whether a change could move it; it is handed
    * nothing when which rows moved is unknown: the first caught-up position,
-   * every shape reset, a late subscriber catching up. Grant families retain
-   * their existing authorized union; local tables watch their local
-   * collection. Dispose subscriptions before changing accounts; once a grant
-   * family has been used, an account change needs a new client.
+   * every shape reset, a late subscriber catching up. Local tables watch
+   * their local collection. Dispose subscriptions before changing accounts.
    */
   subscribeInvalidation(tableId: string, listener: InvalidationListener): () => void
   /**
@@ -567,12 +563,14 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     headers.delete("authorization")
     return [new Request(input as Request, { headers }), init]
   }
+  const batched = config.batchLive ? liveMux(`${electricUrl}/v1/live`, doFetch) : undefined
   const subsetFetch = (input: RequestInfo | URL, init: RequestInit | undefined, lifetime: AbortSignal) => {
     [input, init] = withoutEmptyAuth(input, init)
     const url = new URL(input instanceof Request ? input.url : String(input), 'https://mecha.invalid')
     if (![...url.searchParams.keys()].some(key => key.startsWith('subset__'))) {
       // Waiting for future changes must not compete with the reads needed to paint.
-      return doFetch(input, url.searchParams.get('live') === 'true' ? { ...init, priority: 'low' } : init)
+      if (url.searchParams.get('live') !== 'true') return doFetch(input, init)
+      return batched ? batched(input, init) : doFetch(input, { ...init, priority: 'low' })
     }
     const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : neverAbort)
     const signal = AbortSignal.any([requestSignal, lifetime])
@@ -588,39 +586,29 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     const status = e?.status
     return status === undefined || status === 408 || status === 429 || status >= 500
   }
-  // Unions and their nested shapes outlive readers; their account cannot be
-  // rebound safely while retained rows or optimistic writes still use them.
-  let familyAccount: { subject: ReturnType<typeof identity> } | undefined
-  function checkFamilyAccount(bind = false) {
-    const subject = identity()
-    if (familyAccount !== undefined && familyAccount.subject !== subject) {
-      throw new Error("grant family outlived its account; create a new client after changing accounts")
-    }
-    if (bind && familyAccount === undefined) familyAccount = { subject }
-  }
   // One Electric shape as a collection. Its `where` and its header are the
   // authority's, resolved together per request from one token.
-  function shape(t: Table, key?: RowKey) {
+  function shape(t: Table) {
     const getKey = (item: any) => item[t.key]
     const onDemand = t.sync === "on-demand"
     const scheduleShape = subsetScheduler(1)
     const fetchShape = (input: RequestInfo | URL, init: RequestInit | undefined, signal: AbortSignal) => subsetFetch(input, init, signal)
-    const shapeId = key ? `${t.id}@${key.column}=${key.value}` : t.id
+    const shapeId = t.id
     const shapeOptions = {
         url: `${electricUrl}/v1/shape`,
         // Typed as a string upstream, resolved as a supplier at runtime like
         // any other param. An on-demand shape asks for whole rows: a change
         // to a row no subset loaded would otherwise arrive as the columns that
         // changed, and land in the collection as a row missing the rest.
-        params: { table: t.table, where: shapes.where(t.table, key) as any, ...(onDemand ? { replica: "full" as const } : {}) },
-        headers: { Authorization: shapes.authorization(t.table, key) },
+        params: { table: t.table, where: shapes.where(t.table) as any, ...(onDemand ? { replica: "full" as const } : {}) },
+        headers: { Authorization: shapes.authorization(t.table) },
         fetchClient: (input: RequestInfo | URL, init?: RequestInit) => fetchShape(input, init, neverAbort),
         // A refused token is re-minted, not retried: the refresh runs ahead
         // of expiry by a margin, but a machine asleep through it resumes
         // into a 401, and the retry resolves the header afresh. Anything
         // else stops the stream, as it would unhandled.
         onError: (e: any) => {
-          if (e?.status === 401 && shapes.forget(t.table, key)) return {}
+          if (e?.status === 401 && shapes.forget(t.table)) return {}
           if (snapshotStore !== undefined && !onDemand && isTransientError(e)) return {}
           throw e
         },
@@ -696,7 +684,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
               if (controller.signal.aborted || opts.signal?.aborted) throw error
               // A subset's request carries the stream's header but not its
               // onError, so a refused token is forgotten here as it is there.
-              if ((error as { status?: number })?.status === 401) shapes.forget(t.table, key)
+              if ((error as { status?: number })?.status === 401) shapes.forget(t.table)
               for (const fn of failureListeners) fn(error)
               throw error
             })
@@ -819,7 +807,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         },
       }
     }
-    const create = key || reachable.has(t.id) ? createCollection : config.createShapeCollection ?? createCollection
+    const create = config.createShapeCollection ?? createCollection
     return create({
       // Never startSync: true. Sync begins on the first subscriber, so a
       // screen opens only the shapes its regions actually read.
@@ -827,57 +815,6 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       ...options,
       utils,
     } as any)
-  }
-
-  // The tables a grant can reach: a shared table, its grant table, and every
-  // composition under it. Each is a union of shapes; every other table is
-  // the one shape its scope names.
-  const byTable = new Map<string, Table>()
-  for (const t of byId.values()) byTable.set(t.table, t)
-  type Family = {
-    owner: Table
-    shared?: GrantTable
-    via?: Table
-    // The membership list a grant table's group column is read against.
-    list?: Table
-    groups: (GroupGrant & { list: Table })[]
-    members: Table[]
-  }
-  const families: Family[] = []
-  for (const owner of byId.values()) {
-    const a = owner.access
-    if (a?.scope !== "private" || (a.shared === undefined && a.groups === undefined)) continue
-    const via = a.shared === undefined ? undefined : byTable.get(a.shared.via)
-    if (a.shared !== undefined && via === undefined) {
-      throw new Error(`${owner.table} is shared via ${a.shared.via}, which is not a table of this client`)
-    }
-    const list = a.shared?.group === undefined ? undefined : byTable.get(a.shared.members?.table ?? "")
-    if (a.shared?.group !== undefined && list === undefined) {
-      throw new Error(`${owner.table}'s grants name groups of ${a.shared.members?.table}, which is not a table of this client`)
-    }
-    const groups = (a.groups ?? []).map((g) => {
-      const list = byTable.get(g.members.table)
-      if (list === undefined) {
-        throw new Error(`${owner.table} is shared with the group ${g.group} of ${g.members.table}, which is not a table of this client`)
-      }
-      return { ...g, list }
-    })
-    // A grant opens one shape per row on the shared table and each
-    // composition under it, the edges the emit declares; the grant table
-    // takes the grant list, and a per-row shape only if it is a composition.
-    const children = [...byId.values()].filter((c) => c.access?.scope === "folder" && c.access.parent === owner.table)
-    const members = [owner, ...children]
-    // A grant reaches a member through a shape, and a local tier has none.
-    for (const m of [...members, ...(via ? [via] : []), ...(list ? [list] : []), ...groups.map((g) => g.list)]) {
-      if (m.durability !== "crud") throw new Error(`${m.table} is reached by a grant and cannot be a ${m.durability} tier`)
-    }
-    families.push({ owner, shared: a.shared, via, list, groups, members })
-  }
-  const reachable = new Set<string>()
-  for (const f of families) for (const m of [...f.members, ...(f.via ? [f.via] : [])]) reachable.add(m.id)
-  for (const id of reachable) {
-    const t = byId.get(id)!
-    if (t.sync === "on-demand") throw new Error(`${t.table} is reached by a grant, a union of per-row shapes; it cannot sync on demand`)
   }
 
   const collections: Record<string, Collection<any, any, any>> = {}
@@ -889,202 +826,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         : createCollection(localOnlyCollectionOptions({ id: `mecha:${t.id}`, getKey: (item: any) => item[t.key] }))
       continue
     }
-    if (!reachable.has(t.id)) {
-      collections[t.id] = shape(t)
-      continue
-    }
-    collections[t.id] = createCollection({
-      gcTime,
-      ...unionCollectionOptions({ id: `mecha:${t.id}`, getKey: (item: any) => item[t.key], base: shape(t) }),
-    } as any)
-  }
-
-  // A family's reach opens with its first reader and closes with its last.
-  // Three lists say which shapes it is made of: the grant list, a shape over
-  // the grant table addressed to the subject, each grant opening one shape
-  // per member keyed by the row it names; and, per group the family is shared
-  // with, the subject's memberships, each opening the row its group belongs
-  // to or, where the row names its group by a column, one shape per member
-  // over that column. Where the grant table names groups, each membership
-  // also opens a second grant list, the shape over the grant table addressed
-  // to that group. Whichever member a screen reads first opens the whole
-  // family, so a composition read alone still arrives.
-  for (const { owner, shared, via, list, groups, members } of families) {
-    let readers = 0
-    let grants: Collection<any, any, any> | null = null
-    let subs: { unsubscribe(): void }[] = []
-    // What is open, by the column and value its shapes are keyed on, counted
-    // because a row two grants reach is one set of shapes.
-    const opened = new Map<string, { count: number; shapes: Collection<any, any, any>[] }>()
-
-    // The column a member's per-row shape is keyed on: the shared table by
-    // its key, its grant table by the column naming the row, a composition
-    // by its edge to the parent.
-    const keyed = (m: Table) => (m === owner ? m.key : (m.access as { on: string }).on)
-    type Target = { column?: string; value: string }
-    const at = (t: Target) => `${t.column ?? ""}=${t.value}`
-    const open = (t: Target) => {
-      const held = opened.get(at(t))
-      if (held) {
-        held.count++
-        return
-      }
-      const shapes = members.map((m) => {
-        const c = shape(m, { column: t.column ?? keyed(m), value: t.value })
-        ;(collections[m.id].utils as any).add(c)
-        return c
-      })
-      opened.set(at(t), { count: 1, shapes })
-    }
-    const close = (t: Target, all = false) => {
-      const held = opened.get(at(t))
-      if (!held) return
-      if (!all && --held.count > 0) return
-      opened.delete(at(t))
-      members.forEach((m, i) => {
-        ;(collections[m.id].utils as any).drop(held.shapes[i])
-        void held.shapes[i].cleanup()
-      })
-    }
-    // One list's rows, each opening the target it names: a row re-pointed is
-    // a close and an open, and one that names none opens nothing.
-    const follow = (list: Collection<any, any, any>, key: string, target: (row: any) => Target | undefined) => {
-      const held = new Map<string, Target>()
-      const sub = list.subscribeChanges(
-        (changes) => {
-          for (const c of changes) {
-            const id = String(c.value[key])
-            const was = held.get(id)
-            const now = c.type === "delete" ? undefined : target(c.value)
-            if (was !== undefined && now !== undefined && at(was) === at(now)) continue
-            if (was !== undefined) {
-              held.delete(id)
-              close(was)
-            }
-            if (now !== undefined) {
-              held.set(id, now)
-              open(now)
-            }
-          }
-        },
-        { includeInitialState: true },
-      )
-      // `end` is for a list that goes while the family stays open: what its
-      // rows opened closes with it.
-      return {
-        unsubscribe: () => sub.unsubscribe(),
-        end: () => {
-          sub.unsubscribe()
-          for (const t of held.values()) close(t)
-          held.clear()
-        },
-      }
-    }
-    // A group's grant list: the shape over the grant table keyed by the group,
-    // counted because two membership rows may name one group, and followed as
-    // the subject's own grant list is.
-    const lists = new Map<string, { count: number; rows: Collection<any, any, any>; sub: { end(): void } }>()
-    const enter = (group: string) => {
-      const held = lists.get(group)
-      if (held) {
-        held.count++
-        return
-      }
-      const rows = shape(via!, { column: shared!.group!, value: group })
-      ;(collections[via!.id].utils as any).add(rows)
-      lists.set(group, { count: 1, rows, sub: follow(rows, via!.key, (row) => ({ value: String(row[shared!.on]) })) })
-    }
-    const leave = (group: string, all = false) => {
-      const held = lists.get(group)
-      if (!held) return
-      if (!all && --held.count > 0) return
-      lists.delete(group)
-      held.sub.end()
-      ;(collections[via!.id].utils as any).drop(held.rows)
-      void held.rows.cleanup()
-    }
-    // Opened by the first reader that has a subject.
-    const acquire = () => {
-      checkFamilyAccount(config.subject?.() != null)
-      readers++
-      if (subs.length > 0) return
-      const me = config.subject?.()
-      if (!me) return
-      if (shared !== undefined && via !== undefined) {
-        grants = shape(via, { column: shared.user, value: me })
-        ;(collections[via.id].utils as any).add(grants)
-        subs.push(follow(grants, via.key, (row) => ({ value: String(row[shared.on]) })))
-      }
-      if (shared?.group !== undefined && shared.members !== undefined && list !== undefined) {
-        const column = shared.members.group
-        const joined = new Map<string, string>()
-        subs.push(collections[list.id].subscribeChanges(
-          (changes) => {
-            for (const c of changes) {
-              const id = String(c.value[list.key])
-              const was = joined.get(id)
-              const now = c.type === "delete" ? undefined : String(c.value[column])
-              if (was === now) continue
-              if (was !== undefined) {
-                joined.delete(id)
-                leave(was)
-              }
-              if (now !== undefined) {
-                joined.set(id, now)
-                enter(now)
-              }
-            }
-          },
-          { includeInitialState: true },
-        ))
-      }
-      for (const g of groups) {
-        const suffix = `:${g.group}`
-        subs.push(follow(collections[g.list.id], g.list.key, (row) => {
-          const group = String(row[g.members.group])
-          if (!group.endsWith(suffix)) return undefined
-          if (g.column !== undefined) return { column: g.column, value: group }
-          // A group granted row by row may end as this one does and name no
-          // row of this table: where the key is a uuid, what is not one opens
-          // no shape, which the cluster would refuse and the stream die of.
-          const value = group.slice(0, -suffix.length)
-          return g.key === "uuid" && !UUID.test(value) ? undefined : { value }
-        }))
-      }
-    }
-    const release = () => {
-      if (--readers > 0) return
-      for (const sub of subs) sub.unsubscribe()
-      subs = []
-      for (const group of [...lists.keys()]) leave(group, true)
-      for (const held of [...opened.keys()]) {
-        const cut = held.indexOf("=")
-        close({ column: held.slice(0, cut) || undefined, value: held.slice(cut + 1) }, true)
-      }
-      if (grants && via) {
-        ;(collections[via.id].utils as any).drop(grants)
-        void grants.cleanup()
-        grants = null
-      }
-    }
-    for (const m of new Set([...members, ...(via ? [via] : [])])) {
-      const c = collections[m.id] as any
-      const inner = c.config.sync.sync
-      c.config.sync.sync = (params: any) => {
-        acquire()
-        let stop: () => void
-        try {
-          stop = inner(params)
-        } catch (e) {
-          release()
-          throw e
-        }
-        return () => {
-          stop()
-          release()
-        }
-      }
-    }
+    collections[t.id] = shape(t)
   }
 
   function headers(extra: Record<string, string> = {}): Record<string, string> {
@@ -1352,7 +1094,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   // options, and for these rows that is the library: electric's exposes
   // awaitTxId and awaitMatch, local-only's exposes acceptMutations. Either one
   // publishing a truncate or a bulk write reopens this; so would taking over
-  // their sync the way union.ts takes over its own.
+  // their sync.
   function run(mutationFnName: string, phaseKeys: string[], mutate: () => void): Promise<void> {
     for (const phaseKey of phaseKeys) setPhase(phaseKey, "queued")
     // autoCommit off: mutate() would otherwise self-commit and race the
@@ -1478,7 +1220,6 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   function subscribeInvalidation(tableId: string, listener: InvalidationListener): () => void {
     const t = byId.get(tableId)
     if (t === undefined) throw new Error(`unknown table id: ${tableId}`)
-    if (reachable.has(tableId)) checkFamilyAccount(true)
     let state = invalidations.get(tableId)
     if (state === undefined) {
       const subject = identity()
@@ -1492,9 +1233,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         checkScope()
         for (const fn of active.listeners) fn(changes)
       }
-      if (isLocal(t) || reachable.has(tableId)) {
-        // Grant families need their authorized per-row shape union. They
-        // remain eager independently of server-read invalidation.
+      if (isLocal(t)) {
         const subscription = collections[tableId].subscribeChanges(
           (changes) => publish(changes as unknown as InvalidationChange[]),
           { includeInitialState: false },
@@ -1540,6 +1279,9 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           for (const message of messages) {
             const headers = message.headers as { control?: string; operation?: InvalidationChange["type"] }
             if (headers.control === "must-refetch") active.ready = false
+            // Rows a reader lost reach of go by a move-out, which names a
+            // pattern and no row: which rows moved is not known here.
+            if ((headers as { event?: string }).event === "move-out") unknown = true
             if (headers.operation !== undefined) {
               const { key, value, old_value } = message as unknown as {
                 key: string; value: Record<string, unknown>; old_value?: Record<string, unknown>

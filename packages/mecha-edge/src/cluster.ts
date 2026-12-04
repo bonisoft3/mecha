@@ -334,7 +334,8 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     const scopes = publicCache.get(table) === true
       ? ['public:']
       : await serialize(async () => (await publicOnly(table)) ? ['public:'] : await scopesOf(claims.sub as string))
-    const where = shapeWhere(scopes)
+    // A table that states its reach carries that, and no scope.
+    const where = (await shapes.reachWhere(table, claims.sub as string)) ?? shapeWhere(scopes)
     const token = await signJwt(secret, { typ: 'shape', table, where, sub: claims.sub, exp: now() + SHAPE_TOKEN_TTL_S })
     return json(200, { token, table, where, expires_in: SHAPE_TOKEN_TTL_S })
   }
@@ -367,7 +368,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     const reachOf = () => publicCache.get(table) === true
       ? Promise.resolve(['public:'])
       : serialize(async () => (await publicOnly(table)) ? ['public:'] : await scopesOf(claims.sub as string))
-    return shapes.serve(req, reachOf)
+    return shapes.serve(req, reachOf, claims.sub)
   }
 
   async function isPublicReadWith(check: (table: string) => Promise<boolean>, table: string, search: URLSearchParams): Promise<boolean> {

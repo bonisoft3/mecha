@@ -131,12 +131,6 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
     }
     const sub = claims?.sub as string | undefined;
     const whereParam = url.searchParams.get("where");
-    const keyMatch = whereParam && !whereParam.startsWith("scope_id IN (") && whereParam !== "false"
-      ? /^([a-z_][a-z0-9_]{0,62}) = '((?:[^']|'')*)'$/.exec(whereParam)
-      : null;
-    const shapeKey = keyMatch
-      ? { column: keyMatch[1], value: keyMatch[2].replaceAll("''", "'") }
-      : undefined;
     const reachOf = async (): Promise<string[]> => {
       if (whereParam === PUBLIC_WHERE) return ["public:"];
       if (!sub) return [];
@@ -144,7 +138,7 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
       if (!rows[0]?.s) throw new Error(`subject_scopes returned no scopes for ${sub}`);
       return rows[0].s;
     };
-    return await shapes.serve(cleanReq, reachOf, shapeKey);
+    return await shapes.serve(cleanReq, reachOf, sub);
   }
   return json(404, { error: "not found" });
 });

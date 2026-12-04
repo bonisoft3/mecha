@@ -31,9 +31,11 @@ import {
   SUBSET_LIMIT,
   SUBSET_ORDER,
   SUBSET_PARAMS,
+  strictQuery,
   subsetParams,
 } from "./where.ts";
 import { type Provider } from "./oidc.ts";
+import { liveHandler } from "./live.ts";
 import { deploymentProviders } from "./deployment.ts";
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from "./schema.ts";
 export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
@@ -209,23 +211,15 @@ function validTable(t: unknown): t is string {
   return typeof t === "string" && /^[a-z_][a-z0-9_]{0,62}$/.test(t);
 }
 
-/** The `where` of a per-row shape, canonical so the comparison can be equality. */
-export function rowWhere(column: string, value: string): string {
-  return `${column} = '${value.replaceAll("'", "''")}'`;
-}
-
-// Whether a shape over `table` keyed `column = value` reaches only rows this
-// subject may read: mecha.shape_reach, asked as the subject. Role and claims
-// are set here the way PostgREST sets them on a request, and rls.sql says why
-// the switch has to be the caller's.
-async function rowReach(uid: string, table: string, column: string, value: string): Promise<boolean> {
-  return await sql.begin(async (tx) => {
-    await tx`SET LOCAL ROLE app_user`;
-    await tx`SELECT set_config('request.jwt.claims', ${JSON.stringify({ iss: STACK_ISSUER, sub: uid, role: "app_user" })}, true)`;
-    await tx`SELECT public.app_pre_request()`;
-    const rows = await tx`SELECT mecha.shape_reach(${"public." + table}, ${column}, ${value}) AS ok`;
-    return rows[0].ok as boolean;
-  });
+/** The predicate of the one shape over a table that states its reach
+ * (mecha.reach), or null where the table states none and the floor's scopes
+ * are its reach. A database whose program shares no row has no such catalog,
+ * and so no table that states one. */
+async function reachWhere(uid: string, table: string): Promise<string | null> {
+  const [catalog] = await sql`SELECT to_regprocedure('mecha.reach_where(text, text)') IS NOT NULL AS stated`;
+  if (!catalog.stated) return null;
+  const rows = await sql`SELECT mecha.reach_where(${"public." + table}, ${uid}) AS predicate`;
+  return rows[0].predicate as string | null;
 }
 
 async function bearerClaims(req: Request): Promise<Record<string, unknown> | null> {
@@ -234,10 +228,20 @@ async function bearerClaims(req: Request): Promise<Record<string, unknown> | nul
   return await verifyJwt(auth.slice("Bearer ".length));
 }
 
-async function isAnonPublicTable(table: string): Promise<boolean> {
-  if (!validTable(table)) return false;
-  const rows = await sql.unsafe<{ admitted: boolean }[]>(ANON_PUBLIC_SHAPE_SQL, [table]);
-  return Boolean(rows[0]?.admitted);
+// One question of the catalog per table at a time: a page's polls of one
+// public table arrive together, and each is this question. None is kept once
+// answered, since the next request may follow the table's closing to anon.
+const anonPublic = new Map<string, Promise<boolean>>();
+function isAnonPublicTable(table: string): Promise<boolean> {
+  if (!validTable(table)) return Promise.resolve(false);
+  let asked = anonPublic.get(table);
+  if (asked === undefined) {
+    asked = sql.unsafe<{ admitted: boolean }[]>(ANON_PUBLIC_SHAPE_SQL, [table])
+      .then((rows) => Boolean(rows[0]?.admitted))
+      .finally(() => anonPublic.delete(table));
+    anonPublic.set(table, asked);
+  }
+  return asked;
 }
 
 // A request's subject: a session's claims, no claims when no token was sent,
@@ -262,25 +266,14 @@ async function shapeToken(req: Request): Promise<Response> {
   const body = await readBody(req);
   if (!body || !validTable(body.table)) return jsonError(400, "table required");
 
-  // Two shapes a token can name. Keyed, it is one row's worth of a table,
-  // reached by a subject the floor does not deliver it to; unkeyed, it is the
-  // subject's scopes, over a table that carries one. Both need a session: a
-  // shape carries the floor and nothing above it, and it is the permissive
-  // layer above the floor that keeps anon out of a table on the CRUD path.
-  let where: string;
-  if (body.key !== undefined) {
-    const key = body.key as Record<string, unknown> | null;
-    if (
-      typeof key !== "object" || key === null || !validTable(key.column) ||
-      typeof key.value !== "string" || key.value.length > 200
-    ) {
-      return jsonError(400, "key must name a column and a value");
-    }
-    if (!(await rowReach(sub, body.table, key.column, key.value))) {
-      return jsonError(403, "row not reachable");
-    }
-    where = rowWhere(key.column, key.value);
-  } else {
+  // A shape is asked for by its table alone: an older page's request for one
+  // row of it is refused, not answered with the table.
+  if (body.key !== undefined) return jsonError(400, "a shape is named by its table");
+  // A shape carries the floor and nothing above it, unless the table states
+  // its reach. Both need a session: it is the permissive layer above the
+  // floor that keeps anon out of a table on the CRUD path.
+  let where = await reachWhere(sub, body.table);
+  if (where === null) {
     const [scope, scopes] = await Promise.all([tableScope(body.table), subjectScopes(sub)]);
     if (!scope.floored) {
       return jsonError(
@@ -321,9 +314,10 @@ async function shapeToken(req: Request): Promise<Response> {
 //   mint writes it as a literal with no `$n` a subset's `subset__params` could
 //   bind into.
 // - Electric's where parser admits its own operators and functions only, and
-//   no subquery while no ELECTRIC_FEATURE_FLAGS enables one, so a subset
-//   cannot read another table, call pg_sleep or reach a function Postgres
-//   would run as Electric's BYPASSRLS role.
+//   refuses a subquery in a subset though it admits one in a shape's `where`
+//   (which the mint alone writes), so a subset cannot read another table,
+//   call pg_sleep or reach a function Postgres would run as Electric's
+//   BYPASSRLS role. The grammar below refuses one too.
 // - The verify is GET-only, so a subset sent as a POST body never passes.
 // Returning is not evaluating: Postgres orders the two predicates by its own
 // costs, so a subset's runs on rows the token's excludes too, and an error it
@@ -348,27 +342,6 @@ const SHAPE_FREE_PARAMS = new Set([
   "cache-buster",
 ]);
 
-/** A raw query's values by name, each pair decoded strictly, or null where a
- * pair holds a `;` or a `%` that is no escape of UTF-8. */
-function strictQuery(query: string): Map<string, string[]> | null {
-  if (query.includes(";")) return null;
-  const params = new Map<string, string[]>();
-  for (const pair of query.split("&")) {
-    if (pair === "") continue;
-    const eq = pair.indexOf("=");
-    let key: string;
-    let value: string;
-    try {
-      key = decodeURIComponent((eq === -1 ? pair : pair.slice(0, eq)).replaceAll("+", " "));
-      value = eq === -1 ? "" : decodeURIComponent(pair.slice(eq + 1).replaceAll("+", " "));
-    } catch {
-      return null;
-    }
-    params.set(key, [...params.get(key) ?? [], value]);
-  }
-  return params;
-}
-
 /** A subset refused as Electric refuses one, a 400 whose `errors.subset`
  * names the parameter: the store takes it for a predicate the program stated
  * wrong, which no retry answers. */
@@ -379,15 +352,19 @@ const subsetError = (param: string, message: string) =>
 // Caddy actually received, not about one the client describes: the method and
 // URI arrive in X-Forwarded-Method and X-Forwarded-Uri, and every parameter
 // that decides reach is compared.
-async function shapeVerify(req: Request): Promise<Response> {
-  const authHeader = req.headers.get("authorization");
-  const claims = authHeader ? await bearerClaims(req) : null;
+function shapeVerify(req: Request): Promise<Response> {
+  return judgeShape(req.headers.get("x-forwarded-method"), req.headers.get("x-forwarded-uri"), req.headers.get("authorization"));
+}
+
+// The gate's answer for one shape request, however it arrived: Caddy's
+// forward_auth, or one poll of a batch (live.ts).
+async function judgeShape(method: string | null, forwarded: string | null, authHeader: string | null): Promise<Response> {
+  const claims = authHeader?.startsWith("Bearer ") ? await verifyJwt(authHeader.slice("Bearer ".length)) : null;
   // Invalid or expired tokens are always refused 401; absent Authorization may
   // still read public `anon`-selectable shapes with `PUBLIC_WHERE`.
   if (authHeader && (!claims || (claims.typ !== "shape" && !isSession(claims)))) return jsonError(401, "invalid shape token");
 
-  if (req.headers.get("x-forwarded-method") !== "GET") return jsonError(403, "method not allowed");
-  const forwarded = req.headers.get("x-forwarded-uri");
+  if (method !== "GET") return jsonError(403, "method not allowed");
   if (!forwarded) return jsonError(403, "no forwarded uri");
   // The shape route and nothing beside it: the proxy adds the secret to
   // whatever passes, and a token for a shape says nothing about any other
@@ -476,6 +453,23 @@ const pg = (run: postgres.Sql | postgres.TransactionSql): Query => (text, params
   run.unsafe(text, params as never[]) as unknown as Promise<Row[]>;
 const authDb: AuthDb = { query: pg(sql), tx: (fn) => sql.begin((tx) => fn(pg(tx))) as never };
 
+// Where there is an Electric to hold polls against, the cluster names it
+// (cluster.cue) and hands over the secret the door adds; elsewhere the route
+// does not exist. Every page's polls are held on one connection: HTTP/2 from
+// its first byte, which Electric answers in cleartext where it refuses the
+// upgrade from HTTP/1.1, and a socket per poll would be the cap this route
+// exists to lift, moved one hop in.
+const ELECTRIC_URL = Deno.env.get("ELECTRIC_URL");
+const electric = Deno.createHttpClient({ http1: false, http2: true });
+const live = ELECTRIC_URL
+  ? liveHandler({
+    verify: judgeShape,
+    electricUrl: ELECTRIC_URL,
+    secret: required("ELECTRIC_SECRET"),
+    fetcher: (input, init) => fetch(input, { ...init, client: electric }),
+  })
+  : null;
+
 export type AuthHandlerOptions = {
   admin?: AdminPolicy;
   rpId?: string;
@@ -529,6 +523,7 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
       if (answered !== null) return await answered;
       if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req);
       if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req);
+      if (req.method === "POST" && path === "/auth/shape/live" && live !== null) return await live(req);
       return jsonError(404, "not found");
     } catch (e) {
       console.error(e);

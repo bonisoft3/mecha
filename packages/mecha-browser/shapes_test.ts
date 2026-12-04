@@ -241,33 +241,86 @@ Deno.test('shape upgrades remove retired row and statement triggers with qualifi
   } finally { await db.close() }
 })
 
-Deno.test('keyed shape filters initial snapshot, subset snapshot, and live changes by column predicate', async () => {
-  const f = await fixture()
+// A table that states its reach is read by whoever its edges name, as the
+// stack's Electric reads one shape's predicate over them.
+Deno.test('a table that states its reach is served by its edges: snapshot, subset, changes, and reach that moves', async () => {
+  const db = await PGlite.create()
   try {
-    await f.write("INSERT INTO item VALUES (1, 10, 'user:alice'), (2, 20, 'user:bob'), (3, 10, 'user:carol')")
-    const key = { column: 'value', value: '10' }
-    const snap = await f.shapes.serve(new Request('http://shape/?table=item&offset=-1'), () => Promise.resolve([]), key)
-    const snapRows = (await snap.json() as { value?: { id: string } }[]).filter(x => x.value).map(x => x.value!.id)
-    assert.deepEqual(snapRows, ['1', '3'])
+    const reach = await Deno.readTextFile(new URL('../../services/database/rls/reach.sql', import.meta.url))
+    const part = (from: string, to: string) => reach.slice(reach.indexOf(from), reach.indexOf(to, reach.indexOf(from)) + to.length)
+    await db.exec(`CREATE SCHEMA mecha;
+      ${part('CREATE TABLE IF NOT EXISTS mecha.reach (', ');')}
+      ${part('CREATE OR REPLACE FUNCTION mecha.reach_where', 'END $$;')}
+      ${part('CREATE OR REPLACE FUNCTION mecha.reach_holds', 'END $$;')}
+      CREATE TABLE member(id integer PRIMARY KEY, group_id text NOT NULL, user_id text NOT NULL, scope_id text);
+      CREATE TABLE note(id integer PRIMARY KEY, title text, scope_id text);
+      CREATE TABLE line(id integer PRIMARY KEY, note_id integer NOT NULL, scope_id text);
+      CREATE TABLE note_reach(row_id integer NOT NULL REFERENCES note(id) ON DELETE CASCADE, group_id text NOT NULL, PRIMARY KEY (row_id, group_id));
+      INSERT INTO mecha.reach VALUES ('public.note', 'id', 'public.note_reach', 'public.member', 'group_id', 'user_id'),
+        ('public.line', 'note_id', 'public.note_reach', 'public.member', 'group_id', 'user_id');
+      INSERT INTO member VALUES (1, 'team', 'ana');
+      INSERT INTO note VALUES (1, 'hers', null), (2, 'the team''s', null), (3, 'another''s', null);
+      INSERT INTO note_reach VALUES (1, 'user:ana'), (2, 'team'), (3, 'user:bob');
+      INSERT INTO line VALUES (10, 1, null), (20, 2, null), (30, 3, null);`)
+    let tail: Promise<unknown> = Promise.resolve()
+    const serialize = <T>(fn: () => Promise<T>): Promise<T> => { const result = tail.then(fn); tail = result.then(() => {}, () => {}); return result }
+    const shapes = await createShapes({ db, tables: ['member', 'note', 'line'], serialize, fail: (error) => { throw error } })
+    const ask = (table: string, query: string, who: string | null = 'ana') => shapes.serve(new Request(`http://shape/?table=${table}&${query}`), () => Promise.resolve([]), who)
+    const ids = async (res: Response) => ((await res.json()) as { value?: { id: string }; headers: { operation?: string } }[]).filter((m) => m.value).map((m) => `${m.headers.operation}:${m.value!.id}`)
+    const settled = async () => { for (let i = 0; i < 5; i++) await serialize(() => new Promise((r) => setTimeout(r, 5))) }
 
-    const sub = await f.shapes.serve(new Request('http://shape/?table=item&subset__where="id"%20%3D%203'), () => Promise.resolve([]), key)
-    const subBody = await sub.json() as { data: { value: { id: string } }[] }
-    assert.deepEqual(subBody.data.map(x => x.value.id), ['3'])
+    let note = await ask('note', 'offset=-1')
+    let line = await ask('line', 'offset=-1')
+    assert.deepEqual([await ids(note.clone()), await ids(line.clone())], [['insert:1', 'insert:2'], ['insert:10', 'insert:20']])
+    assert.deepEqual(await ids(await ask('note', 'offset=-1', null)), [])
+    const page = await (await ask('note', 'subset__where="id"%20%3E%201')).json() as { data: { value: { id: string } }[] }
+    assert.deepEqual(page.data.map((m) => m.value.id), ['2'])
 
-    await f.write("INSERT INTO item VALUES (4, 99, 'user:dave'), (5, 10, 'user:erin'); DELETE FROM item WHERE id = 1")
-    const changes = await f.shapes.serve(new Request('http://shape/?table=item&' + position(snap)), () => Promise.resolve([]), key)
-    const msgs = (await changes.json() as { value?: { id: string }; headers: { operation?: string } }[]).filter(x => x.value)
-    assert.deepEqual(msgs.map(m => ({ op: m.headers.operation, id: m.value!.id })), [
-      { op: 'insert', id: '5' },
-      { op: 'delete', id: '1' },
-    ])
-  } finally { await f.close() }
+    // A change is the reader's while the edges name its row for them.
+    await db.exec("UPDATE note SET title = 'x' WHERE id IN (2, 3); INSERT INTO line VALUES (31, 3, null), (21, 2, null)")
+    await settled()
+    assert.deepEqual([await ids(await ask('note', position(note))), await ids(await ask('line', position(line)))], [['update:2'], ['insert:21']])
+
+    // A row that goes from under one that stands is said to that one's readers alone.
+    line = await ask('line', 'offset=now')
+    await db.exec('DELETE FROM line WHERE id IN (30, 10)')
+    await settled()
+    assert.deepEqual(await ids(await ask('line', position(line))), ['delete:10'])
+
+    // One moved under a row its readers do not reach starts the table over:
+    // nothing says who held it.
+    line = await ask('line', 'offset=now')
+    await db.exec('UPDATE line SET note_id = 3 WHERE id = 21')
+    await settled()
+    assert.equal((await ask('line', position(line))).status, 409)
+    assert.deepEqual(await ids(await ask('line', 'offset=-1')), ['insert:20'])
+
+    // A row newly shared is said again with what is under it.
+    note = await ask('note', 'offset=now'); line = await ask('line', 'offset=now')
+    await db.exec("INSERT INTO note_reach VALUES (3, 'team')")
+    await settled()
+    assert.deepEqual([await ids(await ask('note', position(note))), (await ids(await ask('line', position(line)))).sort()], [['update:3'], ['update:21', 'update:31']])
+
+    // Reach withdrawn, by an edge or by the membership list, starts its tables over.
+    note = await ask('note', 'offset=now'); line = await ask('line', 'offset=now')
+    await db.exec("DELETE FROM note_reach WHERE row_id = 3 AND group_id = 'team'")
+    await settled()
+    assert.deepEqual([(await ask('note', position(note))).status, (await ask('line', position(line))).status], [409, 409])
+    note = await ask('note', 'offset=now')
+    await db.exec('DELETE FROM member WHERE id = 1')
+    await settled()
+    assert.equal((await ask('note', position(note))).status, 409)
+    assert.deepEqual(await ids(await ask('note', 'offset=-1')), ['insert:1'])
+
+
+    // A row that goes with its edges starts its table and those under it over.
+    note = await ask('note', 'offset=now'); line = await ask('line', 'offset=now')
+    await db.exec('DELETE FROM line WHERE note_id = 1; DELETE FROM note WHERE id = 1')
+    await settled()
+    assert.deepEqual([(await ask('note', position(note))).status, (await ask('line', position(line))).status], [409, 409])
+  } finally { await db.close() }
 })
 
-// Regression: when the first change to a shape is an insert/update whose row
-// is deleted before its read-back runs, splicing the superseded entry from
-// `entries` advanced `entries[0].offset` past 1 without evicting anything for
-// retention, causing a client at offset 0_0 to receive a false 409 must-refetch.
 Deno.test('a row inserted and deleted before read-back does not expire a client at offset 0_0', async () => {
   const f = await fixture()
   try {

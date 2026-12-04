@@ -234,30 +234,6 @@ CREATE TABLE IF NOT EXISTS mecha.rls_exempt (
 );
 GRANT SELECT ON mecha.rls_exempt TO PUBLIC;
 
--- Where a shape may be keyed besides `scope_id`, declared rather than
--- discovered. A row of `table_name` keyed by `column_name` has the visibility
--- of the `parent` row that column names: a composition's rows are content of
--- their parent. Declaring the edge is what makes a per-object shape
--- (`note_item where note_id = '<row>'`) authorizable at all: the gate cannot
--- prove from a policy that every present and future row under a key is
--- readable, but an app that emitted the policy can say so, once, here.
---
--- `parent = 'subject'` is the one edge that names no table: the keyed rows
--- are addressed to a subject -- a grant table by its sharee column -- and the
--- value must be the caller. Not `app_user` by its key, which would make the
--- edge as wide as that table's policy, and an app may make app_user public.
---
--- Outside `public` for the reason given at `rls_exempt`: a row here widens
--- what a shape may carry, and an app grant must not be able to add one.
-CREATE TABLE IF NOT EXISTS mecha.shape_key (
-  table_name  text NOT NULL,
-  column_name text NOT NULL,
-  parent      text NOT NULL,
-  parent_key  text NOT NULL,
-  PRIMARY KEY (table_name, column_name)
-);
-GRANT SELECT ON mecha.shape_key TO PUBLIC;
-
 -- The roles a token another issuer signed may act as, declared rather than
 -- discovered: the app's own, which its schema names here, and none of the
 -- cluster's. Outside `public` for the reason given at `rls_exempt`: a row here
@@ -305,46 +281,6 @@ BEGIN
   END IF;
   RETURN NEW;
 END $$;
-
--- Whether a shape over `tbl` keyed `col = val` reaches only rows the caller
--- may read: the edge is declared, and the caller can read the parent row.
--- Evaluated as the caller, and it has to be: the gatekeeper sets the
--- subject's role and claims on its transaction first, so the SELECT on the
--- parent is the app's own policies answering -- the one derivation the CRUD
--- path reads. Not SECURITY DEFINER, which Postgres forbids from switching
--- role, and which would answer as its owner anyway.
-CREATE OR REPLACE FUNCTION mecha.shape_reach(tbl text, col text, val text) RETURNS boolean
-  LANGUAGE plpgsql STABLE
-  SET search_path = pg_catalog, public
-  AS $$
-DECLARE
-  p text;
-  k text;
-  ty text;
-  ok boolean;
-BEGIN
-  SELECT parent, parent_key INTO p, k FROM mecha.shape_key
-    WHERE table_name = tbl AND column_name = col;
-  IF p IS NULL THEN RETURN false; END IF;
-  IF p = 'subject' THEN
-    RETURN val = nullif(current_setting('request.jwt.claims', true)::json->>'sub', '');
-  END IF;
-  -- The value is cast to the key's own type, so the comparison can use the
-  -- key's index; comparing on the text side would scan the parent per mint.
-  -- A value the type will not take -- unparseable, out of range -- names no
-  -- row: data_exception is the whole class.
-  SELECT format_type(a.atttypid, a.atttypmod) INTO ty FROM pg_attribute a
-    WHERE a.attrelid = p::regclass AND a.attname = k AND NOT a.attisdropped;
-  IF ty IS NULL THEN RETURN false; END IF;
-  BEGIN
-    EXECUTE format('SELECT EXISTS (SELECT 1 FROM %s WHERE %I = $1::%s)', p::regclass, k, ty)
-      INTO ok USING val;
-  EXCEPTION WHEN data_exception THEN
-    RETURN false;
-  END;
-  RETURN ok;
-END $$;
-GRANT EXECUTE ON FUNCTION mecha.shape_reach(text, text, text) TO PUBLIC;
 
 -- It reads the catalog rather than the source because a hand-written migration
 -- can bypass a generator and cannot bypass this. Every term rejects an object
@@ -437,7 +373,6 @@ REVOKE EXECUTE ON FUNCTION mecha.rls_audit() FROM PUBLIC;
 -- predicate where nobody would find it.
 INSERT INTO mecha.rls_exempt VALUES
   ('mecha.rls_exempt', 'the exemption list: readable by all, writable by none'),
-  ('mecha.shape_key', 'the shape edges: readable by all, writable by none'),
   ('mecha.token_role', 'the roles an outside issuer''s token may act as: readable by all, writable by none')
   ON CONFLICT DO NOTHING;
 

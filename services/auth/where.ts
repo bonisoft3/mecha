@@ -143,6 +143,31 @@ export const SUBSET_ORDER = /^"[^"]+"( (ASC|DESC))?( NULLS (FIRST|LAST))?(,"[^"]
 /** A subset's `limit`: a count. */
 export const SUBSET_LIMIT = /^[0-9]+$/;
 
+/** A raw query's values by name, each pair decoded strictly, or null where a
+ * pair holds a `;` or a `%` that is no escape of UTF-8. */
+export function strictQuery(query: string): Map<string, string[]> | null {
+  if (query.includes(";")) return null;
+  const params = new Map<string, string[]>();
+  for (const pair of query.split("&")) {
+    if (pair === "") continue;
+    const eq = pair.indexOf("=");
+    let key: string;
+    let value: string;
+    try {
+      key = decodeURIComponent((eq === -1 ? pair : pair.slice(0, eq)).replaceAll("+", " "));
+      value = eq === -1 ? "" : decodeURIComponent(pair.slice(eq + 1).replaceAll("+", " "));
+    } catch {
+      return null;
+    }
+    // In place: a batch states queries a request line could not, and a copy
+    // per repeat is the square of them.
+    const values = params.get(key);
+    if (values === undefined) params.set(key, [value]);
+    else values.push(value);
+  }
+  return params;
+}
+
 /** Postgres catalog check admitting subjectless `PUBLIC_WHERE` reads only on
  * floored tables where `anon` holds `SELECT` and an unconditional permissive
  * `FOR SELECT TO anon` (or `PUBLIC`) policy `USING (true)`. */

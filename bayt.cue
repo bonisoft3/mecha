@@ -257,7 +257,7 @@ _mecha: bayt.#project & _where & {
 			}
 		}
 		"auth-image": _image & (deno.#cache & {entrypoints: "main.ts", frozen: false}).out & {
-			let _files = [for f in ["deno.json", "deno.lock", "atproto.ts", "claims.ts", "core.ts", "deployment.ts", "handles.ts", "jwt.ts", "main.ts", "notify.ts", "oidc.ts", "schema.ts", "session.ts", "where.ts"] {"services/auth/\(f)"}]
+			let _files = [for f in ["deno.json", "deno.lock", "atproto.ts", "claims.ts", "core.ts", "deployment.ts", "handles.ts", "jwt.ts", "live.ts", "main.ts", "notify.ts", "oidc.ts", "schema.ts", "session.ts", "where.ts"] {"services/auth/\(f)"}]
 			// deployment.ts reads config.json as the airlock does, with its reader.
 			let _airlock = [for f in ["config.ts", "expand.ts", "reentry.ts"] {"services/airlock/\(f)"}]
 			srcs: globs: list.Concat([_files, _airlock, ["services/compute/language.ts"]])

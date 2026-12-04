@@ -21,6 +21,7 @@ which routes these and answers 404 to anything else:
 | route | service | what the route adds |
 |---|---|---|
 | `/crud/*` | PostgREST (`crud:3000`) | `Prefer: return=representation,resolution=ignore-duplicates` on every POST, so a redelivered insert is absorbed rather than answered 409 ([change capture](change-capture.md#duplicates)) |
+| `/electric/v1/live` | the auth service | a page's live polls as one request, below: rewritten to `/auth/shape/live`, with the long-poll's read timeout |
 | `/electric/*` | ElectricSQL (`electric:3000`) | the gate, then the `secret` query parameter, below; `flush_interval -1` and a 300 s read timeout for the long-poll |
 | `/auth/*` | the auth service (`auth:9999`) | mounted with its prefix: the service's routes carry `/auth` |
 | `/img/*` | imgproxy ([the blob plane](capabilities.md#the-blob-plane)) | `flush_interval -1` |
@@ -132,6 +133,30 @@ The client marks background Electric `live=true` polls with low fetch priority,
 including invalidation-only subscriptions. Initial reads and subset requests keep
 their normal priority. This browser scheduling hint does not replace h2 or change
 which data is fetched.
+
+h2 lifts the cap to the door's, not away. A door advertises how many streams
+a connection may hold (Google's front end 100, AWS 128, Cloudflare 256),
+Chrome stops at 256 whatever it is told, and every tab of an origin shares
+the connection. A program whose tables are shared with groups opens a shape
+per group column and per granted row, and an administrator's screen held 115
+polls: past the cap a write queues behind them as it did over HTTP/1.1.
+
+So a client may send its polls as one request (`batchLive`,
+[`live-mux.ts`](../packages/client/src/live-mux.ts)): `POST /electric/v1/live`
+carries every poll the page is waiting on, each with its own shape token, and
+the auth service holds them against Electric and answers with those that have
+data ([`live.ts`](../services/auth/live.ts)). Each poll passes the same gate
+`forward_auth` asks, so a batch reaches nothing its polls could not reach
+alone, and auth adds the secret Caddy adds. Snapshots, catch-up and subsets
+keep the Electric route. A poll that joins replaces the request, which
+re-opens every poll against Electric: cheap for a quiet screen, and a cost per
+change on a busy one that holding the polls across requests would remove. A
+request carries at most 1024 polls, and a page waiting on more sends several;
+one that is full takes no poll, so it stays in flight while the others are
+replaced.
+A poll the gate refuses is asked again alone, where a session is renewed; an
+Electric that cannot be reached, or refuses the secret auth holds, fails the
+request. The page's and the edge's clusters do not serve the route yet.
 
 So the cluster publishes one port, `meta.door`, serving h2 over TLS on 8443.
 It binds the host at `${CADDY_TLS_HOST_PORT:-<n>}`, where `<n>` is the app's

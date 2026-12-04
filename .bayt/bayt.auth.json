@@ -6,6 +6,8 @@
     "environment": {
       "PRONTO_CONFIG": "/auth/config.json",
       "DATABASE_URL": "postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@database:5432/${POSTGRES_DB:-mecha}",
+      "ELECTRIC_URL": "http://electric:3000",
+      "ELECTRIC_SECRET": "${ELECTRIC_SECRET:-dev-electric-secret}",
       "AUTH_STATEMENT_TIMEOUT_MS": "5000",
       "PGRST_JWT_SECRET": "${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}",
       "WEBAUTHN_RP_ID": "${WEBAUTHN_RP_ID:-localhost}",
@@ -75,6 +77,14 @@
         "/${POSTGRES_DB:-mecha}"
       ],
       "AUTH_STATEMENT_TIMEOUT_MS": "5000",
+      "ELECTRIC_URL": {
+        "peer": "electric",
+        "port": "http",
+        "part": "addr",
+        "prefix": "http://",
+        "suffix": ""
+      },
+      "ELECTRIC_SECRET": "${ELECTRIC_SECRET:-dev-electric-secret}",
       "PGRST_JWT_SECRET": "${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}",
       "WEBAUTHN_RP_ID": "${WEBAUTHN_RP_ID:-localhost}",
       "WEBAUTHN_ORIGIN": "${WEBAUTHN_ORIGIN:-https://localhost:*}",
@@ -204,6 +214,7 @@
           "services/auth/deployment.ts",
           "services/auth/handles.ts",
           "services/auth/jwt.ts",
+          "services/auth/live.ts",
           "services/auth/main.ts",
           "services/auth/notify.ts",
           "services/auth/oidc.ts",
@@ -238,6 +249,7 @@
               "services/auth/deployment.ts",
               "services/auth/handles.ts",
               "services/auth/jwt.ts",
+              "services/auth/live.ts",
               "services/auth/main.ts",
               "services/auth/notify.ts",
               "services/auth/oidc.ts",

@@ -124,6 +124,10 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 // createDatabase) and the edge's, which links it in (pglite-workerd).
 #UnaccentSql: _ @embed(file="services/database/unaccent.sql", type=text)
 
+// The catalog and predicate of a table's stated reach (rls/reach.sql), which a
+// program that shares a row applies with its policies.
+#ReachSql: _ @embed(file="services/database/rls/reach.sql", type=text)
+
 #ScheduleMigration: "800_schedule.sql"
 
 // Staged in the database image at 020 for compatibility with the published
@@ -1378,6 +1382,13 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						env: {
 							DATABASE_URL:              databaseUrlEnv
+							// A page's live polls arrive here as one request and are held
+							// against electric (services/auth/live.ts), each past the same
+							// gate caddy asks, so auth adds the secret caddy adds.
+							if X.capabilities.server {
+								ELECTRIC_URL:    {peer: "electric", port: "http", prefix: "http://"}
+								ELECTRIC_SECRET: "${ELECTRIC_SECRET:-\(_devElectricSecret)}"
+							}
 							if X.capabilities.admin != _|_ {ADMIN_POLICY: json.Marshal(X.capabilities.admin)}
 							if X.capabilities.recovery != _|_ {
 								AUTH_RECOVERY_DELAY_S:  "\(X.capabilities.recovery.delaySeconds)"

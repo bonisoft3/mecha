@@ -101,7 +101,7 @@ export type GrantTable = {
 export type TableAccess =
   | { scope: "private"; owner: string; shared?: GrantTable; groups?: GroupGrant[] }
   | { scope: "folder"; parent: string; on: string }
-  | { scope: "public" }
+  | { scope: "public"; owner?: string }
   | { scope: "internal" }
   | { scope: "group"; group: string; user: string }
 
@@ -1113,6 +1113,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     if (!t) return []
     const cols = new Set<string>()
     if (t.access?.scope === "private") cols.add(t.access.owner)
+    if (t.access?.scope === "public" && t.access.owner !== undefined) cols.add(t.access.owner)
     for (const f of t.fields ?? []) {
       const def = (f as { default?: string }).default
       if (def === "auth_uid()" || (f.type === "uuid" && (f.name === "owner" || f.name === "user_id"))) {

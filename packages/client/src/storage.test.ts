@@ -152,6 +152,7 @@ describe("SqliteShapeSnapshotStore & offline cold boot", () => {
       tables: [
         { id: "card_set", table: "card_set", access: { scope: "public" } },
         { id: "my_decks", table: "my_decks", access: { scope: "private", owner: "owner" } },
+        { id: "remark", table: "remark", access: { scope: "public", owner: "writer" } },
         { id: "generation_form", table: "generation_form", durability: "device" },
       ],
     });
@@ -172,19 +173,24 @@ describe("SqliteShapeSnapshotStore & offline cold boot", () => {
 
     // Offline-first-boot provisional write is adopted onto the server-minted guest UUID.
     void client.insert("my_decks", [{ id: "u1", owner: currentSubject, name: "Offline Deck" }]);
+    void client.insert("remark", [{ id: "r1", writer: currentSubject, body: "Offline remark" }]);
     await new Promise((r) => setTimeout(r, 25));
     const realGuest = "11111111-1111-4111-8111-111111111111";
     provisional = false;
     const prevSubject = currentSubject;
     currentSubject = realGuest;
     const adopted = await client.adoptProvisionalSubject(prevSubject, realGuest);
-    expect(adopted).toBe(1);
+    expect(adopted).toBe(2);
     const outbox = new SqliteStorageAdapter(sql);
-    const keys = await outbox.keys();
-    expect(keys.length).toBe(1);
-    const savedTx = JSON.parse((await outbox.get(keys[0]))!);
-    expect(savedTx.metadata.subject).toBe(realGuest);
-    expect(savedTx.metadata.provisional).toBe(false);
-    expect(savedTx.mutations[0].modified.owner).toBe(realGuest);
+    const saved = await Promise.all((await outbox.keys()).map(async (key) => JSON.parse((await outbox.get(key))!)));
+    expect(saved.length).toBe(2);
+    for (const tx of saved) {
+      expect(tx.metadata.subject).toBe(realGuest);
+      expect(tx.metadata.provisional).toBe(false);
+    }
+    // A row anyone reads names its writer in a column of the app's choosing,
+    // with no column default to recognise it by: replayed under the provisional
+    // id, the owner policy refuses it.
+    expect(saved.map((tx) => tx.mutations[0].modified.owner ?? tx.mutations[0].modified.writer)).toEqual([realGuest, realGuest]);
   });
 });

@@ -317,16 +317,15 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	targets: *[] | [...=~#EffectName]
 	// Cloudflare Containers instance tier; unset keeps Wrangler's default.
 	instance_type?: #BridgeInstanceType
-	// What the compose cluster, the local stack launch and the checks bring up,
-	// runs in the container's place: its fields replace the container target's
-	// of the same name, so it serves under the container's name, port and
-	// networks, from the image its Dockerfile names. Without one, or
-	// `standIn`, the local stack starts no container for the bridge and its
-	// effects settle as not deployed on `local`.
-	simulator?: {dockerfile!: {...}, ...}
-	// The container itself is what the local stack runs: a stand-in already,
-	// or one that reaches nothing outside the stack.
-	standIn?: true
+	// What the compose cluster, the local stack launch, the checks and a
+	// dev-tier deployment run for the bridge. `true`: the container itself, a
+	// simulator already or one that reaches nothing outside the stack; a
+	// release deploys it only on the `targets` it names. A struct: a simulator image run in the container's
+	// place, whose fields replace the container target's of the same name, so
+	// it serves under the container's name, port and networks, from the image
+	// its Dockerfile names. Without one, the local stack starts no container
+	// for the bridge and its effects settle as not deployed on `local`.
+	simulator?: true | {dockerfile!: {...}, ...}
 	// How the `docker` release target's single-container appliance runs the
 	// bridge: `srcs` copied from the real container's image (built as the
 	// target `<container>-appliance`, which nothing starts here) to the same paths
@@ -555,11 +554,11 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	// Its handler is also handed a value a reader typed, which the airlock
 	// opens with its seal key (services/airlock/seal.ts).
 	secretFields?: true
-	// Its bridge stands in for a sink elsewhere, so the keys it takes are fakes
-	// with a default rather than a refusal to start.
-	standIn?: true
+	// Its bridge runs as its simulator, so the keys it takes are fakes with a
+	// default rather than a refusal to start.
+	simulator?: true
 	// False where the dev deployment does not reach it (a bridge with no
-	// stand-in): the airlock settles it not deployed and reads none of its keys.
+	// simulator): the airlock settles it not deployed and reads none of its keys.
 	deployed: *true | false
 }
 
@@ -974,7 +973,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	}}]
 	_aiOn:        len(_aiEffects) > 0 || X.capabilities.ai != _|_
 	_bridgeNames: [for b in X.state.bridges {b.name}]
-	_bridges: [for b in X.state.bridges if b.simulator != _|_ || b.standIn != _|_ {
+	_bridges: [for b in X.state.bridges if b.simulator != _|_ {
 		name:      [if regexp.Match(#EffectName, b.name) {b.name}][0]
 		container: [if regexp.Match(#EffectName, b.container) {b.container}][0]
 		port:      b.port
@@ -985,7 +984,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	// declaration, so a refused name fails the export instead of silently
 	// leaving the airlock without it.
 	_secrets: [for e in X.state.effects if e.secrets != _|_ if e.deployed for s in e.secrets {[if regexp.Match(#SecretName, s) if !regexp.Match(#ReservedSecretName, s) {s}][0]}]
-	_standInSecrets: {for e in X.state.effects if e.secrets != _|_ if e.standIn != _|_ for s in e.secrets {(s): true}}
+	_simulatorSecrets: {for e in X.state.effects if e.secrets != _|_ if e.simulator != _|_ for s in e.secrets {(s): true}}
 	_onComplete: {
 		in:  string
 		out: [if regexp.Match(#ComputationRpc, in) {in}, error("onComplete: invalid value \(json.Marshal(in))")][0]
@@ -2325,7 +2324,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// it rather than hand a handler a guessable one.
 							for k in X._secrets {
 								"\(k)": [
-									if X._standInSecrets[k] != _|_ {"${\(k):-simulator}"},
+									if X._simulatorSecrets[k] != _|_ {"${\(k):-simulator}"},
 									"${\(k):?\(k) is required: an effect declares it}",
 								][0]
 							}
@@ -2764,15 +2763,14 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	}
 	// What a target waits on and bridge simulators for each container, precomputed once.
 	_bridgesByContainer: {for n, _ in R._local {
-		(n): [for b in R.cluster.state.bridges if b.container == n if b.simulator != _|_ || b.standIn != _|_ {b}]
+		(n): [for b in R.cluster.state.bridges if b.container == n if b.simulator != _|_ {b}]
 	}}
-	// A bridge's container runs here only as its simulator, or as itself where
-	// it is its own stand-in.
+	// A bridge's container runs here only as its simulator, which is the
+	// container itself under `simulator: true`.
 	_bridged: {for b in R.cluster.state.bridges {(b.container): true}}
-	_simulators: {
-		for b in R.cluster.state.bridges if b.simulator != _|_ {(b.container): b.simulator}
-		for b in R.cluster.state.bridges if b.standIn != _|_ {(b.container): {}}
-	}
+	_simulators: {for b in R.cluster.state.bridges if b.simulator != _|_ {
+		(b.container): [if (b.simulator & true) != _|_ {{}}, b.simulator][0]
+	}}
 	_local: {for n, t in R._live if R._bridged[n] == _|_ {(n): t}
 		for n, sim in R._simulators {
 			(n): {
@@ -2803,10 +2801,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					}
 				}
 			}
-		}
-
-		for b in R.cluster.state.bridges if b.simulator != _|_ if b.standIn != _|_ {
-			(b.container): error("bridge \(b.name) states a simulator and standIn: the local stack runs one of the simulator and the container")
 		}
 
 		// A bridge the docker appliance deploys runs there only in its appliance
@@ -2867,7 +2861,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 
 		// The real container, built and never started here: the docker appliance
 		// copies from it, and the cloudflare publish and the k8s release ship
-		// it. The local stack runs only a bridge's simulator or stand-in. It keeps its own
+		// it. The local stack runs only a bridge's simulator. It keeps its own
 		// build's dependencies and its environment, which bayt resolves into its
 		// compose file for a release to read, and none of the stack's waits.
 		for b in R.cluster.state.bridges if b.appliance != _|_ || list.Contains(b.targets, "cloudflare") || list.Contains(b.targets, "k8s") {
@@ -2926,9 +2920,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		}
 	}
 	_dangling: [
-		for b in R.cluster.state.bridges if b.simulator != _|_ || b.standIn != _|_ if R._live[b.container] == _|_ {"bridge \(b.name) references missing container \(b.container)"},
-		for b in R.cluster.state.bridges if b.simulator != _|_
-		for o in R.cluster.state.bridges if o.container == b.container if o.simulator != _|_ || o.standIn != _|_ if o.name != b.name {"bridges \(b.name) and \(o.name) both stand in for container \(b.container)"},
+		for b in R.cluster.state.bridges if b.simulator != _|_ if R._live[b.container] == _|_ {"bridge \(b.name) references missing container \(b.container)"},
+		for b in R.cluster.state.bridges if b.simulator != _|_ if (b.simulator & true) == _|_
+		for o in R.cluster.state.bridges if o.container == b.container if o.simulator != _|_ if o.name != b.name {"bridges \(b.name) and \(o.name) both simulate container \(b.container)"},
 		for n, w in R._waitsByTarget for k, _ in w
 		if R._local[k] == _|_ {"\(n) waits on \(k)"},
 	]

@@ -100,6 +100,11 @@ Deno.serve({ port: PORT, hostname: "127.0.0.1" }, async (req) => {
     if (url.searchParams.get("secret") !== ELECTRIC_SECRET) {
       return json(401, { message: "Unauthorized" });
     }
+    const requestedTable = url.searchParams.get("table");
+    if (!requestedTable || !tableSet.has(requestedTable)) return json(403, { message: "Forbidden" });
+    const [published] = await sql`SELECT EXISTS (SELECT 1 FROM pg_publication_tables
+      WHERE pubname='electric_publication_default' AND schemaname='public' AND tablename=${requestedTable}) AS visible`;
+    if (!published.visible) return json(403, { message: "Forbidden" });
     url.searchParams.delete("secret");
     const cleanReq = new Request(url.toString(), {
       method: req.method,

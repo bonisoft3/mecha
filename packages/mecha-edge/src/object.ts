@@ -26,7 +26,7 @@ import type { Drain } from '../../mecha-browser/drains.ts'
 import { type EdgeFunctions, type EdgeMachines, installEngines, installHostStep } from './machines.ts'
 import { createEdgeAirlock, die, type EdgeAirlock, type EdgeEffectDeclarations } from './airlock.ts'
 import { SealedValues } from './sealed.ts'
-import type { ClaimedRun, DispatchedRun, RunAnswer } from './dispatch.ts'
+import { keyedEffectRoutes, type EdgeBridges, type ClaimedRun, type DispatchedRun, type RunAnswer } from './dispatch.ts'
 import { edgeDeployment } from './deployment.ts'
 import { type Config, identityOf } from '../../../services/airlock/config.ts'
 import { hatchAt, type EdgeHatch } from './hatches.ts'
@@ -71,6 +71,7 @@ export interface EdgeEnv {
 }
 
 export interface EdgeOptions {
+  accountsOnly?: boolean
   admin?: EdgeClusterConfig['admin']
   recovery?: EdgeClusterConfig['recovery']
   assets: Assets
@@ -83,6 +84,7 @@ export interface EdgeOptions {
   /** The app's database functions by name, each the module its migration declares. */
   functions?: EdgeFunctions
   /** The app's external effects by name: each declaration, the handlers being the dispatcher Worker's. */
+  bridges?: EdgeBridges
   effects?: EdgeEffectDeclarations
   /** The config.json the release was built with, whose section the object's
    * PRONTO_DEPLOYMENT names: the providers and broker its sign-in turns on,
@@ -118,7 +120,7 @@ const earliest = (...times: (number | null)[]): number | null => {
   return min
 }
 
-export function edgeObject({ assets, tables, schema, admin, recovery, storageFormat, machines = {}, functions = {}, effects = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
+export function edgeObject({ assets, tables, schema, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
   if (compute?.physicalSnapshots && !compute.reader) throw new Error('physical snapshots require an immutable reader owner')
   // pgl_step reaches the step through the isolate: one set of machines per Worker.
   installHostStep(machines, functions)
@@ -187,7 +189,7 @@ export function edgeObject({ assets, tables, schema, admin, recovery, storageFor
           override: recovery,
         })
         const cluster = await createEdgeCluster({
-          db, tables, schema, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
+          db, tables, schema, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
           recovery: resolvedRecovery,
           androidApkKeyHashes: env('ANDROID_APK_KEY_HASHES'),
           nativeSchemes: env('NATIVE_SCHEMES'),
@@ -446,7 +448,8 @@ export function edgeObject({ assets, tables, schema, admin, recovery, storageFor
             return cluster.serialize(() => db.transaction(fn))
           },
         }
-        served = hatch.create({ database, env: this.env as unknown as Record<string, unknown> })
+        const env = Object.fromEntries(Object.entries(this.env).filter(([name, value]) => typeof value === 'string' || !name.startsWith('BRIDGE_') || hatch.bridgeBindings?.includes(name)))
+        served = hatch.create({ database, env })
         this.#hatches.set(hatch, served)
       }
       return served
@@ -485,7 +488,8 @@ export function edgeObject({ assets, tables, schema, admin, recovery, storageFor
     /** The dispatcher's claim on a run it was handed (dispatch.ts). While a
      * directory loads no run is the ledger's: the run is skipped, and the
      * loaded directory's own lease dispatches what it still owes. */
-    async effectClaim(key: string, token: string, claimant: string): Promise<ClaimedRun | null> {
+    async effectClaim(key: string, token: string, claimant: string, dispatcherRoutes?: string): Promise<ClaimedRun | null> {
+      if (dispatcherRoutes !== keyedEffectRoutes(edgeDeployment(config, this.env as unknown as Record<string, unknown>), bridges)) return null
       if (this.#resetting || !this.#dir.complete || !this.#dir.storageReady) return null
       const run = await this.#effects((airlock) => airlock.claim(key, token, claimant))
       const d = run && effects[run.effect]?.declaration

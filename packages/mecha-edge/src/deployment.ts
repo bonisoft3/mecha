@@ -10,11 +10,11 @@ import { type Config, type Deployment, deploymentNamed, expandedSink } from '../
 export type EdgeTarget =
   | { kind: 'tsbifrost'; tier: string }
   | { kind: 'origin'; url: string }
-  | { kind: 'container'; bridge: string; binding: string }
+  | { kind: 'container'; bridge: string; binding: string; instanceKey?: string }
   | { kind: 'isolate'; bridge: string; binding: string }
 
 /** The bridges a release runs on cloudflare, by name (pronto's edge-effects.ts). */
-export type EdgeBridges = Record<string, { binding: string; isolate: boolean }>
+export type EdgeBridges = Record<string, { binding: string; isolate: boolean; instanceKey?: string }>
 
 /** The deployment a Worker runs as: the section of the config.json it was
  * built with that its PRONTO_DEPLOYMENT var names, on cloudflare. */
@@ -35,5 +35,6 @@ export function edgeTarget(deployment: Deployment, name: string, bridges: EdgeBr
   if ('ai' in sink) return { kind: 'tsbifrost', tier: sink.tier }
   const bound = bridges[sink.bridge]
   if (bound === undefined) throw new Error(`effect ${name}: the bridge ${sink.bridge} is not bound to this dispatcher: release the deployment's own build`)
-  return { kind: bound.isolate ? 'isolate' : 'container', bridge: sink.bridge, binding: bound.binding }
+  if (bound.isolate) return { kind: 'isolate', bridge: sink.bridge, binding: bound.binding }
+  return { kind: 'container', bridge: sink.bridge, binding: bound.binding, ...(bound.instanceKey === undefined ? {} : { instanceKey: bound.instanceKey }) }
 }

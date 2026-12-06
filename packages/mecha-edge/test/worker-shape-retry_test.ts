@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { edgeWorker } from '../src/worker.ts'
+import { accountResources, edgeWorker } from '../src/worker.ts'
 import type { EdgeEnv } from '../src/object.ts'
 import { signJwt } from '../../../services/auth/jwt.ts'
 
@@ -103,4 +103,56 @@ Deno.test('entity GET retries reset without retrying writes, RPCs or HTTP errors
     if (old) Object.defineProperty(globalThis, 'caches', old)
     else Reflect.deleteProperty(globalThis, 'caches')
   }
+})
+
+Deno.test('account-only reads bypass the edge cache and private bytes require an authorized delivery route', async () => {
+  let reads = 0
+  const env = {
+    CLUSTER: { idFromName: () => 'cluster', get: () => ({ fetch: () => Promise.resolve(new Response(String(++reads))) }) },
+  } as unknown as EdgeEnv
+  for (const path of ['/electric/v1/shape', '/crud/worker', '/crud/worker']) {
+    const res = await accountResources(new Request('https://test' + path), env)
+    assert.equal(res?.headers.get('cache-control'), 'private, no-store')
+    assert.equal(await res?.text(), String(reads))
+  }
+  assert.equal(reads, 3)
+  for (const path of ['/blobs/mecha-objects/effects/file.pdf', '/img/insecure/plain/s3://mecha-objects/effects/file.pdf']) {
+    const res = await accountResources(new Request('https://test' + path), env)
+    assert.equal(res?.status, 403)
+  }
+  assert.equal(accountResources(new Request('https://test/auth/oidc'), env), null)
+})
+
+Deno.test('PDF navigation exchanges its device cookie and reads R2 only after a fresh ownership check', async () => {
+  const key = 'effects/' + 'a'.repeat(64) + '.pdf'
+  const path = '/blobs/mecha-objects/' + key
+  let permitted = true
+  const reads: string[] = []
+  const env = {
+    CLUSTER: { idFromName: () => 'cluster', get: () => ({ fetch: async (req: Request) => {
+      const pathname = new URL(req.url).pathname
+      if (pathname === '/auth/session') {
+        assert.equal(req.headers.get('cookie'), 'device=saved')
+        return Response.json({ token: 'reader' })
+      }
+      assert.equal(pathname, '/crud/rpc/blob_read_allowed')
+      assert.equal(req.headers.get('authorization'), 'Bearer reader')
+      assert.equal(req.headers.has('cookie'), false)
+      assert.deepEqual(await req.json(), { object_path: path })
+      return Response.json(permitted)
+    } }) },
+    BLOB_OBJECTS: { get: (name: string) => {
+      reads.push(name)
+      return new Response('%PDF-test')
+    } },
+  } as unknown as EdgeEnv
+  const download = () => accountResources(new Request('https://test' + path, { headers: { cookie: 'device=saved' } }), env)
+  assert.equal((await accountResources(new Request('https://test' + path), env))?.status, 401)
+  const result = await download()
+  assert.equal(result?.status, 200)
+  assert.equal(result?.headers.get('cache-control'), 'private, no-store')
+  assert.equal(await result?.text(), '%PDF-test')
+  permitted = false
+  assert.equal((await download())?.status, 403)
+  assert.deepEqual(reads, [key])
 })

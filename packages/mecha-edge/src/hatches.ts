@@ -6,6 +6,7 @@ export interface HatchDatabase extends HatchQuery {
 }
 export interface EdgeHatch {
   route: string
+  bridgeBindings?: string[]
   create(context: { database: HatchDatabase; env: Record<string, unknown> }): {
     fetch(request: Request): Promise<Response>
     /** Called on the cluster's poke, hourly: what no request will come back for. */

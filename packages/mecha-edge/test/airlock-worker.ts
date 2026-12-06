@@ -1,7 +1,7 @@
 import { edgeObject, type EdgeEnv } from '../src/object.ts'
 import { edgeWorker } from '../src/worker.ts'
 import type { EdgeHatch } from '../src/hatches.ts'
-import { config, effects } from './airlock-effects.ts'
+import { bridges, config, effects } from './airlock-effects.ts'
 import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
 import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
 import pgliteData from '../../pglite-workerd/dist/pglite.data'
@@ -44,7 +44,7 @@ const hatch: EdgeHatch = {
 }
 // A drain over the effect's rows, which a settle's write wakes.
 export const Cluster = edgeObject({
-  assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'], effects, config, hatches: [hatch],
+  assets: { pgliteWasm, initdbWasm, pgliteData, icu }, tables: ['note', 'board'], effects, bridges, config, hatches: [hatch],
   drains: [{ name: 'seen', on: ['effect_row'], call: 'see_settled', body: {} }],
 })
 export default {

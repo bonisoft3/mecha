@@ -23,7 +23,9 @@ const pinned = async (input: unknown, sink: { fetch(path: unknown, init?: unknow
   const res = await sink.fetch(`/answer/pin/${id}`, { method: 'POST', body: { pin: secrets.pin } })
   return { done: res.body }
 }
+export const bridges = { fixture: { binding: 'BRIDGE_FIXTURE', isolate: false, instanceKey: 'id' } }
 export const effects: EdgeEffects = {
+  keyed: { declaration: declaration(1), issue: () => ({ done: { claimed: true } }) },
   pinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, issue: pinned },
   // Two more effects naming the same field of the same rows.
   repinned: { declaration: { ...declaration(1), secretFields: ['pin'] }, issue: pinned },
@@ -43,7 +45,7 @@ export const config: Config = {
     test: {
       tier: 'production',
       target: 'cloudflare',
-      effects: { ...Object.fromEntries(['pinned', 'repinned', 'latepin', 'stub', 'once'].map((n) => [n, { origin: STUB_ORIGIN }])), bridged: { bridge: 'fixture', deployed: false } },
+      effects: { ...Object.fromEntries(['pinned', 'repinned', 'latepin', 'stub', 'once'].map((n) => [n, { origin: STUB_ORIGIN }])), keyed: { bridge: 'fixture', url: 'http://fixture:8080' }, bridged: { bridge: 'fixture', deployed: false } },
     },
   },
 }

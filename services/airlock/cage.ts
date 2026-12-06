@@ -55,8 +55,8 @@ function sink(key: string, origin: string | undefined, at: string | undefined) {
       return at;
     },
     fetch(path: unknown, init: unknown = {}) {
-      const { method = "GET", body, headers } = (init ?? {}) as { method?: unknown; body?: unknown; headers?: unknown };
-      return ask({ fetch: { path, method, body, headers } });
+      const { method = "GET", body, headers, timeoutMs } = (init ?? {}) as { method?: unknown; body?: unknown; headers?: unknown; timeoutMs?: unknown };
+      return ask({ fetch: { path, method, body, headers, timeoutMs } });
     },
     blob(key: unknown) {
       return ask({ blob: key });

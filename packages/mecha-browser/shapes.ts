@@ -27,6 +27,8 @@ export interface ShapesConfig {
   /** Server tables that carry shapes. */
   tables: string[]
   schema?: Record<string, { durability?: string }>
+  /** Changes to a protected row invalidate snapshots: the log is read with service privileges. */
+  permissioned?: boolean
   /** The one chain every use of `db` goes through: PGlite is one connection. */
   serialize: <T>(fn: () => Promise<T>) => Promise<T>
   serializeLow?: <T>(fn: () => Promise<T>) => Promise<T>
@@ -35,12 +37,14 @@ export interface ShapesConfig {
   fail: (error: Error) => void
 }
 
+export type ShapeRead = ShapesDb['query']
+
 export interface Shapes {
   has: (table: string) => boolean
   /** Answers `/electric/v1/shape` for `subject`, who reaches `reach()`'s
    * scopes and, of a table that declares its reach (mecha.reach), the rows it
    * names for them. */
-  serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null) => Promise<Response>
+  serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null, read?: ShapeRead) => Promise<Response>
   /** The predicate a shape over `table` carries for `subject`, or null where
    * the table declares no reach and its scopes are the predicate: answered
    * then without a turn of the connection, which a public table's token
@@ -319,6 +323,20 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
   await db.listen('shape', (payload: string) => {
     const said = JSON.parse(payload) as { table: string; op: string; key: Row; scope: string | null; txid: number | null; row?: string }
     const { table, op, scope, txid } = said
+    if (cfg.permissioned) {
+      const affected = op === 'AUTHORIZATION' ? logs.keys() : [table]
+      for (const name of affected) {
+        const l = logs.get(name)
+        if (!l) continue
+        l.handle = `${name}-${crypto.randomUUID().slice(0, 8)}`
+        l.tail = l.filled = l.trimmed = 0
+        l.entries = []
+        wakeAll(l)
+        l.waiters.clear()
+        l.waitersAll.clear()
+      }
+      return
+    }
     const l = logs.get(table)
     if (!l) return
     if (op === 'REACH') {
@@ -432,7 +450,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     status: 409, headers: { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' },
   })
 
-  async function serve(req: Request, reachOf: () => Promise<string[]>, subject?: string | null): Promise<Response> {
+  async function serve(req: Request, reachOf: () => Promise<string[]>, subject?: string | null, read: ShapeRead = db.query.bind(db)): Promise<Response> {
     const p = new URL(req.url).searchParams
     const table = p.get('table') ?? ''
     const offset = p.get('offset') ?? '-1'
@@ -464,7 +482,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const base: Record<string, string> = { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' }
     const upToDate = () => ({ headers: { control: 'up-to-date', global_last_seen_lsn: String(l.filled) } })
 
-    if (subset.length > 0) return await snapshot(table, l, p, predicate, base)
+    if (subset.length > 0) return await snapshot(table, l, p, predicate, base, read)
     // From now, or from the start with no snapshot: no rows, only the position.
     if (offset === 'now' || (offset === '-1' && changesOnly)) {
       return new Response(JSON.stringify([upToDate()]), {
@@ -478,7 +496,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       // row's xmin can acknowledge the transaction after a reset.
       const { rows, seen } = await serializeLow(async () => ({
         seen: await visibility(),
-        rows: (await db.query<{ r: Row; x: string }>(`SELECT ${asText(table)} AS r, t.xmin::text AS x FROM ${ident(table)} t WHERE ${whereClause}`)).rows,
+        rows: (await read<{ r: Row; x: string }>(`SELECT ${asText(table)} AS r, t.xmin::text AS x FROM ${ident(table)} t WHERE ${whereClause}`)).rows,
       }))
       if (l.handle !== generation) return refetch(l)
       const msgs: unknown[] = rows.map((x) => rowMessage(table, 'insert', x.r, Number(x.x)))
@@ -542,7 +560,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     'SELECT pg_snapshot_xmin(s)::xid::text AS xmin, pg_snapshot_xmax(s)::xid::text AS xmax, ARRAY(SELECT pg_snapshot_xip(s)::xid::text) AS xip FROM pg_current_snapshot() s',
   )).rows[0]
   let marks = 0
-  async function snapshot(table: string, l: Log, p: URLSearchParams, predicate: () => Promise<string>, base: Record<string, string>): Promise<Response> {
+  async function snapshot(table: string, l: Log, p: URLSearchParams, predicate: () => Promise<string>, base: Record<string, string>, readRows: ShapeRead): Promise<Response> {
     const bound = subsetParams(p.get('subset__params'))
     if (bound === undefined) return refuse('params', `subset__params=${p.get('subset__params')} is not an object of positions to strings`)
     const where = p.get('subset__where')
@@ -575,7 +593,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       // cannot hold) is the client's error; a 500 would be retried as the
       // server's. Any other failure is the server's.
       try {
-        return { rows: (await db.query<{ r: Row }>(sql, params)).rows, seen: { ...seen, lsn: l.tail } }
+        return { rows: (await readRows<{ r: Row }>(sql, params)).rows, seen: { ...seen, lsn: l.tail } }
       } catch (e) {
         const code = (e as { code?: unknown }).code
         if (typeof code === 'string' && /^(42|22)/.test(code)) return { refused: (e as Error).message }

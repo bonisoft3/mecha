@@ -74,6 +74,10 @@ Deno.test({ name: 'edge effects run in the dispatcher Worker and settle in the o
     }
     type Row = { status: string; entered: number; kind: string | null; data: unknown } | null
     const row = async (id: string) => await (await fetch(at(`/effect/${id}`))).json() as Row
+    await claim('isolated', 'keyed', 'ok')
+    assert.deepEqual(await until('keyed routing settles once', () => row('isolated'), (r) => r?.status === 'done' || r?.status === 'failed'), {
+      status: 'done', entered: 1, kind: 'done', data: { claimed: true },
+    })
     // A reader's session, as the page's: the edge's crud answers sessions alone.
     const { token } = await (await fetch(at('/auth/guest'), { method: 'POST' })).json() as { token: string }
     const crud = (method: string, path: string, body?: unknown) => fetch(at(path), {

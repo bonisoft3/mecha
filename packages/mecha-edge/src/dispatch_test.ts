@@ -1,5 +1,5 @@
 import assert from 'node:assert/strict'
-import { edgeDeployment, type EdgeEffect, type EdgeHandler, type EdgeSink, edgeTarget, performEffect } from './dispatch.ts'
+import { dispatchRun, keyedEffectRoutes, edgeDeployment, type EdgeEffect, type EdgeHandler, type EdgeSink, edgeTarget, performEffect } from './dispatch.ts'
 
 const AT = '2026-11-27T10:00:00.000Z'
 
@@ -40,6 +40,54 @@ Deno.test('a container target is called through its binding, as the origin it st
   assert.equal(seen[0].request.method, 'POST')
   assert.equal(seen[0].request.headers.get('Idempotency-Key'), encodeURIComponent('acquire:r1'))
   assert.deepEqual(await seen[0].request.json(), { id: 'r1' })
+})
+
+Deno.test('a sink can request a bounded call timeout', async () => {
+  const { namespace } = binding(() => new Promise<Response>(() => {}))
+  for (const [timeoutMs, error] of [[10, /gave no answer in 10ms/], [90001, /between 1 and 90000/]] as const) {
+    const effect = acquire(async (input, sink) => ({ done: (await sink.fetch('/acquire', { method: 'POST', body: input, timeoutMs })).body }))
+    await assert.rejects(performEffect(effect, { key: 'acquire:test', entered: 1, at: AT }, {}, { env: { BRIDGE_SOFASCORE: namespace }, log: () => {} }), error)
+  }
+})
+
+Deno.test('a keyed container uses the frozen input even when the handler changes its payload', async () => {
+  const { seen, namespace } = binding(async () => Response.json(true))
+  const effect = acquire(async (input, sink) => {
+    if (input !== null && typeof input === 'object') Object.assign(input, { slot: 'other' })
+    return { done: (await sink.fetch('/acquire', { method: 'POST', body: input })).body }
+  })
+  effect.target = { kind: 'container', bridge: 'sofascore', binding: 'BRIDGE_SOFASCORE', instanceKey: 'slot' }
+  const env = { BRIDGE_SOFASCORE: namespace }
+  for (const slot of ['a', 'b']) await performEffect(effect, { key: slot, entered: 1, at: AT }, { slot }, { env })
+  for (const input of [{}, { slot: '' }, { slot: 'a/b' }, { slot: 3 }, Object.create({ slot: 'a' })]) {
+    await assert.rejects(performEffect(effect, { key: 'x', entered: 1, at: AT }, input, { env }), /instance key/)
+  }
+  assert.deepEqual(seen.map(s => s.name), ['a', 'b'])
+})
+
+Deno.test('overlapping ceremonies each receive their own container response', async () => {
+  const ids = ['ceremony-a', 'ceremony-b']
+  const calls: string[] = []
+  const both = Promise.withResolvers<void>()
+  const markers = new Map(ids.map(id => [id, crypto.randomUUID()]))
+  const namespace = {
+    getByName: (instance: string) => ({
+      async fetch(request: Request) {
+        const { ceremony_id } = await request.json() as { ceremony_id: string }
+        assert.equal(instance, ceremony_id)
+        calls.push(instance)
+        if (calls.length === 2) both.resolve()
+        await both.promise
+        return Response.json(markers.get(instance))
+      },
+    }),
+  }
+  const effect = acquire(judge)
+  effect.target = { kind: 'container', bridge: 'browser', binding: 'BRIDGE_BROWSER', instanceKey: 'ceremony_id' }
+  const answers = await Promise.all(ids.map(id =>
+    performEffect(effect, { key: id, entered: 1, at: AT }, { ceremony_id: id }, { env: { BRIDGE_BROWSER: namespace } })))
+  assert.deepEqual(calls.sort(), ids)
+  assert.deepEqual(answers.map(answer => answer.data), ids.map(id => markers.get(id)))
 })
 
 // What the container itself answers is the sink's refusal for the handler to
@@ -236,6 +284,23 @@ Deno.test("an unkeyed route refuses only the tier it routes", async () => {
   await performEffect(sketch, { key: 'sketch:c1', entered: 1, at: AT }, {}, { ai: routedAi, env, fetcher, log: () => {} })
   assert.equal(drawn.length, 1, 'level 2 ran on Workers AI')
   await assert.rejects(performEffect(illustrate, { key: 'illustrate:c1', entered: 1, at: AT }, {}, { ai: routedAi, env, fetcher, log: () => {} }), /reads GEMINI_API_KEY or GOOGLE_API_KEY, and this deployment holds none/)
+})
+
+Deno.test('unkeyed dispatchers retain the legacy claim and keyed claims identify only their configured routes', async () => {
+  const received: (string | undefined)[] = []
+  const cluster = {
+    effectClaim: async (_key: string, _token: string, _claimant: string, routes?: string) => { received.push(routes); return null },
+    effectAnswer: async () => assert.fail(),
+  }
+  const deployment = edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop' })
+  const keyed = { ...bridges, sofascore: { ...bridges.sofascore, instanceKey: 'row' } }
+  for (const bindings of [bridges, keyed]) {
+    await dispatchRun(cluster, {}, { key: 'some-job', token: 'lease' }, deployment, bindings)
+  }
+  assert.deepEqual(received, [undefined, '[["acquire","sofascore","row"]]'])
+  assert.equal(keyedEffectRoutes(edgeDeployment(config, { PRONTO_DEPLOYMENT: 'shop-staging' }), keyed), undefined)
+  assert.notEqual(keyedEffectRoutes(deployment, { ...keyed, sofascore: { ...keyed.sofascore, instanceKey: 'changed' } }), received[1])
+  assert.deepEqual(edgeTarget(deployment, 'acquire', keyed, {}), { kind: 'container', bridge: 'sofascore', binding: 'BRIDGE_SOFASCORE', instanceKey: 'row' })
 })
 
 // The edge encodes a multipart effect's parts as the container airlock does

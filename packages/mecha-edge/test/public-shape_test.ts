@@ -1,6 +1,7 @@
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
 import { createEdgeCluster } from '../src/cluster.ts'
+import { signJwt, STACK_ISSUER } from '../../../services/auth/jwt.ts'
 import { PUBLIC_WHERE } from '../../../services/auth/where.ts'
 import { PUBLIC_WHERE as CLIENT_PUBLIC_WHERE } from '../../client/src/public-where.ts'
 
@@ -94,4 +95,58 @@ Deno.test('unauthenticated requests read anon-public shapes and CRUD only, faili
     }
     assert.equal((await db.query<{ count: number }>('SELECT count(*)::int AS count FROM app_user')).rows[0].count, 0)
   } finally { await db.close() }
+})
+
+Deno.test('account-only shape snapshots and subscriptions enforce the database role across grant revocation', async () => {
+  const db = await PGlite.create()
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    const id = crypto.randomUUID()
+    const other = crypto.randomUUID()
+    await db.query('INSERT INTO app_user VALUES ($1, $2), ($3, $4)', [id, 'reader', other, 'other'])
+    await db.exec(`
+      CREATE TABLE membership(user_id uuid PRIMARY KEY);
+      GRANT SELECT ON membership TO app_user;
+      DROP POLICY everyone ON board;
+      CREATE POLICY reader ON board FOR SELECT TO app_user USING (EXISTS (SELECT 1 FROM membership WHERE user_id = auth_uid()));
+    `)
+    await db.query('INSERT INTO membership VALUES ($1)', [id])
+    const secret = 'shape-test'
+    const cluster = await createEdgeCluster({ db, tables: ['board'], secret, accountsOnly: true, log: line => { throw Error(line) }, fail: error => { throw error } })
+    const send = (path: string, token?: string, body?: Record<string, unknown>) => cluster.handle(new Request('https://test' + path, {
+      headers: token ? { authorization: 'Bearer ' + token } : {}, method: body ? 'POST' : 'GET', body: body ? JSON.stringify(body) : undefined,
+    }))
+    const session = (sub: string, proof: Record<string, unknown> = {}) => signJwt(secret, { iss: STACK_ISSUER, role: 'app_user', sub, exp: Math.floor(Date.now()/1000) + 300, ...proof })
+    const alice = await session(id)
+    const bob = await session(other)
+    const path = '/electric/v1/shape?' + new URLSearchParams({ table: 'board', where: PUBLIC_WHERE })
+    assert.equal((await send('/auth/guest', undefined, {})).status, 403)
+    assert.equal((await send(path)).status, 401)
+    assert.equal((await send(path, alice)).status, 403)
+    for (const user of [id, other]) await db.query("INSERT INTO mecha_auth.identity_link(provider,issuer,sub,user_id) VALUES ('example','https://provider',$1,$2)", [user, user])
+    assert.equal((await send(path, await session(id, { acr: '0' }))).status, 403)
+    assert.equal((await send(path, await session(id, { guest: true }))).status, 403)
+    const old = await signJwt(secret, { typ: 'shape', sub: id, table: 'board', where: PUBLIC_WHERE, exp: Math.floor(Date.now()/1000) + 300 })
+    assert.equal((await send(path, old)).status, 403)
+    assert.deepEqual(await (await send('/crud/board?select=title', bob)).json(), [])
+    assert.deepEqual(await (await send('/crud/board?select=title', alice)).json(), [{ title: 'Brasileirão 2026' }])
+    const rows = async (token: string) => ((await (await send(path + '&offset=-1', token)).json()) as {value?: unknown}[]).filter(x => x.value)
+    assert.deepEqual(await rows(bob), [])
+    const minted = await (await send('/auth/shape', alice, { table: 'board' })).json() as { token: string }
+    const snapshot = await send(path + '&offset=-1', minted.token)
+    assert.equal(snapshot.status, 200)
+    assert.match(await snapshot.text(), /Brasileirão/)
+    const live = send(path + '&live=true&handle=' + snapshot.headers.get('electric-handle') + '&offset=' + snapshot.headers.get('electric-offset'), minted.token)
+    await cluster.serialize(async () => {
+      await db.exec(`DELETE FROM membership; SELECT pg_notify('shape', '{"op":"AUTHORIZATION"}');`)
+    })
+    assert.equal((await live).status, 409)
+    assert.deepEqual(await rows(minted.token), [])
+    const subset = await send(path + '&offset=-1&subset__limit=1', minted.token)
+    assert.equal(subset.status, 200)
+    assert.deepEqual(((await subset.json()) as { data: unknown[] }).data, [])
+  } finally {
+    await db.close()
+  }
 })

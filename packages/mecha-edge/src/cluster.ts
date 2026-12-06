@@ -8,10 +8,11 @@
 // /auth/login/verify, /auth/oidc/*, /auth/session*, /auth/signout, /crud/*,
 // /electric/v1/shape.
 import type { PGlite } from '@electric-sql/pglite'
-import { createRestHandler, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
+import { createRestHandler, scopeSql, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
 import { type AdminPolicy, type AuthDb, authCore, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
 import {
   androidOrigins,
+  STACK_ISSUER,
   isSession,
   nativeSchemesFrom,
   signJwt,
@@ -21,12 +22,13 @@ import { ANON_PUBLIC_SHAPE_SQL, PUBLIC_WHERE, shapeWhere } from '../../../servic
 import type { Provider } from '../../../services/auth/oidc.ts'
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from '../../../services/auth/schema.ts'
 import { createDrains, type Drain, type Drains } from '../../mecha-browser/drains.ts'
-import { createShapes } from '../../mecha-browser/shapes.ts'
+import { createShapes, type ShapeRead } from '../../mecha-browser/shapes.ts'
 import { publicSnapshot, PublicSnapshotCapacity, PUBLIC_SNAPSHOT_LIMIT, type PublicSnapshot } from './public-snapshot.ts'
 import { createSnapshotCoordinator, NOTIFY_CHANNEL, type BatchMachine, type Computation, type Output, type Snapshot, type SnapshotCoordinator, type SnapshotIdentity } from '../../compute-snapshot/src/index.ts'
 import { lanes } from './lanes.ts'
 
 export interface EdgeClusterConfig {
+  accountsOnly?: boolean
   admin?: AdminPolicy
   db: PGlite
   /** Server tables that carry shapes. */
@@ -222,7 +224,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   // Anonymous rendering needs no change stream. Install its triggers before
   // the first API request can write, on the high-priority database lane.
   const ensureShapes = () => shapesReady ??= serialize(async () => {
-    shapes = await createShapes({ db, tables: cfg.tables, schema: cfg.schema, serialize, serializeLow, fail: cfg.fail })
+    shapes = await createShapes({ db, permissioned: cfg.accountsOnly, tables: cfg.tables, schema: cfg.schema, serialize, serializeLow, fail: cfg.fail })
     await warmPublicCache(cfg.tables)
   })
   let drainsReady: Promise<Drains> | undefined
@@ -321,6 +323,30 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     return rows.length === 1
   }
 
+  async function account(claims: Claims | null): Promise<boolean> {
+    if (!isSession(claims) || claims.iss !== STACK_ISSUER || claims.acr === '0' || claims.guest === true) return false
+    await ensureAuthTables()
+    return serialize(async () => (await db.query<{ registered: boolean }>(
+      `SELECT EXISTS (SELECT 1 FROM mecha_auth.webauthn_credential WHERE user_id = $1::uuid)
+           OR EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE user_id = $1::uuid) AS registered`,
+      [claims.sub],
+    )).rows[0].registered)
+  }
+
+  const canSelect = (table: string) => serialize(async () => (await db.query<{ allowed: boolean }>(
+    "SELECT has_table_privilege('app_user', to_regclass(format('public.%I', $1::text)), 'SELECT') AS allowed", [table],
+  )).rows[0].allowed)
+
+  function permissionedShapeRead(claims: Claims): ShapeRead {
+    return async (sql, params) => {
+      const scopes = await scopesOf(claims.sub as string)
+      return db.transaction(async tx => {
+        await tx.exec(scopeSql(scopes, 'app_user', true, claims))
+        return tx.query(sql, params)
+      })
+    }
+  }
+
   async function shapeToken(req: Request): Promise<Response> {
     const claims = await session(req)
     if (!claims) return json(401, { error: 'invalid token' })
@@ -331,12 +357,13 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     // construction takes `public:` alone, so every subject sends one `where`
     // and its shapes are one in the Worker's cache.
     const table = body.table
+    if (cfg.accountsOnly && (!(await account(claims)) || !(await canSelect(table)))) return json(403, { error: 'table not authorized' })
     const scopes = publicCache.get(table) === true
       ? ['public:']
       : await serialize(async () => (await publicOnly(table)) ? ['public:'] : await scopesOf(claims.sub as string))
     // A table that states its reach carries that, and no scope.
     const where = (await shapes.reachWhere(table, claims.sub as string)) ?? shapeWhere(scopes)
-    const token = await signJwt(secret, { typ: 'shape', table, where, sub: claims.sub, exp: now() + SHAPE_TOKEN_TTL_S })
+    const token = await signJwt(secret, { typ: 'shape', table, where, sub: claims.sub, ...(cfg.accountsOnly ? { session: claims } : {}), exp: Math.min(Number(claims.exp), now() + SHAPE_TOKEN_TTL_S) })
     return json(200, { token, table, where, expires_in: SHAPE_TOKEN_TTL_S })
   }
 
@@ -346,6 +373,20 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   async function shape(req: Request): Promise<Response> {
     const authHeader = req.headers.get('authorization')
     const p = new URL(req.url).searchParams
+    if (cfg.accountsOnly) {
+      const token = await bearer(req)
+      if (!token) return json(401, { error: 'sign-in required' })
+      const table = p.get('table') ?? ''
+      if (!shapes.has(table) || !(await canSelect(table))) return json(403, { error: 'table not authorized' })
+      const claims = isSession(token) ? token : token.session as Claims | undefined
+      if (!claims || !(await account(claims))) return json(403, { error: 'account required' })
+      if (isSession(token) ? p.get('where') !== PUBLIC_WHERE :
+        token.typ !== 'shape' || token.sub !== claims.sub || token.table !== table || token.where !== p.get('where')) {
+        return json(403, { error: 'shape not authorized' })
+      }
+      const reach = isSession(token) ? async () => ['public:'] : () => serialize(() => scopesOf(claims.sub as string))
+      return shapes.serve(req, reach, claims.sub as string, permissionedShapeRead(claims))
+    }
     if (!authHeader) {
       const table = p.get('table')
       if (!table || !shapes.has(table) || p.get('where') !== PUBLIC_WHERE || !(await serialize(() => anonPublicShape(table)))) {
@@ -386,6 +427,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   async function crud(req: Request): Promise<Response> {
     const authHeader = req.headers.get('authorization')
     const claims = authHeader ? await session(req) : null
+    if (cfg.accountsOnly && !(await account(claims))) return json(401, { error: 'account required' })
     if (authHeader && (!claims || !(await live(claims)))) return json(401, { error: 'invalid token' })
     if (!authHeader && req.method !== 'GET' && req.method !== 'HEAD') return json(401, { error: 'invalid token' })
     const u = new URL(req.url)
@@ -412,7 +454,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
         return res
       }
       const sub = claims!.sub as string
-      const shared = (req.method === 'GET' || req.method === 'HEAD') && await isPublicReadWith(publicOnly, table, u.searchParams)
+      const shared = !cfg.accountsOnly && (req.method === 'GET' || req.method === 'HEAD') && await isPublicReadWith(publicOnly, table, u.searchParams)
       const rest = createRestHandler(
         db,
         shared
@@ -443,6 +485,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
       await ensureShapes()
       await compute()
       await drains()
+      if (cfg.accountsOnly && path === '/auth/guest') return json(403, { error: 'account required' })
       const answered = auth.route(req)
       if (answered !== null) return await answered
       if (req.method === 'POST' && path === '/auth/shape') return await shapeToken(req)

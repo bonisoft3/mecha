@@ -374,7 +374,7 @@ export async function applyScopeSession(
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`
 
 /** `local` decides whether the settings die with the transaction. */
-function scopeSql(scopes: string[], role: string, local: boolean, claims?: Record<string, unknown>): string {
+export function scopeSql(scopes: string[], role: string, local: boolean, claims?: Record<string, unknown>): string {
   for (const s of scopes) {
     if (s.includes(',')) {
       throw new Error(`Invalid scope ${s}: a comma would split it into two scopes`)

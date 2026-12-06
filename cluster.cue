@@ -317,6 +317,10 @@ _jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
 	targets: *[] | [...=~#EffectName]
 	// Cloudflare Containers instance tier; unset keeps Wrangler's default.
 	instance_type?: #BridgeInstanceType
+	instances?: {
+		key: =~"^[A-Za-z_][A-Za-z0-9_]*$"
+		max: int & >=1
+	}
 	// What the compose cluster, the local stack launch, the checks and a
 	// dev-tier deployment run for the bridge. `true`: the container itself, a
 	// simulator already or one that reaches nothing outside the stack; a

@@ -81,6 +81,14 @@ export type Outcome = {
 /** How long one call outside may take: a sink call, or storing one blob. */
 export const CALL_TIMEOUT_MS = 45_000;
 
+export function sinkCallTimeout(value: unknown): number {
+  if (value === undefined) return CALL_TIMEOUT_MS;
+  if (typeof value !== "number" || !Number.isSafeInteger(value) || value < 1 || value > 90_000) {
+    throw new RangeError("sink timeoutMs must be an integer between 1 and 90000");
+  }
+  return value;
+}
+
 export function outcome(effect: Effect, answer: Answer | "unknown", reconciled: boolean): Outcome {
   if (answer === "unknown") return { target: effect.onError, kind: "unknown", data: null, reconciled };
   if ("done" in answer) return { target: effect.onDone, kind: "done", data: answer.done, reconciled };

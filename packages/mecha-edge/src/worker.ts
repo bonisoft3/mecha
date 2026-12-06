@@ -33,6 +33,7 @@
 //   matches the previous session's.
 import { isSession, verifyJwt } from '../../../services/auth/jwt.ts'
 import { PUBLIC_WHERE } from '../../../services/auth/where.ts'
+import { authorizeStoredDocument } from '../../../services/auth/blob-read.ts'
 import { isGuest } from '../../../services/auth/claims.ts'
 import type { EdgeEnv } from './object.ts'
 import { blobKeyOf, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
@@ -86,6 +87,7 @@ function storedPublic(res: Response): Response {
 }
 
 const tableOf = (path: string) => path.split('/')[2]
+const entityPath = /^\/crud\/(?!rpc$)[a-zA-Z_][a-zA-Z0-9_]*$/
 
 const navigation = (req: Request) =>
   (req.method === 'GET' || req.method === 'HEAD') && (req.headers.get('sec-fetch-mode') === 'navigate' || (req.headers.get('accept') ?? '').includes('text/html'))
@@ -113,6 +115,46 @@ async function forwardRead(object: () => DurableObjectStub, req: Request): Promi
       await retryDelay(250 * 2 ** attempt, req.signal)
     }
   }
+}
+
+async function privateDocument(req: Request, env: EdgeEnv, path: string): Promise<Response> {
+  const headers = { 'cache-control': 'private, no-store', 'content-type': 'application/pdf',
+    'content-disposition': 'attachment; filename="documento.pdf"', 'x-content-type-options': 'nosniff', 'content-security-policy': 'sandbox' }
+  const cluster = () => env.CLUSTER.get(env.CLUSTER.idFromName('cluster'))
+  const status = await authorizeStoredDocument(req, path, request => cluster().fetch(request), async (authorization, object_path) => {
+    const result = await cluster().fetch(new Request(new URL('/crud/rpc/blob_read_allowed', req.url), {
+      method: 'POST', headers: { authorization, 'content-type': 'application/json' }, body: JSON.stringify({ object_path }),
+    }))
+    if (!result.ok) {
+      await result.body?.cancel()
+      if ([401, 403, 404].includes(result.status)) return false
+      throw new Error(`document authorization returned HTTP ${result.status}`)
+    }
+    return await result.json() === true
+  })
+  if (status !== 200) return new Response(null, { status, headers })
+  if (!env.BLOB_OBJECTS) return new Response(null, { status: 404, headers })
+  const key = path.slice('/blobs/mecha-objects/'.length)
+  if (req.method === 'HEAD') return new Response(null, { status: await env.BLOB_OBJECTS.head(key) ? 200 : 404, headers })
+  const bytes = await env.BLOB_OBJECTS.get(key)
+  return new Response(bytes ? await bytes.arrayBuffer() : null, { status: bytes ? 200 : 404, headers })
+}
+
+/** Grants can change between requests, including a cache revalidation. */
+export function accountResources(req: Request, env: EdgeEnv): Promise<Response> | Response | null {
+  const path = new URL(req.url).pathname
+  if (path.startsWith('/blob-claim/')) return json({ error: 'upload claims unavailable' }, 403)
+  if (path.startsWith('/blobs/') || path.startsWith('/img/')) return privateDocument(req, env, path)
+  if (path.startsWith('/crud/') || path === '/electric/v1/shape') {
+    const object = () => env.CLUSTER.get(env.CLUSTER.idFromName('cluster'))
+    const response = req.method === 'GET' && (path === '/electric/v1/shape' || entityPath.test(path)) ? forwardRead(object, req) : object().fetch(req)
+    return response.then(res => {
+      const result = new Response(res.body, res)
+      result.headers.set('cache-control', 'private, no-store')
+      return result
+    })
+  }
+  return null
 }
 
 export const edgeWorker = {
@@ -250,7 +292,7 @@ export const edgeWorker = {
 
     const session = isSession(claims)
     const guest = session && isGuest(claims)
-    const entityRead = req.method === 'GET' && /^\/crud\/(?!rpc$)[a-zA-Z_][a-zA-Z0-9_]*$/.test(path)
+    const entityRead = req.method === 'GET' && entityPath.test(path)
     const servePublicHit = (publicKey: Request, publicHit: Response, lastPublicWrite: number) => {
       const storedAt = Number(publicHit.headers.get(STORED_AT))
       if (Date.now() - storedAt <= PUBLIC_CRUD_FRESH_MS && storedAt > lastPublicWrite) return marked(publicHit, 'hit')

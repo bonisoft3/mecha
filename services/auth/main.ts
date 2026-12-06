@@ -34,6 +34,7 @@ import {
   strictQuery,
   subsetParams,
 } from "./where.ts";
+import { authorizeStoredDocument } from "./blob-read.ts";
 import { type Provider } from "./oidc.ts";
 import { liveHandler } from "./live.ts";
 import { deploymentProviders } from "./deployment.ts";
@@ -254,6 +255,21 @@ async function subjectOf(req: Request): Promise<Subject> {
   return { claims };
 }
 
+// A program with row permissions narrower than scope_id can name the one
+// equality its reader's stream may carry. Missing and denied are different:
+// only a schema without the hook uses the ordinary tenancy floor.
+export function rowWhere(column: string, value: string): string {
+  return `${column} = '${value.replaceAll("'", "''")}'`;
+}
+
+async function restrictedShape(table: string, claims: unknown): Promise<string | null | undefined> {
+  const [hook] = await sql`SELECT to_regprocedure('public.app_shape_key(text,jsonb)') IS NOT NULL AS installed`;
+  if (!hook.installed) return undefined;
+  const [result] = await sql`SELECT public.app_shape_key(${table}, ${JSON.stringify(claims ?? {})}::text::jsonb) AS key`;
+  const key = result.key;
+  return key && validTable(key.column) && typeof key.value === "string" ? rowWhere(key.column, key.value) : null;
+}
+
 // Mints one token per shape, so a token names the table it was issued for and
 // carries no reach beyond it.
 async function shapeToken(req: Request): Promise<Response> {
@@ -272,7 +288,9 @@ async function shapeToken(req: Request): Promise<Response> {
   // A shape carries the floor and nothing above it, unless the table states
   // its reach. Both need a session: it is the permissive layer above the
   // floor that keeps anon out of a table on the CRUD path.
-  let where = await reachWhere(sub, body.table);
+  const restricted = await restrictedShape(body.table, subject.claims);
+  if (restricted === null) return jsonError(403, "table not authorized");
+  let where = restricted ?? await reachWhere(sub, body.table);
   if (where === null) {
     const [scope, scopes] = await Promise.all([tableScope(body.table), subjectScopes(sub)]);
     if (!scope.floored) {
@@ -291,7 +309,10 @@ async function shapeToken(req: Request): Promise<Response> {
     table: body.table,
     where,
     sub,
-    exp: Math.floor(Date.now() / 1000) + SHAPE_TOKEN_TTL_S,
+    ...(restricted !== undefined ? { authority: {
+      iss: subject.claims.iss, sub, role: subject.claims.role, acr: subject.claims.acr, amr: subject.claims.amr,
+    } } : {}),
+    exp: Math.min(Number(subject.claims.exp), Math.floor(Date.now() / 1000) + SHAPE_TOKEN_TTL_S),
   });
   // `where` goes back so the client sends exactly what was authorized: the
   // check below is equality, and a client that rebuilds the string differently
@@ -402,6 +423,12 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
   const get = (key: string) => params.get(key)?.[0] ?? null;
   // A missing parameter is not a matching one. `??` would let an absent `where`
   // read as authorized against a claim that named a predicate.
+  const target = get("table");
+  if (!validTable(target)) return jsonError(403, "table not authorized");
+  const restricted = await restrictedShape(target, claims?.authority);
+  if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
+    return jsonError(403, "table not authorized");
+  }
   if (!authHeader) {
     const table = get("table");
     if (!validTable(table) || get("where") !== PUBLIC_WHERE || !(await isAnonPublicTable(table))) {
@@ -522,6 +549,24 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
       const answered = auth.route(req);
       if (answered !== null) return await answered;
       if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req);
+      if (req.method === "GET" && path === "/auth/blob/verify") {
+        const path = req.headers.get("x-forwarded-uri") ?? "";
+        const status = await authorizeStoredDocument(req, path, request => auth.route(request)!, async (authorization, objectPath) => {
+          if (!authorization.startsWith("Bearer ")) return false;
+          const claims = await verifyJwt(authorization.slice("Bearer ".length));
+          if (!isSession(claims) || claims.iss !== STACK_ISSUER || claims.guest === true || claims.acr === "0") return false;
+          return await sql.begin(async tx => {
+            const [policy] = await tx`SELECT to_regprocedure('public.blob_read_allowed(text)') IS NOT NULL AS present`;
+            if (!policy.present) return false;
+            await tx`SELECT set_config('request.jwt.claims', ${JSON.stringify(claims)}, true),
+              set_config('app.scopes', array_to_string(public.subject_scopes(${claims.sub}), ','), true)`;
+            await tx`SET LOCAL ROLE app_user`;
+            const [result] = await tx`SELECT public.blob_read_allowed(${objectPath}) AS allowed`;
+            return result.allowed === true;
+          });
+        });
+        return new Response(null, { status, headers: { "cache-control": "private, no-store" } });
+      }
       if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req);
       if (req.method === "POST" && path === "/auth/shape/live" && live !== null) return await live(req);
       return jsonError(404, "not found");

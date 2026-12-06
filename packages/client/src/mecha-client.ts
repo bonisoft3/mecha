@@ -155,6 +155,7 @@ export interface MechaClientConfig {
   deviceStorage?: Pick<Storage, "getItem" | "setItem">
   /** True while the current subject is a locally minted offline-first-boot provisional UUID awaiting `/auth/guest`. */
   provisional?: () => boolean
+  allowProvisionalAdoption?: boolean
 }
 
 // A shape token is re-minted before it dies, not after. Electric holds a live
@@ -1058,7 +1059,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       return txs.filter((tx) => {
         if (tx.createdAt.getTime() <= cutoff) return false
         if (tx.metadata?.subject === subject) return true
-        if (subject !== null && !config.provisional?.() && tx.metadata?.provisional === true) {
+        if (config.allowProvisionalAdoption !== false && subject !== null && !config.provisional?.() && tx.metadata?.provisional === true) {
           tx.metadata = {
             ...tx.metadata,
             adoptedFrom: tx.metadata.subject ?? null,
@@ -1147,6 +1148,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   }
 
   async function adoptProvisionalSubject(fromSubjectOrNext: string | null, maybeToSubject?: string): Promise<number> {
+    if (config.allowProvisionalAdoption === false) return 0
     const fromSubject = maybeToSubject === undefined ? null : fromSubjectOrNext
     const toSubject = maybeToSubject === undefined ? (fromSubjectOrNext ?? "") : maybeToSubject
     if (!toSubject) throw new Error("adoptProvisionalSubject requires a non-empty target subject")

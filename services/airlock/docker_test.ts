@@ -392,6 +392,15 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
       await db!.query("DELETE FROM graphile_worker._private_jobs WHERE key = airlock.job_key('notified:w2')");
     });
 
+    await t.step("an incomplete retained ledger fails before a worker can take a claim", async () => {
+      await db!.query("ALTER FUNCTION airlock.job_key(text) RENAME TO saved_job_key");
+      try {
+        await assertRejects(() => start(airlock, "0"), Error, "run the v1.32 Airlock upgrade");
+      } finally {
+        await db!.query("ALTER FUNCTION airlock.saved_job_key(text) RENAME TO job_key");
+      }
+    });
+
     await t.step("the worker starts once every dead pool is swept, and records its own", async () => {
       const liveness = await hold(connectionString);
       const runner = await start(airlock, liveness.key, { noHandleSignals: true, housekeepingMs: 0 });

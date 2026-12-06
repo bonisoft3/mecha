@@ -18,14 +18,13 @@ type State = {
   computations: { name: string; file: string; to: string[]; wasm: string[]; onComplete?: string; risingwave?: string }[];
   duckstreamEngine?: "duckdb-snapshot" | "risingwave";
   effects?: Effect[];
-  effectInterpreters?: string;
   pgroll?: Record<string, { operations: unknown[] }>;
   pgrollDir?: string;
   bridges?: Bridge[];
 };
 
 const cluster = (state: Partial<State>, capabilities: Record<string, unknown>, meta: Record<string, unknown> = {}) => {
-  const given: State = { migrations: [], pipelines: [], schedules: [], computations: [], ...(state.effects?.length ? { effectInterpreters: "SELECT 1;" } : {}), ...state };
+  const given: State = { migrations: [], pipelines: [], schedules: [], computations: [], ...state };
   // Effects name their sinks in a consumer's config.json.
   const config = state.effects?.length ? { config: "config.json" } : {};
   return `#Cluster & {meta: {app: "t", images: [string]: name: "img", bounds: {authStatementMs: 5000, tickerCallMs: 35000}} & ${JSON.stringify({ ...config, ...meta })}, state: ${JSON.stringify(given)}, capabilities: ${JSON.stringify(capabilities)}}`;
@@ -215,7 +214,7 @@ Deno.test("a cluster given a pipeline refuses the change feed off", async () => 
   assert.match(got.stderr, /capabilities\.capture: conflicting values/);
 });
 
-const AIRLOCK = ["airlock", "airlock-mesh", "airlock-upgrade"];
+const AIRLOCK = ["airlock", "airlock-mesh"];
 const PROBE: Effect = { name: "probe", origin: "https://sink.example.test" };
 
 type Targets = Record<string, {
@@ -289,31 +288,6 @@ Deno.test("an effect places the airlock and its daprd, and the ticker and clock 
   assert.deepEqual(networks.value, { airlock: { internal: true }, "airlock-out": { internal: true }, "airlock-wake": { internal: true }, "airlock-egress": {} });
 });
 
-Deno.test("ledger upgrades require current interpreters and finish before schema readers start", async () => {
-  for (const effectInterpreters of [undefined, ""]) {
-    const refused = await evaluated(cluster({ effects: [PROBE], effectInterpreters }, {}));
-    assert.equal(refused.ok, false);
-    assert.match(refused.stderr, /effectInterpreters|airlock-upgrade/);
-  }
-  for (const pgroll of [{}, { "01_a": { operations: [] } }] as NonNullable<State["pgroll"]>[]) {
-    const got = await exported({ effects: [PROBE], pgroll }, "surface.targets", { auth: true, capture: true });
-    assert.equal(got.ok, true, got.stderr);
-    const t = got.value;
-    const upgrade = t["airlock-upgrade"];
-    assert.deepEqual(upgrade.dockerfile.entrypoint, ["psql"]);
-    assert.ok(upgrade.dockerfile.cmd.includes("--single-transaction"));
-    assert.ok(upgrade.dockerfile.cmd.includes("--set=ON_ERROR_STOP=1"));
-    assert.deepEqual(upgrade.compose.depends_on.database, { condition: "service_healthy" });
-    assert.equal(upgrade.compose.depends_on.migrate, undefined);
-    if (Object.keys(pgroll).length) {
-      assert.deepEqual(t.migrate.compose.depends_on["airlock-upgrade"], { condition: "service_completed_successfully" });
-    }
-    for (const reader of ["crud", "electric", "auth", "conduit", "airlock"]) {
-      assert.deepEqual(t[reader].compose.depends_on["airlock-upgrade"], { condition: "service_completed_successfully" }, reader);
-    }
-  }
-});
-
 // Every other service stands on the default network, so none of the airlock's
 // may: one there could call the daprd's bindings API, which performs an effect
 // with no claim and no ledger row.
@@ -335,7 +309,7 @@ Deno.test("the airlock reaches the world only through its daprd, which goes out 
   assert.deepEqual(on("database"), { default: { aliases: ["database"] }, airlock: { aliases: ["database"] } });
   for (const n of ["crud", "caddy", "electric", "launch"]) assert.deepEqual(on(n), { default: { aliases: [n] } }, n);
   assert.deepEqual(joined("airlock-egress"), ["airlock-mesh"]);
-  assert.deepEqual(joined("default").filter((n) => n.startsWith("airlock")), ["airlock-upgrade"]);
+  assert.deepEqual(joined("default").filter((n) => n.startsWith("airlock")), []);
 });
 
 Deno.test("a step taking the airlock's digits is refused only where an effect is declared", async () => {
@@ -977,7 +951,7 @@ Deno.test("RisingWave deployment selects its pinned internal service and ships t
 
 Deno.test("an AI effect or capability turns on the tsbifrost gateway on airlock-out", async () => {
   const got = await exported(
-    { effects: [{ name: "draft", ai: "text", tier: "cheap" }], effectInterpreters: "SELECT 1;" },
+    { effects: [{ name: "draft", ai: "text", tier: "cheap" }] },
     "surface.targets",
     { ai: { text: ["device", "cheap", "heavy"], image: ["device", "cheap", "heavy"] } },
   );
@@ -997,7 +971,7 @@ Deno.test("an AI effect or capability turns on the tsbifrost gateway on airlock-
   // Codex: a dev model naming its environment reached a gateway never handed
   // the variable, which called the default whatever the launch set.
   const named = await exported(
-    { effects: [{ name: "draft", ai: "text", tier: "cheap" }], effectInterpreters: "SELECT 1;" },
+    { effects: [{ name: "draft", ai: "text", tier: "cheap" }] },
     "surface.targets.tsbifrost.compose.environment",
     { ai: { text: ["cheap"] } },
     { config: "config.json", aiEnv: ["TEXT_MODEL", "PRONTO_DEPLOYMENT"] },

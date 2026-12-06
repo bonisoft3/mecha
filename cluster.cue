@@ -179,35 +179,6 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 #JobKeyMigration: "013_airlock_job_key.sql"
 #JobKeyStep:      =~"^[0-7][0-9]{2}_airlock_job_key\\.sql$"
 
-#PostgresLiteral: {
-	text: string
-	sql:  "E'\(strings.Replace(strings.Replace(text, "\\", "\\\\", -1), "'", "''", -1))'"
-}
-
-// What every start of an effect's cluster brings a retained database up to:
-// the ledger's current column and interpreters, and the job key's function,
-// which initdb places only on a fresh volume (#JobKeyMigration).
-_jobKeySql: _ @embed(file="services/airlock/job_key.sql", type=text)
-#AirlockUpgradeSql: {
-	interpreters: string
-	_body: """
-		BEGIN
-		  IF EXISTS (SELECT FROM information_schema.columns WHERE table_schema = 'airlock' AND table_name = 'external_effect_ledger' AND column_name = 'request') THEN
-		    ALTER TABLE airlock.external_effect_ledger RENAME COLUMN request TO input;
-		    EXECUTE \((#PostgresLiteral & {text: interpreters}).sql);
-		  END IF;
-		  PERFORM input FROM airlock.external_effect_ledger LIMIT 0;
-		END
-		"""
-	sql: """
-		SET LOCAL lock_timeout = '5s';
-		SET LOCAL statement_timeout = '60s';
-		LOCK TABLE airlock.external_effect_ledger IN ACCESS EXCLUSIVE MODE;
-		DO \((#PostgresLiteral & {text: _body}).sql);
-		\(_jobKeySql)
-		"""
-}
-
 // The airlock daprd's wall, against mistakes rather than an attacker: declared
 // destinations are the only ones reached by accident. Only the declared endpoints'
 // paths pass, the blob plane's binding where there is one, and daprd's health.
@@ -721,9 +692,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// (#GraphileMigration, #AirlockMigration, the schedule table inside
 		// the latter).
 		effects: [...#Effect]
-		// Current claim triggers are refreshed with the ledger in one transaction,
-		// and the job key's function with them (#AirlockUpgradeSql).
-		if len(effects) > 0 {effectInterpreters: string & !=""}
+		// Older native cluster declarations supply this field.
+		effectInterpreters?: string
 
 		// The container endpoints those effects reach through (#Bridge).
 		bridges: *[] | [...#Bridge]
@@ -954,7 +924,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	_schemaReady: {
 		database: "healthy"
 		if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {migrate: "completed"}
-		if len(X.state.effects) > 0 {"airlock-upgrade": "completed"}
 		if len(X.state.timers) > 0 {"timer-check": "completed"}
 	}
 
@@ -1208,10 +1177,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 									LAKE_READER_PASSWORD: lakeReaderPassword
 								}
 							}
-							after: {
-								database: "healthy"
-								if len(X.state.effects) > 0 {"airlock-upgrade": "completed"}
-							}
+							after: database: "healthy"
 						}
 						dockerfile: {
 							// The database's own image, run as the runner.
@@ -1242,32 +1208,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						compose: {}
 					}
 				}
-				if len(X.state.effects) > 0 {
-					"airlock-upgrade": X._image & {
-						"process-compose": {
-							activate: "mise x --"
-							env: PGPORT: {peer: "database", port: "pg", part: "port"}
-						}
-						entrypoint: {
-							shell: "nu"
-							do:    "open .bayt/bayt.airlock-upgrade.json | get dockerfile.epilogue.0 | lines | skip 1 | drop 1 | str join (char nl) | ^psql -X --set=ON_ERROR_STOP=1 --single-transaction"
-							env: {
-								PGHOST:     {peer: "database", port: "pg", part: "host"}
-								PGUSER:     "${POSTGRES_USER:-postgres}"
-								PGPASSWORD: "${POSTGRES_PASSWORD:-postgres}"
-								PGDATABASE: "${POSTGRES_DB:-\(X.meta.app)}"
-							}
-							after: database: "healthy"
-						}
-						dockerfile: {
-							from:       (_from & {in: X.meta.images.database}).out
-							entrypoint: ["psql"]
-							cmd:        ["-X", "--set=ON_ERROR_STOP=1", "--single-transaction", "--file=/airlock-upgrade.sql"]
-							epilogue:   ["COPY <<'AIRLOCK' /airlock-upgrade.sql\n\((#AirlockUpgradeSql & {interpreters: X.state.effectInterpreters}).sql)\nAIRLOCK"]
-						}
-						compose: {}
-					}
-				}
 				if len(X.state.timers) > 0 {
 					"timer-check": X._image & {
 						"process-compose": {
@@ -1287,7 +1227,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							after: {
 								database: "healthy"
 								if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {migrate: "completed"}
-								if len(X.state.effects) > 0 {"airlock-upgrade": "completed"}
 							}
 						}
 						dockerfile: {

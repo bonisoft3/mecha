@@ -421,8 +421,13 @@ async function prune(a: Airlock): Promise<void> {
  * and old wakes, which cost a scan of the queue, at start and once a minute. */
 export async function start(a: Airlock, key: string, opts: { noHandleSignals?: boolean; housekeepingMs?: number } = {}): Promise<Runner> {
   if (a.deployment === undefined) throw new Error("the airlock is told no deployment: it settles by its sinks (config.ts)");
+  const { rows: [schema] } = await a.db.query(`
+    SELECT to_regprocedure('airlock.job_key(text)') IS NOT NULL AND count(*) FILTER (WHERE attname = 'input') = 1 AS supported,
+           count(*) FILTER (WHERE attname = 'entered_at') = 1 AS stamped
+      FROM pg_attribute WHERE attrelid = 'airlock.external_effect_ledger'::regclass AND NOT attisdropped`);
+  if (!schema.supported) throw new Error("Airlock requires the v1.32 ledger schema. Stop the workers and run the v1.32 Airlock upgrade first.");
+  if (!schema.stamped) await a.db.query(LEDGER_RUN_SQL);
   await a.db.query(READ_JOURNAL_SQL);
-  await a.db.query(LEDGER_RUN_SQL);
   if (Object.values(a.effects).some((e) => e.secretFields?.length)) {
     if (a.seal === undefined) throw new Error("an effect reads a secret field, and the airlock holds no seal key (AIRLOCK_SEAL_KEY)");
     await publishSeal(a.db, a.seal);

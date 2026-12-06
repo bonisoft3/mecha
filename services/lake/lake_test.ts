@@ -58,6 +58,22 @@ pgTest("a committed batch is read back by a second DuckDB attaching the same cat
   ]);
 });
 
+pgTest("an audit acknowledges one durable row even if its sender retries a lost response", async () => {
+  const { pg, conninfo } = await catalog();
+  await using _ = pg;
+  const data = await Deno.makeTempDir();
+  await using lake = await Lake.open(conninfo, data);
+  const send = (body: unknown) => handler(lake)(new Request("http://lake/audit", { method: "POST", body: JSON.stringify(body) }));
+  const audit = event({ type: "track", name: "flag_override", flags: { banner: "blue" } });
+  assertEquals((await send({})).status, 400);
+  assertEquals((await send(audit)).status, 204);
+  assertEquals((await send(audit)).status, 204);
+  const con = await reader(conninfo, data);
+  try {
+    assertEquals((await con.runAndReadAll("SELECT message_id, flags->>'banner' FROM other.events")).getRows(), [[audit.message_id, "blue"]]);
+  } finally { con.closeSync(); }
+});
+
 // Vector merges up to 1000 events from many requests into one batch and does
 // not retry a 400: refusing the whole batch for one event that slipped past
 // the decoder discarded everyone's events with it.

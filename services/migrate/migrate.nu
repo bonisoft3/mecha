@@ -24,6 +24,12 @@ def main [dir: string, baseline: string] {
 			exit 1
 		}
 	}
+	if ($dir | path join flags.document | path exists) {
+		do {
+			cd $dir
+			^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file=flags.sql
+		}
+	}
 	# Databases beside this one (the cluster's `databases`), each statement on
 	# its own: CREATE DATABASE runs in no transaction, so the bounds the other
 	# steps set LOCAL hold for the session here.
@@ -85,7 +91,11 @@ def main [dir: string, baseline: string] {
 		}
 		let sql_files = (if ($dir | path exists) { do { cd $dir; glob "*.sql" --no-dir } | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql"] } } else { [] })
 		for file in $sql_files {
-			let r = (^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" $"--file=($file)" | complete)
+			if ($file | path basename) == "flags.sql" and ($dir | path join flags.document | path exists) { continue }
+			let r = (do {
+				if ($file | path basename) == "flags.sql" and ($dir | path join flags.release | path exists) { cd $dir }
+				^psql $env.DATABASE_URL -X -v ON_ERROR_STOP=1 -qtA --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" $"--file=($file)" | complete
+			})
 			if $r.exit_code != 0 {
 				print -e $"migrate: ($file): ($r.stderr | str trim)"
 				exit 1

@@ -15,9 +15,11 @@ const FORMS = "$NAME, ${NAME} or ${NAME:-default}";
 
 const lookup = (env: Env, name: string): string | undefined => Object.hasOwn(env, name) ? env[name] : undefined;
 
+export class MissingEnvironmentVariable extends Error {}
+
 const required = (env: Env, name: string, at: string): string => {
   const value = lookup(env, name);
-  if (value === undefined) throw new Error(`${name} is not set (${at})`);
+  if (value === undefined) throw new MissingEnvironmentVariable(`${name} is not set (${at})`);
   return value;
 };
 

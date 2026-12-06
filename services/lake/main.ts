@@ -37,7 +37,8 @@ export function handler(lake: Lake, log: (...data: unknown[]) => void = console.
     if (req.method === "GET" && pathname === "/health") {
       return (await lake.healthy()) ? new Response(null, { status: 200 }) : unavailable();
     }
-    if (req.method !== "POST" || pathname !== "/batch") return new Response("not found", { status: 404 });
+    const audit = pathname === "/audit";
+    if (req.method !== "POST" || (!audit && pathname !== "/batch")) return new Response("not found", { status: 404 });
     let body: unknown;
     try {
       body = JSON.parse(await req.text());
@@ -45,20 +46,22 @@ export function handler(lake: Lake, log: (...data: unknown[]) => void = console.
       if (e instanceof SyntaxError) return new Response(e.message, { status: 400 });
       throw e;
     }
+    if (audit) body = { batch: [body] };
     const wrong = batchFault(body);
     if (wrong !== undefined) return new Response(wrong, { status: 400 });
     const batch = (body as { batch: unknown[] }).batch;
     const events: Event[] = [];
     const dropped: string[] = [];
     batch.forEach((raw, i) => {
-      const bad = fault(raw, `batch[${i}]`);
+      const bad = fault(raw, `batch[${i}]`, audit);
       if (bad === undefined) events.push(raw as Event);
       else dropped.push(bad);
     });
+    if (audit && dropped.length) return new Response(dropped[0], { status: 400 });
     if (dropped.length) log(`dropped ${dropped.length} of ${batch.length} events Vector delivered:`, dropped.join("; "));
     if (!events.length) return new Response(null, { status: 204 });
     try {
-      await lake.insert(events);
+      await lake.insert(events, audit);
     } catch (e) {
       if (!(e instanceof CatalogUnavailable)) throw e;
       log(e.message);

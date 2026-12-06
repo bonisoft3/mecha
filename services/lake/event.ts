@@ -4,7 +4,7 @@
  * patterns and messages. No imports, so a reader outside this service's
  * import map, or a Worker's bundle, can load it. */
 
-export const KEYS = ["message_id", "type", "name", "anonymous_id", "user_id", "at", "properties"] as const;
+export const KEYS = ["message_id", "type", "name", "anonymous_id", "user_id", "at", "properties", "flags"] as const;
 export const TYPES = ["page", "track"] as const;
 
 /** The columns of lake.events, which the writer creates and every reader
@@ -16,7 +16,8 @@ export const EVENTS_COLUMNS = `message_id VARCHAR NOT NULL,
   user_id VARCHAR,
   "at" TIMESTAMPTZ NOT NULL,
   properties JSON NOT NULL,
-  received_at TIMESTAMPTZ NOT NULL`;
+  received_at TIMESTAMPTZ NOT NULL,
+  flags JSON`;
 
 export type Event = {
   message_id: string;
@@ -26,6 +27,7 @@ export type Event = {
   user_id: string | null;
   at: string;
   properties: Record<string, unknown>;
+  flags?: Record<string, string>;
 };
 
 /** Pattern sources, for a RegExp here and a VRL `r'...'` literal alike. */
@@ -49,6 +51,7 @@ export const MUST = {
   user_id: "a non-empty string without NUL or null",
   at: "RFC 3339 with an offset",
   properties: "an object",
+  flags: "an object of variant names",
 } satisfies Record<typeof KEYS[number], string>;
 
 const isObject = (v: unknown): v is Record<string, unknown> =>
@@ -73,6 +76,7 @@ const OK: Record<typeof KEYS[number], (v: unknown) => boolean> = {
   user_id: (v) => v === null || text(v),
   at: instant,
   properties: isObject,
+  flags: (v) => isObject(v) && Object.values(v).every((name) => typeof name === "string" && name.length > 0),
 };
 
 /** What is wrong with the body around the events, or undefined. */
@@ -85,12 +89,13 @@ export function batchFault(body: unknown, max = Infinity): string | undefined {
 
 /** The first thing wrong with one event, named from `at` (`batch[3]`), or
  * undefined. */
-export function fault(raw: unknown, at: string): string | undefined {
+export function fault(raw: unknown, at: string, audit = false): string | undefined {
   if (!isObject(raw)) return `${at} must be an object`;
   const extra = Object.keys(raw).find((k) => !(KEYS as readonly string[]).includes(k));
   if (extra !== undefined) return `${at}.${extra} is not a field of an event`;
-  const bad = KEYS.find((key) => !(key in raw) || !OK[key](raw[key]));
+  const bad = KEYS.find((key) => key === "flags" && !(key in raw) ? false : !OK[key](raw[key]));
   if (bad !== undefined) return `${at}.${bad} must be ${MUST[bad]}`;
+  if (!audit && raw.type === "track" && raw.name === "flag_override") return `${at}.name is reserved for operator changes`;
 }
 
 /** The batch's events, or an Error naming the first thing wrong with it. */

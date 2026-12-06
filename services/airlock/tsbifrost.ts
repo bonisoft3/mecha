@@ -1,3 +1,4 @@
+import { MissingEnvironmentVariable } from "./expand.ts";
 import { whiteBackgroundBase64 } from "./white-background.ts";
 import {
   type AiBackendTier,
@@ -112,6 +113,13 @@ export function deploymentModels(configText: string, env: Record<string, string 
   return { target: aiTable(section, env), config: section.ai };
 }
 
+// The upstream model occupies one Gemini URL segment or a Workers AI model path.
+function validImageModelId(provider: AiModelSpec["provider"], model: string): boolean {
+  const segments = model.split("/");
+  if (provider === "google" && segments.length !== 1) return false;
+  return segments.every(part => /^[@a-zA-Z0-9_-][a-zA-Z0-9._@-]*$/.test(part));
+}
+
 export function createTsBifrost(opts: TsBifrostOptions): (req: Request) => Promise<Response> {
   const env = opts.env ?? (typeof Deno !== "undefined" ? Deno.env.toObject() : {});
   const target = opts.target;
@@ -223,10 +231,31 @@ export function createTsBifrost(opts: TsBifrostOptions): (req: Request) => Promi
       if (typeof prompt !== "string" || prompt.trim() === "") {
         return json(400, { error: "prompt string is required" });
       }
-      const spec = resolveCallSpec(config, target, "image", tier, env);
+      const tierSpec = config.models?.image?.[tier];
+      const routes = typeof tierSpec === "object" && "requestRoute" in tierSpec && tierSpec.requestRoute ? tierSpec.routes : undefined;
+      let selected;
+      if (body.route !== undefined) {
+        if (typeof body.route !== "string" || !routes || !Object.hasOwn(routes, body.route)) {
+          return json(400, { error: "image route is not available for this tier" });
+        }
+        selected = routes[body.route];
+      }
+      let spec: AiModelSpec;
+      try {
+        spec = resolveCallSpec(config, target, "image", tier, env, selected);
+      } catch (error) {
+        if (routes && error instanceof MissingEnvironmentVariable) return json(422, { error: error.message });
+        throw error;
+      }
+      if (body.provider !== undefined && body.provider !== spec.provider) {
+        return json(400, { error: `image tier ${tier} uses ${spec.provider}, which differs from the requested provider` });
+      }
       const model = typeof body.model === "string" && body.model !== "" && body.model !== "auto"
         ? body.model
         : spec.model;
+      if ((spec.provider === "google" || spec.provider === "cloudflare") && !validImageModelId(spec.provider, model)) {
+        return json(400, { error: "invalid image model ID for the provider" });
+      }
       const extra = layered(spec, model, requested);
       const size = typeof body.size === "string" && body.size !== "" ? body.size : (spec.size ?? "256x256");
       const steps = typeof body.steps === "number" ? body.steps : (spec.steps ?? 1);

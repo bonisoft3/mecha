@@ -44,7 +44,7 @@ export interface IsolateBinding {
 /** An effect as the dispatcher holds it: its declaration and handler. */
 export interface EdgeHandler {
   declaration: Effect
-  issue(input: unknown, sink: EdgeSink, secrets: Record<string, string>): Promise<unknown> | unknown
+  issue(input: unknown, sink: EdgeSink, secrets: Record<string, string>, flags: Record<string, unknown>): Promise<unknown> | unknown
   reconcile?(input: unknown, sink: EdgeSink, secrets: Record<string, string>): Promise<unknown> | unknown
 }
 
@@ -178,6 +178,7 @@ function jsonAnswer(call: 'issue' | 'reconcile', answer: Answer): Answer {
 }
 
 export interface PerformConfig {
+  flags?: () => Promise<Record<string, unknown>>
   /** The deployment's models, its section's `ai`. */
   ai?: AiDeploymentConfig
   env?: Record<string, unknown>
@@ -355,7 +356,8 @@ export async function performEffect(spec: EdgeEffect, run: { key: string; entere
     const known = checkAnswer('reconcile', await closing(reconciling, `effect ${effect.handler}: reconcile`, () => spec.reconcile!(input, reconcileSink, secrets)))
     if (!('absent' in known)) return outcome(effect, await stow('reconcile', known), true)
   }
-  const ans = await stow('issue', checkAnswer('issue', await closing(issuing, `effect ${effect.handler}: issue`, () => spec.issue(input, sink, secrets))))
+  const flags = cfg.flags ? await cfg.flags() : {}
+  const ans = await stow('issue', checkAnswer('issue', await closing(issuing, `effect ${effect.handler}: issue`, () => spec.issue(input, sink, secrets, flags))))
   if ('failed' in ans) log(`airlock effect ${key} returned failed on attempt ${entered}: ${JSON.stringify(ans.failed)}`)
   return outcome(effect, ans, false)
 }
@@ -374,6 +376,7 @@ function sealKeysOf(strings: Record<string, string | undefined>): Promise<SealKe
 
 /** The cluster object's side of the protocol, as the dispatcher reaches it. */
 export interface ClusterRuns {
+  effectFlags?(): Promise<Record<string, unknown>>
   effectClaim(key: string, token: string, claimant: string, keyedRoutes?: string): Promise<ClaimedRun | null>
   effectAnswer(key: string, entered: number, answer: RunAnswer): Promise<void>
 }
@@ -425,7 +428,7 @@ export async function dispatchRun(cluster: ClusterRuns, effects: EdgeEffects, ru
     const handler = effects[claimed.effect] ?? die(`${run.key}: effect ${claimed.effect} is not in this dispatcher's effects.json`)
     const target = edgeTarget(deployment, claimed.effect, bridges, extractEnv(cfg.env).strings)
     // The deployment's models, its section's `ai`, as its sinks are its section's.
-    answer = { outcome: await performEffect({ ...handler, target }, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, { ...cfg, ai: deployment.section.ai as AiDeploymentConfig | undefined }) }
+    answer = { outcome: await performEffect({ ...handler, target }, { key: run.key, entered, at: claimed.at, row: claimed.row, sealed: claimed.sealed }, claimed.input, { ...cfg, flags: deployment.section.flags === undefined ? undefined : () => reaching(() => cluster.effectFlags?.() ?? die('flag-enabled deployment needs effectFlags'), backoff, claimed.until, cfg.now), ai: deployment.section.ai as AiDeploymentConfig | undefined }) }
   } catch (e) {
     answer = { error: e instanceof Error ? e.message : String(e) }
   }

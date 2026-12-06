@@ -478,20 +478,17 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 	image?: {for t in ["device", "cheap", "heavy"] {(t)?: #AiModelSpec | (string & !="")}}
 }
 
-// A deployment's choice among declared models: the edge's dispatcher reads
-// `secret` from its environment before each call and calls the route it
-// names, refusing an unset or undeclared one (services/airlock/ai-models.ts).
-// Only the edge's airlock reads its environment per call, so only cloudflare
-// routes; a stack's environment is fixed when it starts.
+// A secret routes every call on its tier. An image request can select a
+// declared route on a tier with requestRoute, which names its default.
 #AiRouted: close({
-	secret: =~"^[A-Z][A-Z0-9_]*$"
+	({secret: =~"^[A-Z][A-Z0-9_]*$"} | {requestRoute: =~"^[a-z][a-z0-9-]*$"})
 	routes: {[=~"^[a-z][a-z0-9-]*$"]: #AiModelSpec | (string & !="")}
 })
 
 #AiEdgeOverrides: {
 	text?: {
 		device?: #AiModelSpec | (string & !="")
-		for t in ["cheap", "heavy"] {(t)?: #AiModelSpec | (string & !="") | #AiRouted}
+		for t in ["cheap", "heavy"] {(t)?: #AiModelSpec | (string & !="") | (#AiRouted & {requestRoute?: _|_})}
 	}
 	image?: {
 		device?: #AiModelSpec | (string & !="")
@@ -650,6 +647,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// `roles`, before them, so a migration may grant a role it creates.
 		reconcile: [=~"^[a-z][a-z0-9_]*$"]: string & !=""
 		// Materialized JSON, one <name>.json per vetted pgroll value, relative to the app.
+		reconcileFiles?: [=~"^[a-z][a-z0-9_.-]*$"]: string & !=""
 		pgrollDir?: string & !=""
 		// `replay`: the stream reads a redelivered record at /<name>/replay,
 		// which durable retry sends back there.
@@ -743,7 +741,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// deployment's section of config.json (meta.config), whose dev section,
 		// where mecha writes it, turns on these. A provider signs a person in,
 		// so it presupposes `auth`.
-		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool}
+		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool, flags?: bool}
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
@@ -1160,14 +1158,17 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				// Permissions are reconciled even when no ledger migration is due.
 				if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {
 					migrate: X._image & {
-						if X.state.pgrollDir != _|_ {
-							srcs: globs: [for n, _ in X.state.pgroll {"\(X.state.pgrollDir)/\(n).json"}]
-						}
+						let sources = [
+							if X.state.pgrollDir != _|_ for n, _ in X.state.pgroll {{srcs: ["\(X.state.pgrollDir)/\(n).json"], dst: "\(#PgRollDir)/\(n).json"}},
+							if X.state.reconcileFiles != _|_ for filename, source in X.state.reconcileFiles {{srcs: [source], dst: "\(#PgRollDir)/\(filename)"}},
+						]
+						if len(sources) > 0 {srcs: globs: [for f in sources {f.srcs[0]}]}
 						"process-compose": activate: "mise x --"
 						entrypoint: {
 							shell: "nu"
 							do:    #"let os = (match $nu.os-info.name { 'macos' => 'macos', 'windows' => 'windows', _ => 'linux' }); let dir = (if (($env.PRONTO_REPLAY_PGROLL_DIR? | default '') != '') { $env.PRONTO_REPLAY_PGROLL_DIR } else if ('\#(#PgRollDir)' | path exists) { '\#(#PgRollDir)' } else { let d = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join 'pgroll'); rm -rf $d; mkdir $d; let m = (open .bayt/bayt.migrate.json | get dockerfile); ($m | get -o copy | default []) | each {|c| cp ($c.srcs.0) ($d | path join ($c.dst | path basename)) } | ignore; ($m | get -o epilogue | default []) | each {|e| let lines = ($e | lines); if ($lines.0 | str starts-with "COPY <<'PGROLL' /tmp/") { let name = ($lines.0 | parse "COPY <<'PGROLL' /tmp/{name}.parts" | get 0.name); ($lines | skip 1 | take while {|l| $l != "PGROLL" } | str join "" | decode base64) | save --raw -f ($d | path join $name) } else if ($lines.0 | str starts-with "COPY <<'PGROLL' /pgroll/") { let name = ($lines.0 | parse "COPY <<'PGROLL' /pgroll/{name}" | get 0.name); $lines.1 | save --raw -f ($d | path join $name) } else if ($lines.0 | str starts-with "COPY <<'RECONCILE' /pgroll/") { let name = ($lines.0 | parse "COPY <<'RECONCILE' /pgroll/{name}" | get 0.name); ($lines | skip 1 | drop 1 | str join "\n") | save --raw -f ($d | path join $name) } } | ignore; $d }); let script = (if (($env.PRONTO_MIGRATE_SH? | default '') != '') { $env.PRONTO_MIGRATE_SH } else if ('services/migrate/migrate.nu' | path exists) { 'services/migrate/migrate.nu' } else if ('/migrate.sh' | path exists) and ($os != 'windows') { '/migrate.sh' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/migrate/migrate.nu') }); if ($script | str ends-with '.nu') { ^nu $script $dir \#(grammar.#Baseline) } else { ^bash $script $dir \#(grammar.#Baseline) }"#
 							env: {
+								if X.state.reconcileFiles["flags.config"] != _|_ {PRONTO_DEPLOYMENT: "dev"}
 								DATABASE_URL: ["postgres://${POSTGRES_USER:-postgres}:${POSTGRES_PASSWORD:-postgres}@", {peer: "database", port: "pg"}, "/${POSTGRES_DB:-\(X.meta.app)}?sslmode=disable"]
 								// The schedule step is initdb's alone, so a volume older
 								// than the cluster's first schedule lacks its table.
@@ -1186,9 +1187,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							cmd:        [#PgRollDir, grammar.#Baseline]
 							// Docker's heredoc parser limits each input line to 64 KiB.
 							// Base64 keeps each chunk ASCII and preserves the vetted JSON.
-							if X.state.pgrollDir != _|_ {
-								copy: [for n, _ in X.state.pgroll {srcs: ["\(X.state.pgrollDir)/\(n).json"], dst: "\(#PgRollDir)/\(n).json"}]
-							}
+							if len(sources) > 0 {copy: sources}
 							epilogue: list.Concat([[if X.state.pgrollDir == _|_ for n, m in X.state.pgroll {
 								let jsonText = json.Marshal(m)
 								if len(jsonText) <= 8192 {
@@ -1331,7 +1330,12 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								ELECTRIC_URL:    {peer: "electric", port: "http", prefix: "http://"}
 								ELECTRIC_SECRET: "${ELECTRIC_SECRET:-\(_devElectricSecret)}"
 							}
-							if X.capabilities.admin != _|_ {ADMIN_POLICY: json.Marshal(X.capabilities.admin)}
+							if X.capabilities.admin != _|_ {
+								ADMIN_POLICY: json.Marshal(X.capabilities.admin)
+								if X.capabilities.admin.flags != _|_ if X.capabilities.admin.flags {
+									AUTH_EVENTS_URL: {peer: "lake", port: "http", prefix: "http://"}
+								}
+							}
 							if X.capabilities.recovery != _|_ {
 								AUTH_RECOVERY_DELAY_S:  "\(X.capabilities.recovery.delaySeconds)"
 								AUTH_RECOVERY_CODES:    "\(X.capabilities.recovery.codes)"

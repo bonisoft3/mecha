@@ -880,17 +880,23 @@ Deno.test('claims and answers wait behind the online path, and an answer re-arms
 // settled unknown for nothing.
 Deno.test("the dispatcher retries reaching the object on what Cloudflare marks retryable, and on nothing else", async () => {
   const transient = () => Object.assign(new Error('Durable Object reset because its code was updated'), { retryable: true })
-  let claims = 0
+  let claims = 0, flagReads = 0
   const answers: unknown[] = []
   const cluster = {
     effectClaim: async () => {
       if (++claims < 3) throw transient()
       return { effect: 'e', input: {}, row: {}, entered: 1, at: '2026-11-27T10:00:00.000Z', until: Infinity }
     },
+    effectFlags: async () => {
+      if (++flagReads === 1) throw transient()
+      return { active: true }
+    },
     effectAnswer: async (_k: string, _n: number, a: unknown) => { answers.push(a) },
   }
-  assert.equal(await dispatchRun(cluster, { e: draft(3, () => ({ done: { ok: true } })) }, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1 }), 'answered')
+  assert.equal(await dispatchRun(cluster, { e: draft(3, (_input, _sink, _secrets, flags) => ({ done: { ok: flags.active } })) }, { key: 'e:d1', token: '1:0' }, { ...DRAFTING, section: { flags: { active: 'on' } } }, {}, { rpcBackoffMs: 1 }), 'answered')
   assert.equal(claims, 3)
+  assert.equal(flagReads, 2)
+  assert.deepEqual((answers[0] as { outcome: { data: unknown } }).outcome.data, { ok: true })
   assert.equal(answers.length, 1)
   let refused = 0
   const refusing = { ...cluster, effectClaim: async () => { refused++; throw new Error('the data directory is loading') } }

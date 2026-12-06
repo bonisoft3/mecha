@@ -19,6 +19,8 @@ import {
   ceremonyOrigins,
   doorOrigin,
   createHandler,
+  coreFor,
+  type AuthHandlerOptions,
   handler,
   issueUserToken,
   links,
@@ -2490,6 +2492,91 @@ Deno.test({
       await sql`drop table admin_conv_member`;
       await sql`delete from airlock.external_effect_ledger where effect like 'conversion-%'`;
       await sql`drop table conversion`;
+    }
+  },
+});
+
+Deno.test({
+  name: "an operator's flag change survives a lost audit delivery and clearing uses the deployment default",
+  ...opts,
+  async fn() {
+    await sql`create table admin_flag_member (group_id text, user_id uuid, primary key (group_id,user_id))`;
+    await sql`create schema pronto_flags`;
+    try {
+      await sql`create table pronto_flags.definitions (key text primary key, definition jsonb, deployment_default text, override_variant text, value_overrides jsonb not null default '{}', changed_at timestamptz)`;
+      await sql`create table pronto_flags.pending_events (id uuid primary key, event jsonb)`;
+      await sql`insert into pronto_flags.definitions values ('banner', '{"defaultVariant":"a","variants":{"a":true,"b":false}}','b',null,'{}',now())`;
+      const a = await account();
+      await sql`insert into mecha_auth.identity_link (provider,issuer,sub,user_id,email)
+        values ('email','https://id.example.test',${crypto.randomUUID()},${a.user.id},'operator@example.test')`;
+      const jar = await standing(a);
+      const events: Record<string, unknown>[] = [];
+      let available = false;
+      const options: AuthHandlerOptions = {
+        admin: { emails: ["operator@example.test"], membership: { table: "admin_flag_member", ...memberColumns }, flags: true },
+        providers: adminProviders,
+        eventsUrl: "http://lake.internal:8700",
+        fetcher: async (url, init) => {
+          assertEquals(String(url), "http://lake.internal:8700/audit");
+          // A slow audit sink leaves pending receipts available to other transactions.
+          await sql`select id from pronto_flags.pending_events for update nowait`;
+          if (!available) return new Response(null, { status: 503 });
+          events.push(JSON.parse(String(init?.body)));
+          return new Response(null, { status: 200 });
+        },
+      };
+      const serve = createHandler(options);
+      const flip = (variant: string | null) => atAdmin(serve, "/flags", { key: "banner", variant }, jar);
+      assertEquals((await atAdmin(serve, "/flags", { key: "banner", variant: "a" }, {})).status, 401);
+      assertEquals((await flip("missing")).status, 400);
+      const saved = await flip("a");
+      assertEquals(saved.status, 200);
+      assertEquals((await saved.json()).rows, [{
+        key: "banner", declared: "a", deployment_default: "b", override_variant: "a", declared_values: { a: true, b: false }, value_overrides: {}, variants: ["a", "b"],
+      }]);
+      const worker = coreFor(options);
+      await assertRejects(() => worker.drainFlagEvents(), Error, "flag audit delivery returned 503");
+      assertEquals((await flip("a")).status, 200);
+      available = true;
+      await worker.drainFlagEvents();
+      assertEquals(events.length, 1);
+      const cleared = await flip(null);
+      assertEquals((await cleared.json()).rows[0].override_variant, null);
+      await worker.drainFlagEvents();
+      assertEquals(events.map(e => e.properties), [
+        { flag: "banner", from: "b", to: "a", override: "a", operator: a.user.id },
+        { flag: "banner", from: "a", to: "b", override: null, operator: a.user.id },
+      ]);
+      const edit = (value: unknown) => atAdmin(serve, "/flags", { key: "banner", variant: "a", value }, jar);
+      assertEquals((await edit("invalid")).status, 400);
+      // Saving an untouched form must let the next release change this value.
+      assertEquals((await (await edit(true)).json()).rows[0].value_overrides, {});
+      const edited = (await (await edit(false)).json()).rows[0];
+      assertEquals(edited.value_overrides, { a: false });
+      assertEquals(edited.override_variant, null);
+      assertEquals((await edit(false)).status, 200);
+      await worker.drainFlagEvents();
+      assertEquals((await (await edit(null)).json()).rows[0].value_overrides, {});
+      await worker.drainFlagEvents();
+      assertEquals(events.slice(2).map(e => e.properties), [
+        { flag: "banner", variant: "a", from: true, to: false, cleared: false, operator: a.user.id },
+        { flag: "banner", variant: "a", from: false, to: true, cleared: true, operator: a.user.id },
+      ]);
+      const large = "é".repeat(3_000_000);
+      const largeJson = JSON.stringify(large);
+      const bytes = new TextEncoder().encode(largeJson);
+      const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", bytes));
+      const digest = { sha256: Array.from(hash, b => b.toString(16).padStart(2, "0")).join(""), bytes: bytes.length };
+      await sql`update pronto_flags.definitions set definition = jsonb_set(definition, '{variants}', '{"a":"release","b":"other"}')`;
+      assertEquals((await edit(large)).status, 200);
+      await worker.drainFlagEvents();
+      assertEquals(events.at(-1)!.properties, { flag: "banner", variant: "a", from: "release", to_digest: digest, cleared: false, operator: a.user.id });
+      assertEquals((await edit(null)).status, 200);
+      await worker.drainFlagEvents();
+      assertEquals(events.at(-1)!.properties, { flag: "banner", variant: "a", from_digest: digest, to: "release", cleared: true, operator: a.user.id });
+    } finally {
+      await sql`drop schema pronto_flags cascade`;
+      await sql`drop table admin_flag_member`;
     }
   },
 });

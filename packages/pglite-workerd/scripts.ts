@@ -139,7 +139,7 @@ export async function recordScripts(db: PGlite, scripts: Script[]): Promise<void
  * recorded; their names. The order is the release's, the one a directory is
  * built in (pronto's bundle/edge-scripts.ts): its files, then its pgroll set.
  * Every recorded script is checked first, so a refusal moves nothing. */
-export async function applyScripts(db: PGlite, scripts: Script[], log: (line: string) => void = console.log): Promise<string[]> {
+export async function applyScripts(db: PGlite, scripts: Script[], log: (line: string) => void = console.log, beforeApply?: () => Promise<void>): Promise<string[]> {
   const present = await db.query<{ ok: boolean }>("SELECT to_regclass('public._pronto_migrations') IS NOT NULL AS ok")
   if (!present.rows[0].ok) throw new NoLedger()
   // An appliance's archive carries the ledger without digests: its scripts
@@ -160,10 +160,13 @@ export async function applyScripts(db: PGlite, scripts: Script[], log: (line: st
       if (!recorded.has(script.name) && !isFileScript(script.name) && script.name < latest) throw new OutOfOrderScript(script.name, latest)
     }
   }
-  const applied: string[] = []
-  for (const script of owed) {
-    if (recorded.has(script.name)) continue
+  const pending = owed.filter(script => !recorded.has(script.name)).map(script => {
     if (script.sql === null) throw new UnrunnableScript(script.name, 'an operation')
+    return { name: script.name, sql: script.sql }
+  })
+  await beforeApply?.()
+  const applied: string[] = []
+  for (const script of pending) {
     await db.exec(browserTier(script.sql))
     await record(db, script)
     log(`applied ${script.name}`)

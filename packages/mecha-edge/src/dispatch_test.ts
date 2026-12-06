@@ -26,6 +26,17 @@ const judge: EdgeEffect['issue'] = async (input, sink) => {
   return res.status === 200 ? { done: res.body } : { failed: { status: res.status, reason: res.body } }
 }
 
+Deno.test('the edge re-evaluates flags before each issue of the same frozen input', async () => {
+  let enabled = false
+  const plan = acquire((input, _sink, _secrets, flags) => flags.acquire ? { done: input } : { failed: 'paused' })
+  const placed = { env: {}, log: () => {}, flags: () => Promise.resolve({ acquire: enabled }) }
+  const input = { id: 'r1' }
+  const run = (entered: number) => performEffect(plan, { key: 'acquire:r1', entered, at: AT }, input, placed)
+  assert.equal((await run(1)).kind, 'failed')
+  enabled = true
+  assert.equal((await run(2)).kind, 'done')
+})
+
 // A bridge on cloudflare is its container's Durable Object: the sink's call
 // goes to the binding's stub under the bridge's name, on the port the stub's
 // class holds, with the same headers every sink gets, and the stub's answer

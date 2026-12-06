@@ -104,6 +104,16 @@ Deno.test("a refusal from the sink is the handler's failed answer; reconcile may
   assertEquals(nothing.calls[0].path, "/v1/charges?key=charge%3Ap2");
 });
 
+Deno.test("the handler decides from the flags supplied for each attempt of the same input", async () => {
+  const h = await Handler.admit("charge", await file(
+    'export const issue = (input, sink, secrets, flags) => flags.charge ? {done: input.id} : {failed: "paused"};',
+  ), idempotent);
+  const { transport } = recording(() => { throw new Error("unexpected sink call"); });
+  const attempt = (charge: boolean) => h.call("issue", { id: 7 }, "charge:7", transport, {}, {}, { flags: { charge } });
+  assertEquals(await attempt(false), { failed: "paused" });
+  assertEquals(await attempt(true), { done: 7 });
+});
+
 Deno.test("a handler exports issue, reconcile where its sink reconciles, and nothing else", async () => {
   const issueOnly = await file(`export const issue = async () => ({ done: 1 });`);
   await Handler.admit("charge", issueOnly, idempotent);

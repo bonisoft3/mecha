@@ -126,6 +126,7 @@ export interface MechaClientConfig {
   /** Bearer token supplier for authed clusters; omit for pre-auth stacks. */
   token?: () => string | null
   /** Injected fetch for tests. */
+  onShapeConnection?: (table: string, online: boolean) => void
   fetcher?: typeof fetch
   /** Drop queued transactions older than this many ms (default 7 days). */
   maxTransactionAgeMs?: number
@@ -593,7 +594,17 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     const getKey = (item: any) => item[t.key]
     const onDemand = t.sync === "on-demand"
     const scheduleShape = subsetScheduler(1)
-    const fetchShape = (input: RequestInfo | URL, init: RequestInit | undefined, signal: AbortSignal) => subsetFetch(input, init, signal)
+    const fetchShape = (input: RequestInfo | URL, init: RequestInit | undefined, signal: AbortSignal) => {
+      const response = subsetFetch(input, init, signal)
+      if (!config.onShapeConnection) return response
+      return response.then(res => {
+        config.onShapeConnection!(t.table, res.ok)
+        return res
+      }, error => {
+        if (!signal.aborted && !init?.signal?.aborted) config.onShapeConnection!(t.table, false)
+        throw error
+      })
+    }
     const shapeId = t.id
     const shapeOptions = {
         url: `${electricUrl}/v1/shape`,

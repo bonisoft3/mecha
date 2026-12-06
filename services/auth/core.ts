@@ -41,6 +41,7 @@ export type AdminPolicy = {
   membership: { table: string; group: string; user: string };
   /** The program declares conversions, so Admin reads its `conversion` table. */
   conversions?: boolean;
+  flags?: boolean;
 };
 export const ADMIN_GROUP = "pronto/app/admin";
 /** The longest window Admin reads, in days. */
@@ -125,6 +126,8 @@ export type AuthCoreConfig = {
   nativeSchemes: readonly string[];
   fetcher?: typeof fetch;
   admin?: AdminPolicy;
+  armFlagAudit?: () => Promise<void>;
+  publishFlagEvent?: (event: Row) => Promise<void>;
   recovery?: RecoveryConfig;
   log?: (line: string) => void;
 };
@@ -1519,6 +1522,7 @@ export function authCore(cfg: AuthCoreConfig) {
     !admin.membership || Object.values(admin.membership).length !== 3 ||
     ![admin.membership.table, admin.membership.group, admin.membership.user].every((name) => typeof name === "string" && /^[a-z_][a-z0-9_]*$/.test(name)) ||
     admin.membership.group === admin.membership.user ||
+    (admin.flags !== undefined && typeof admin.flags !== "boolean") ||
     (admin.conversions !== undefined && typeof admin.conversions !== "boolean"))) throw new Error("invalid Admin policy");
 
   const adminEmails = JSON.stringify(admin?.emails.map((email) => email.toLowerCase()) ?? []);
@@ -1593,6 +1597,87 @@ export function authCore(cfg: AuthCoreConfig) {
       ...window,
       rows: rows.map((r) => ({ day: r.day, name: r.name, destination: r.destination, status: r.status, count: r.count })),
     });
+  }
+
+  async function drainFlagEvents() {
+    if (!admin?.flags) return;
+    const publish = cfg.publishFlagEvent;
+    if (!publish) throw new Error("flag audit delivery is missing");
+    // Delivery is at least once. Readers deduplicate the committed message id.
+    for (const pending of await db.query("select id, event from pronto_flags.pending_events order by id")) {
+      await publish(pending.event as Row);
+      await db.query("delete from pronto_flags.pending_events where id = $1", [pending.id]);
+    }
+  }
+
+  async function adminFlags(req: Request): Promise<Response> {
+    const op = await operator(req);
+    if (op instanceof Response) return op;
+    if (!admin?.flags) return json(200, { rows: [] });
+    const body = await readBody(req);
+    if (!body) return jsonError(400, "expected a JSON object");
+    if (Object.keys(body).length > 0) {
+      const { key, variant, value } = body;
+      const editValue = Object.hasOwn(body, "value");
+      if (typeof key !== "string" || Object.keys(body).length !== (editValue ? 3 : 2) ||
+          (typeof variant !== "string" && (editValue || variant !== null))) {
+        return jsonError(400, editValue
+          ? "expected key, a variant name, and its value or null to clear"
+          : "expected key and a variant name or null to clear the selection");
+      }
+      const refusal = await db.tx(async (q) => {
+        const [row] = await q(`select deployment_default, override_variant,
+          definition->'variants' ? $2::text as valid,
+          definition->'variants'->$2::text as declared_value, value_overrides->$2::text as saved_value,
+          jsonb_typeof(definition->'variants'->$2::text) = jsonb_typeof($3::text::jsonb) as compatible from pronto_flags.definitions where key = $1 for update`, [key, variant, JSON.stringify(value ?? null)]);
+        if (!row) return jsonError(404, "unknown flag");
+        if (variant !== null && !row.valid) return jsonError(400, "unknown variant");
+        let change;
+        if (editValue) {
+          if (value !== null && !row.compatible) return jsonError(400, "value must match the declared variant type");
+          const updated = await q(`update pronto_flags.definitions set value_overrides =
+            case when $3::text::jsonb = 'null' then value_overrides - $2::text
+              else value_overrides || jsonb_build_object($2::text, $3::text::jsonb) end,
+            changed_at = transaction_timestamp() where key = $1
+            and case when $3::text::jsonb = 'null' then value_overrides ? $2::text
+              else coalesce(value_overrides->$2::text, definition->'variants'->$2::text) is distinct from $3::text::jsonb end
+            returning key`,
+            [key, variant, JSON.stringify(value)]);
+          if (!updated.length) return;
+          change = { variant, from: row.saved_value ?? row.declared_value, to: value ?? row.declared_value, cleared: value === null };
+        } else {
+          if (row.override_variant === variant) return;
+          await q("update pronto_flags.definitions set override_variant = $2, changed_at = transaction_timestamp() where key = $1", [key, variant]);
+          change = { from: row.override_variant ?? row.deployment_default, to: variant ?? row.deployment_default, override: variant };
+        }
+        const event = {
+          message_id: crypto.randomUUID(), type: "track", name: "flag_override", anonymous_id: op.id,
+          user_id: op.id, at: new Date(now() * 1000).toISOString(),
+          properties: { flag: key, ...change, operator: op.id },
+        };
+        // One large variant must not block audit delivery for every later flip.
+        await q(`with fields as (
+            select key, value, convert_to(value::text, 'UTF8') as bytes
+            from jsonb_each(($2::text::jsonb)->'properties')
+          ), compact as (
+            select jsonb_object_agg(
+              case when octet_length(bytes) > 8192 then key || '_digest' else key end,
+              case when octet_length(bytes) > 8192 then jsonb_build_object(
+                'sha256', encode(sha256(bytes), 'hex'), 'bytes', octet_length(bytes))
+                else value end) as properties from fields
+          )
+          insert into pronto_flags.pending_events(id, event)
+          select $1, jsonb_set($2::text::jsonb, '{properties}', properties) from compact`,
+          [event.message_id, JSON.stringify(event)]);
+        await cfg.armFlagAudit?.();
+      });
+      if (refusal) return refusal;
+    }
+    const rows = await db.query(`select key, definition->>'defaultVariant' as declared, deployment_default, override_variant,
+      definition->'variants' as declared_values, value_overrides,
+      to_jsonb(array(select jsonb_object_keys(definition->'variants') order by 1)) as variants
+      from pronto_flags.definitions order by changed_at desc, key`);
+    return json(200, { rows });
   }
 
   async function stepUpCheck(req: Request): Promise<Response> {
@@ -1875,6 +1960,7 @@ export function authCore(cfg: AuthCoreConfig) {
     "POST /auth/login/start": loginStart,
     "POST /auth/login/verify": loginVerify,
     "POST /auth/admin": adminAccess,
+    "POST /auth/admin/flags": adminFlags,
     "POST /auth/admin/conversions": adminConversions,
     "POST /auth/step-up/start": stepUpStart,
     "POST /auth/step-up/check": stepUpCheck,
@@ -1909,6 +1995,8 @@ export function authCore(cfg: AuthCoreConfig) {
     links,
     tickets,
     issueUserToken,
+    drainFlagEvents,
+    hasFlagAudit: !!admin?.flags,
     subjectOf,
     /** An auth route's answer, or null for a path that is none of them. */
     route(req: Request): Promise<Response> | null {

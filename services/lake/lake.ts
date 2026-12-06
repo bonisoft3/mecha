@@ -6,7 +6,7 @@ import { type Event, EVENTS_COLUMNS } from "./event.ts";
  * reaches no extension host. */
 export const EXTENSIONS = Deno.env.get("DUCKDB_EXTENSIONS_DIR") ?? fileURLToPath(new URL("./extensions", import.meta.url));
 
-const COLUMNS = 7;
+const COLUMNS = 8;
 const literal = (text: string) => `'${text.replaceAll("'", "''")}'`;
 
 /** An in-memory DuckDB loading only the extensions installed beside this file. */
@@ -89,6 +89,7 @@ export class Lake {
     const [db, con] = await attach(catalog, data);
     try {
       await con.run(`CREATE TABLE IF NOT EXISTS lake.events (${EVENTS_COLUMNS})`);
+      await con.run("ALTER TABLE lake.events ADD COLUMN IF NOT EXISTS flags JSON");
       await present(con, data);
     } catch (e) {
       con.closeSync();
@@ -126,10 +127,10 @@ export class Lake {
   }
 
   /** One statement, so the batch commits whole or not at all. */
-  insert(events: Event[]): Promise<void> {
+  insert(events: Event[], audit = false): Promise<void> {
     const rows = events.map((_, i) => {
       const p = (k: number) => `$${i * COLUMNS + k}`;
-      return `(${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}::TIMESTAMPTZ, ${p(7)}::JSON, now())`;
+      return `(${p(1)}, ${p(2)}, ${p(3)}, ${p(4)}, ${p(5)}, ${p(6)}::TIMESTAMPTZ, ${p(7)}::JSON, ${p(8)}::JSON, now())`;
     });
     const values = events.flatMap((e) => [
       e.message_id,
@@ -139,9 +140,13 @@ export class Lake {
       e.user_id,
       e.at,
       JSON.stringify(e.properties),
+      e.flags === undefined ? null : JSON.stringify(e.flags),
     ]);
     return this.#write(async () => {
-      await this.con.run(`INSERT INTO lake.events VALUES ${rows.join(", ")}`, values);
+      const source = audit
+        ? `SELECT * FROM (VALUES ${rows.join(", ")}) AS event(message_id, type, name, anonymous_id, user_id, at_time, properties, flags, received_at) WHERE NOT EXISTS (SELECT 1 FROM lake.events seen WHERE seen.message_id = event.message_id)`
+        : `VALUES ${rows.join(", ")}`;
+      await this.con.run(`INSERT INTO lake.events (message_id, type, name, anonymous_id, user_id, "at", properties, flags, received_at) ${source}`, values);
     });
   }
 

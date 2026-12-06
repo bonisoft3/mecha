@@ -17,7 +17,7 @@ import "../compute/realm.ts";
 import { compartment } from "../compute/compartment.ts";
 
 type Module = {
-  issue: (input: unknown, sink: unknown, secrets: unknown) => unknown;
+  issue: (input: unknown, sink: unknown, secrets: unknown, flags: unknown) => unknown;
   reconcile?: (input: unknown, sink: unknown, secrets: unknown) => unknown;
 };
 let module: Module;
@@ -88,7 +88,9 @@ addEventListener("message", async (event) => {
     } else {
       const fn = module[data.call as "issue" | "reconcile"];
       if (typeof fn !== "function") throw new TypeError(`the handler exports no ${data.call} function`);
-      postMessage({ result: await fn(harden(data.input), sink(data.key, data.origin, data.at), harden(data.secrets)) });
+      const args = [harden(data.input), sink(data.key, data.origin, data.at), harden(data.secrets)] as const;
+      const result = data.call === "issue" ? await module.issue(...args, harden(data.flags)) : await module.reconcile!(...args);
+      postMessage({ result });
     }
   } catch (e) {
     postMessage({ error: e instanceof Error ? e.stack ?? e.message : String(e) });

@@ -28,6 +28,8 @@ import { createSnapshotCoordinator, NOTIFY_CHANNEL, type BatchMachine, type Comp
 import { lanes } from './lanes.ts'
 
 export interface EdgeClusterConfig {
+  armFlagAudit?: () => Promise<void>
+  publishFlagEvent?: (event: Row) => Promise<void>
   accountsOnly?: boolean
   admin?: AdminPolicy
   db: PGlite
@@ -54,6 +56,7 @@ export interface EdgeClusterConfig {
 }
 
 export interface EdgeCluster {
+  drainFlagEvents(): Promise<void>
   handle: (req: Request) => Promise<Response>
   /** A /crud/* request as the service role, for the object's own clock:
    * what the ticker writes on the container tier. Never routed. */
@@ -305,6 +308,8 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const auth = authCore({
     db: authDb,
     admin: cfg.admin,
+    publishFlagEvent: cfg.publishFlagEvent,
+    armFlagAudit: cfg.armFlagAudit,
     secret,
     rpId: (req) => cfg.rpId ?? new URL(req.url).hostname,
     origin: door,
@@ -501,6 +506,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const pendingSnapshots = { high: 0, low: 0 }
   return {
     handle,
+    drainFlagEvents: auth.drainFlagEvents,
     service,
     async serialize<T>(fn: () => Promise<T>, priority: 'high' | 'low' = 'high'): Promise<T> {
       await ensureShapes()

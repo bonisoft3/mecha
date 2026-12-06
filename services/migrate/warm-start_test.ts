@@ -69,3 +69,47 @@ for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
     }
   });
 }
+
+for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
+  pgTest(`${file} checks retained flags before advancing a migration and commits seeding once`, async () => {
+    await using server = await postgres();
+    const dir = await Deno.makeTempDir();
+    const db = new pg.Client({ connectionString: server.url });
+    await db.connect();
+    try {
+      await db.query(`CREATE SCHEMA pronto_flags;
+        CREATE TABLE flag_fixture(blocked boolean, applied int);
+        INSERT INTO flag_fixture VALUES(true, 0);
+        CREATE FUNCTION pronto_flags.seed(text,jsonb,jsonb) RETURNS void LANGUAGE plpgsql AS $$
+        BEGIN
+          IF (SELECT blocked FROM flag_fixture) THEN RAISE EXCEPTION 'conflicting override'; END IF;
+          UPDATE flag_fixture SET applied = applied + 1;
+        END $$`);
+      await Deno.writeTextFile(`${dir}/flags.document`, "{}");
+      await Deno.writeTextFile(`${dir}/flags.release`, "candidate");
+      await Deno.writeTextFile(`${dir}/flags.sql`, `SELECT pronto_flags.seed('candidate','{}','{}');
+        CREATE FUNCTION pronto_flags.candidate_value() RETURNS int LANGUAGE sql AS 'SELECT applied FROM flag_fixture';`);
+      await Deno.writeTextFile(`${dir}/01_step.json`, JSON.stringify({ operations: [{ create_table: {
+        name: "candidate_table", columns: [{ name: "id", type: "integer", pk: true, default: "pronto_flags.candidate_value()" }],
+      } }] }));
+      const run = () => new Deno.Command(command, {
+        args: [new URL(file, import.meta.url).pathname, dir, "00_initdb"],
+        env: { DATABASE_URL: `${server.url}?sslmode=disable`, REQUIRED_TABLES: "", LC_ALL: "C" },
+        stdout: "piped", stderr: "piped",
+      }).output();
+      const refused = await run();
+      assert.equal(refused.success, false);
+      assert.match(new TextDecoder().decode(refused.stderr), /conflicting override/);
+      assert.equal((await db.query("SELECT to_regclass('pgroll.migrations') AS ledger")).rows[0].ledger, null);
+      await db.query("UPDATE flag_fixture SET blocked=false");
+      const accepted = await run();
+      assert.equal(accepted.success, true, new TextDecoder().decode(accepted.stderr));
+      assert.deepEqual((await db.query("INSERT INTO candidate_table DEFAULT VALUES RETURNING id")).rows, [{ id: 1 }]);
+      assert.deepEqual((await db.query("SELECT applied,to_regclass('candidate_table') AS migrated FROM flag_fixture")).rows,
+        [{ applied: 1, migrated: "candidate_table" }]);
+    } finally {
+      await db.end();
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}

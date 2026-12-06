@@ -135,6 +135,15 @@ key is required only by a publish that carries the setting selecting it, since
 a value held on the Worker alone cannot be read back. Only cloudflare routes:
 a stack's environment is fixed when it starts.
 
+An image tier can declare `{requestRoute: "google", routes: {...}}`. The
+named route is the deployment’s default for image calls and model discovery.
+The publisher requires that provider’s credentials and carries any available
+credentials for the other declared routes. An effect can send a declared
+`route` and a `model` ID to `/v1/images/generations` on each call, including
+values resolved from server flags. A request route with missing credentials, model variables,
+or endpoint variables returns HTTP 422. An image request can also name the expected
+`provider`; the gateway refuses a mismatch before calling a provider.
+
 [Maxim's Bifrost](https://github.com/maximhq/bifrost), the Go gateway, is the
 alternative: more providers, but one more image and its configuration store,
 and nothing for the Durable Object that mecha-edge runs tsbifrost in as a

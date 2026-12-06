@@ -533,7 +533,9 @@ async function perform(a: Airlock, name: string, effect: Effect, key: string, in
       reached = true;
       if (!("absent" in known)) return outcome(effect, await stowed(known, key, a.blobs), true);
     }
-    const answer = await handler.call("issue", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin, at }) as Answer;
+    const flags = a.deployment.section.flags === undefined ? {} :
+      (await a.db.query("SELECT pronto_flags.server_values() AS flags")).rows[0].flags;
+    const answer = await handler.call("issue", input, key, a.transport, secrets, a.headers[name], { blobs: a.blobs, origin: a.origin, at, flags }) as Answer;
     return outcome(effect, await stowed(answer, key, a.blobs), false);
   } catch (e) {
     if (e instanceof BreakerOpen && !reached) {

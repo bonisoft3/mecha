@@ -498,6 +498,7 @@ const live = ELECTRIC_URL
   : null;
 
 export type AuthHandlerOptions = {
+  eventsUrl?: string;
   admin?: AdminPolicy;
   rpId?: string;
   origin?: string;
@@ -508,7 +509,7 @@ export type AuthHandlerOptions = {
   recovery?: RecoveryConfig;
 };
 
-function coreFor(opts: AuthHandlerOptions) {
+export function coreFor(opts: AuthHandlerOptions) {
   const rpId = opts.rpId ?? RP_ID;
   const configured = opts.origin !== undefined ? admittedOrigin(rpId, opts.origin) : ORIGIN;
   const android = opts.androidApkKeyHashes !== undefined ? androidOrigins(opts.androidApkKeyHashes) : ANDROID_ORIGINS;
@@ -525,6 +526,13 @@ function coreFor(opts: AuthHandlerOptions) {
     : ENV_RECOVERY;
   return authCore({
     db: authDb,
+    publishFlagEvent: async (event) => {
+      const response = await (opts.fetcher ?? fetch)(new URL("/audit", opts.eventsUrl ?? required("AUTH_EVENTS_URL")), {
+        method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify(event),
+      });
+      if (!response.ok) throw new Error(`flag audit delivery returned ${response.status}`);
+      await response.body?.cancel();
+    },
     admin: opts.admin ?? (Deno.env.get("ADMIN_POLICY") ? JSON.parse(Deno.env.get("ADMIN_POLICY")!) : undefined),
     secret: JWT_SECRET,
     rpId: () => rpId,
@@ -581,5 +589,13 @@ export const handler = createHandler();
 
 if (import.meta.main) {
   await migrate();
+  if (core.hasFlagAudit) {
+    const deliver = async () => {
+      try { await core.drainFlagEvents(); }
+      catch (error) { console.error("flag audit delivery will retry", error); }
+      setTimeout(deliver, 30_000);
+    };
+    void deliver();
+  }
   Deno.serve({ hostname: Deno.env.get("SAYT_PLATFORM") === "host" ? "127.0.0.1" : "0.0.0.0", port: Number(Deno.env.get("PORT") || 9999) }, handler);
 }

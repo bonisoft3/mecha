@@ -46,6 +46,10 @@ DO $$ BEGIN
 END $$;
 SQL
 
+if [ -f "$dir/flags.document" ]; then
+	(cd "$dir" && ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file=flags.sql)
+fi
+
 # Databases beside this one (the cluster's `databases`), each statement on its
 # own: CREATE DATABASE runs in no transaction, so the bounds the other steps
 # set LOCAL hold for the session here.
@@ -107,8 +111,15 @@ done
 # Permissions follow the current declaration, outside the immutable ledger.
 # Suppress inferred migrations so restating them does not alter pgroll history.
 for file in "$dir"/*.sql; do
+	[[ $(basename "$file") == flags.sql && -f "$dir/flags.document" ]] && continue
 	case "$(basename "$file")" in roles.sql | databases.sql) continue ;; esac
-	ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$file"
+	(
+		if [[ $(basename "$file") == flags.sql && -f "$dir/flags.release" ]]; then
+			cd "$dir"
+			file=flags.sql
+		fi
+		ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$file"
+	)
 done
 
 # PostgREST serves from a schema cache it reads once: a reader already running

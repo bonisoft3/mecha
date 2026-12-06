@@ -27,20 +27,21 @@ export type HostStep = (name: string, json: string) => string
 /** What pgl_step calls: the machine by name, its answer as JSON text, or a
  * failure after '!', the one way back into PostgreSQL's frames that keeps
  * their cleanup (modules/pgl_step/pgl_step.c raises it). */
-export function hostStep(machines: EdgeMachines, functions: EdgeFunctions = {}): HostStep {
+export function hostStep(machines: EdgeMachines, functions: EdgeFunctions = {}, flags?: EdgeMachine): HostStep {
   return (name, json) => {
     const [table, key, kind] = name.startsWith('fn:') ? [functions, name.slice(3), 'function'] : [machines, name, 'machine']
-    if (!Object.hasOwn(table, key)) return `!pgl_step: no ${kind} ${key}`
+    const step = name === 'flags:resolve' ? flags : Object.hasOwn(table, key) ? table[key] : undefined
+    if (!step) return `!pgl_step: no ${kind} ${key}`
     try {
-      return JSON.stringify(table[key].execute(JSON.parse(json)))
+      return JSON.stringify(step.execute(JSON.parse(json)))
     } catch (e) {
       return `!${e instanceof Error ? e.message : String(e)}`
     }
   }
 }
 
-export function installHostStep(machines: EdgeMachines, functions: EdgeFunctions = {}) {
-  ;(globalThis as { __pgliteStep?: HostStep }).__pgliteStep = hostStep(machines, functions)
+export function installHostStep(machines: EdgeMachines, functions: EdgeFunctions = {}, flags?: EdgeMachine) {
+  ;(globalThis as { __pgliteStep?: HostStep }).__pgliteStep = hostStep(machines, functions, flags)
 }
 
 const NAME = /^[a-z][a-z0-9_]{0,30}$/
@@ -57,9 +58,9 @@ export class ProtocolMismatch extends Error {
  * it. A machine the migrations do not declare has no schema to hold one. A
  * machine that declares its protocol is held to the one its schema was built
  * under before anything is created, so a refusal moves nothing. */
-export async function installEngines(db: PGlite, machines: Record<string, Pick<EdgeMachine, 'protocol'>>, functions: string[] = []): Promise<void> {
+export async function installEngines(db: PGlite, machines: Record<string, Pick<EdgeMachine, 'protocol'>>, functions: string[] = [], flags = false): Promise<void> {
   const declared = Object.entries(machines)
-  if (declared.length === 0 && functions.length === 0) return
+  if (declared.length === 0 && functions.length === 0 && !flags) return
   for (const [name, { protocol }] of declared) {
     if (!NAME.test(name)) throw new Error(`invalid machine name ${name}`)
     if (protocol === undefined) continue
@@ -76,6 +77,12 @@ export async function installEngines(db: PGlite, machines: Record<string, Pick<E
     statements.push(
       `CREATE FUNCTION public.pgl_step(name text, input jsonb) RETURNS jsonb LANGUAGE c STRICT AS '$libdir/pgl_step', 'pgl_step';`,
       `REVOKE ALL ON FUNCTION public.pgl_step(text, jsonb) FROM PUBLIC;`,
+    )
+  }
+  if (flags && !(await present('pronto_flags.evaluate(jsonb,text,text)'))) {
+    statements.push(
+      `CREATE FUNCTION pronto_flags.evaluate(doc jsonb, key text, subject text) RETURNS jsonb LANGUAGE sql AS $engine$ SELECT public.pgl_step('flags:resolve', jsonb_build_object('doc', doc, 'key', key, 'subject', subject)) $engine$;`,
+      `REVOKE ALL ON FUNCTION pronto_flags.evaluate(jsonb,text,text) FROM PUBLIC;`,
     )
   }
   for (const [name] of declared) {

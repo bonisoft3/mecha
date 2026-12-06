@@ -49,7 +49,7 @@ export function sinkPath(path: unknown): string {
 
 /** Where a run happens: the blob plane, the door's origin, and the instant the
  * ledger recorded the run as begun (sink.at), RFC 3339. */
-export type Place = { blobs?: BlobStore; origin?: string; at?: string };
+export type Place = { blobs?: BlobStore; origin?: string; at?: string; flags?: Record<string, unknown> };
 
 /** The sink's breaker is open: daprd called nothing, so this is no run. */
 export class BreakerOpen extends Error {}
@@ -211,7 +211,7 @@ export class Handler {
     });
     const run = async () => {
       await exchange(worker, { source: this.compiled, file: this.file, endowments: this.endowments }, serve);
-      return (await exchange(worker, { call: fn, input, key, secrets, origin: place.origin, at: place.at }, serve, () => (over = true))).result;
+      return (await exchange(worker, { call: fn, input, key, secrets, flags: place.flags ?? {}, origin: place.origin, at: place.at }, serve, () => (over = true))).result;
     };
     try {
       return checked(this.name, fn, await Promise.race([run(), timeout, refused]));

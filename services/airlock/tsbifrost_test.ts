@@ -10,6 +10,7 @@ import {
   PASSTHROUGH_HEADER,
   providerKey,
   providerKeyGroups,
+  optionalProviderKeys,
   resolveModelSpec,
   routedSettings,
 } from "./tsbifrost.ts";
@@ -518,7 +519,7 @@ Deno.test("providerKeyGroups names the keys every declared tier's resolved provi
   assert.deepEqual(providerKey("google", { GOOGLE_API_KEY: "g" }), "g");
 });
 
-const routedConfig: AiDeploymentConfig = {
+const routedConfig = {
   image: ["cheap", "heavy"],
   models: {
     image: {
@@ -531,7 +532,7 @@ const routedConfig: AiDeploymentConfig = {
       },
     },
   },
-};
+} satisfies AiDeploymentConfig;
 
 // Staging and production are one release: level 3 was compiled to Gemini,
 // so staging could only call Gemini or be built apart. The route is each
@@ -546,6 +547,81 @@ Deno.test("a routed tier calls the route its deployment's setting names, and no 
     () => resolveModelSpec(routedConfig, "cloudflare", "image", "heavy", { AI_IMAGE_HEAVY: "sk-secret-value" }),
     (e: Error) => /is not one of google, cloudflare/.test(e.message) && !e.message.includes("sk-secret-value"),
   );
+});
+
+Deno.test("an opted-in image tier accepts a new model ID on a declared route with that provider's credentials", async () => {
+  const google: Array<[string, string | null]> = [];
+  const cloudflare: string[] = [];
+  const heavy = routedConfig.models.image.heavy;
+  const gateway = (requestRoute?: string, key?: string) => createTsBifrost({
+    target: "cloudflare",
+    env: { GEMINI_API_KEY: key },
+    config: { models: { image: { heavy: requestRoute ? { requestRoute, routes: heavy.routes } : heavy } } },
+    fetcher: async (url, init) => {
+      google.push([String(url), new Headers(init?.headers).get("x-goog-api-key")]);
+      return Response.json({ candidates: [{ content: { parts: [{ inlineData: { data: "AQID" } }] } }] });
+    },
+    aiBinding: { run: async model => { cloudflare.push(model); return { image: "AQID" }; } },
+  });
+  const ask = (body: Record<string, unknown>) => new Request("http://tsbifrost/v1/images/generations", {
+    method: "POST", body: JSON.stringify({ tier: "heavy", prompt: "A paca", ...body }),
+  });
+  const selection = { route: "google", model: "gemini-new-image" };
+  const handler = gateway("cloudflare", "one-google-key");
+  assert.equal((await handler(ask(selection))).status, 200);
+  assert.equal((await handler(ask({ route: "cloudflare", model: "@cf/example/new-model" }))).status, 200);
+  assert.equal((await handler(ask({}))).status, 200);
+  assert.deepEqual(google, [["https://generativelanguage.googleapis.com/v1beta/models/gemini-new-image:generateContent", "one-google-key"]]);
+  assert.deepEqual(cloudflare, ["@cf/example/new-model", heavy.routes.cloudflare.model]);
+
+  assert.equal((await gateway()(ask(selection))).status, 400);
+  assert.equal((await handler(ask({ ...selection, tier: "cheap" }))).status, 400);
+  assert.equal((await handler(ask({ ...selection, route: "other" }))).status, 400);
+  assert.equal((await handler(ask({ ...selection, model: "../other" }))).status, 400);
+  const unkeyed = await gateway("cloudflare")(ask(selection));
+  assert.equal(unkeyed.status, 422);
+  assert.match((await unkeyed.json()).error, /requires GEMINI_API_KEY or GOOGLE_API_KEY/);
+  assert.equal((await handler(ask({ provider: "sdcpp", model: "auto" }))).status, 400);
+  const local = createTsBifrost({
+    target: "compose", fetcher: async () => Response.json({ data: [{ b64_json: "AQID" }] }),
+  });
+  assert.equal((await local(ask({ provider: "sdcpp", model: "auto" }))).status, 200);
+  assert.equal(google.length, 1);
+  assert.equal(cloudflare.length, 2);
+});
+
+Deno.test("an image request with a missing alternate route variable returns a terminal error", async () => {
+  const gateway = createTsBifrost({
+    target: "cloudflare",
+    config: { models: { image: { heavy: { requestRoute: "cloudflare", routes: {
+      cloudflare: routedConfig.models.image.heavy.routes.cloudflare,
+      model: { provider: "google", model: "${GOOGLE_MODEL}" },
+      endpoint: { provider: "google", model: "gemini-image", endpoint: "https://${HOST}/${GOOGLE_PATH}" },
+    } } } } },
+    env: { HOST: "private-origin", GEMINI_API_KEY: "private-key" },
+    fetcher: () => { throw new Error("an unconfigured route reached its provider"); },
+    aiBinding: { run: async () => ({ image: "AQID" }) },
+  });
+  const ask = (route: string) => gateway(new Request("http://tsbifrost/v1/images/generations", {
+    method: "POST", body: JSON.stringify({ tier: "heavy", prompt: "A paca", route }),
+  }));
+  for (const [route, variable] of [["model", "GOOGLE_MODEL"], ["endpoint", "GOOGLE_PATH"]]) {
+    const response = await ask(route);
+    assert.equal(response.status, 422);
+    assert.deepEqual(await response.json(), { error: `${variable} is not set (ai.image.heavy.${route})` });
+  }
+  assert.equal((await ask("cloudflare")).status, 200);
+});
+
+Deno.test("publishing requires the default request route's credentials and carries other routes' keys when supplied", () => {
+  const config = (requestRoute: string): AiDeploymentConfig => ({
+    image: ["heavy"], models: { image: { heavy: { requestRoute, routes: routedConfig.models.image.heavy.routes } } },
+  });
+  assert.deepEqual(providerKeyGroups(config("google"), "cloudflare"), [["GEMINI_API_KEY", "GOOGLE_API_KEY"]]);
+  assert.deepEqual(providerKeyGroups(config("cloudflare"), "cloudflare"), []);
+  assert.deepEqual(optionalProviderKeys(config("cloudflare"), "cloudflare"), ["GEMINI_API_KEY", "GOOGLE_API_KEY"]);
+  assert.deepEqual(routedSettings(config("cloudflare"), "cloudflare"), {});
+  assert.throws(() => providerKeyGroups(config("missing"), "cloudflare"), /default image route missing/);
 });
 
 // A Gemini key required of every deployment would put production's key on

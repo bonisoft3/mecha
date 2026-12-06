@@ -8,7 +8,7 @@
 // deployment, which reaches the stand-ins, of the stack it runs in: `compose`
 // or `host` (aiTable).
 
-import { expandString } from "./expand.ts";
+import { expandString, MissingEnvironmentVariable } from "./expand.ts";
 
 export type AiModality = "text" | "image";
 export type AiTier = "device" | "cheap" | "heavy";
@@ -42,11 +42,11 @@ export type AiModalityMap<T = AiModelSpec> = {
   image?: AiTierMap<T>;
 };
 
-/** A deployment's choice among declared models: `env[secret]` names one of
- * `routes` at each call, so one release calls Gemini from production and
- * Workers AI from staging. Only cloudflare's dispatcher reads its environment
- * per call, so only a cloudflare deployment routes. */
-export type AiRoutedOverride = { secret: string; routes: Record<string, AiModelOverride> };
+/** Cloudflare selects a secret route from its environment. A request-routed
+ * image tier instead names its default and lets the handler select a route. */
+export type AiRoutedOverride = ({ secret: string; requestRoute?: never } | { requestRoute: string; secret?: never }) & {
+  routes: Record<string, AiModelOverride>;
+};
 
 /** A deployment's `ai`, as its section of config.json carries it. */
 export type AiDeploymentConfig = {
@@ -190,6 +190,10 @@ function isRouted(override: AiModelOverride | AiRoutedOverride | undefined): ove
 function routed(override: AiModelOverride | AiRoutedOverride | undefined, env: Record<string, string | undefined>): AiModelOverride | undefined {
   if (!isRouted(override)) return override;
   const names = Object.keys(override.routes).join(", ");
+  if (override.requestRoute !== undefined) {
+    if (!Object.hasOwn(override.routes, override.requestRoute)) throw new Error(`default image route ${override.requestRoute} must name one of ${names}`);
+    return override.routes[override.requestRoute];
+  }
   const value = env[override.secret];
   if (!value) throw new Error(`AI setting ${override.secret} is not set on this deployment: it names one of ${names}`);
   if (!Object.hasOwn(override.routes, value)) throw new Error(`AI setting ${override.secret} is not one of ${names}`);
@@ -206,8 +210,9 @@ export function resolveModelSpec(
   modality: AiModality,
   tier: AiTier,
   env: Record<string, string | undefined> = {},
+  selected?: AiModelOverride,
 ): AiModelSpec {
-  const spec = unexpanded(config, table, modality, tier, env);
+  const spec = selected === undefined ? unexpanded(config, table, modality, tier, env) : applyOverride(DEFAULT_AI_MODELS[table][modality][tier], selected);
   const at = `ai.${modality}.${tier}`;
   return {
     ...spec,
@@ -253,9 +258,23 @@ function keyGroups(specs: AiModelSpec[]): string[][] {
 export function providerKeyGroups(config: AiDeploymentConfig | undefined, table: AiTable): string[][] {
   return keyGroups(
     backendTiers(config)
-      .filter(([modality, tier]) => !isRouted(config?.models?.[modality]?.[tier]))
+      .filter(([modality, tier]) => {
+        const model = config?.models?.[modality]?.[tier];
+        return !isRouted(model) || model.requestRoute !== undefined;
+      })
       .map(([modality, tier]) => unexpanded(config, table, modality, tier, {})),
   );
+}
+
+/** Keys to carry when present so an operator can switch to another image route. */
+export function optionalProviderKeys(config: AiDeploymentConfig | undefined, table: AiTable): string[] {
+  const specs = backendTiers(config).flatMap(([modality, tier]) => {
+    const model = config?.models?.[modality]?.[tier];
+    if (!isRouted(model) || model.requestRoute === undefined) return [];
+    return Object.entries(model.routes).filter(([name]) => name !== model.requestRoute)
+      .map(([, route]) => applyOverride(DEFAULT_AI_MODELS[table][modality][tier], route));
+  });
+  return keyGroups(specs).flat().sort();
 }
 
 /** Each setting a deployment's routed tiers read, and the key groups each of
@@ -265,7 +284,7 @@ export function routedSettings(config: AiDeploymentConfig | undefined, table: Ai
   const settings = new Map<string, Map<string, AiModelSpec[]>>();
   for (const [modality, tier] of backendTiers(config)) {
     const override = config?.models?.[modality]?.[tier];
-    if (!isRouted(override)) continue;
+    if (!isRouted(override) || override.secret === undefined) continue;
     const names = Object.keys(override.routes).sort();
     if (names.length === 0) throw new Error(`AI setting ${override.secret} routes ${modality} ${tier} nowhere`);
     const known = settings.get(override.secret);
@@ -288,11 +307,15 @@ export function resolveCallSpec(
   modality: AiModality,
   tier: AiTier,
   env: Record<string, string | undefined>,
+  selected?: AiModelOverride,
 ): AiModelSpec {
-  const spec = resolveModelSpec(config, table, modality, tier, env);
   const override = config?.models?.[modality]?.[tier];
+  const spec = resolveModelSpec(config, table, modality, tier, env, selected);
   const keys = PROVIDER_KEYS[spec.provider];
   if (isRouted(override) && keys && !keys.some((name) => env[name])) {
+    if (override.requestRoute !== undefined) {
+      throw new MissingEnvironmentVariable(`image route to ${spec.provider} requires ${keys.join(" or ")} on this deployment`);
+    }
     throw new Error(`AI setting ${override.secret} routes ${modality} ${tier} to ${spec.provider}, which reads ${keys.join(" or ")}, and this deployment holds none`);
   }
   return spec;

@@ -59,9 +59,9 @@ export async function checkSqlApp(
 	const { releaseScripts, clusterSteps } = await import(
 		pathToFileURL(resolve(pronto, "bundle/edge-scripts.ts")).href
 	);
-	const shell = JSON.parse(await Deno.readTextFile(`${app}/shell/shell.json`));
+	const shell = JSON.parse(await Deno.readTextFile(`${app}/.pronto/shell/index.json`));
 	const pgroll: Record<string, unknown> = {};
-	const pgrollDir = `${app}/services/database/pgroll`;
+	const pgrollDir = `${app}/.pronto/database/pgroll`;
 	try {
 		for await (const file of Deno.readDir(pgrollDir)) {
 			if (file.isFile && file.name.endsWith(".json")) {
@@ -129,7 +129,7 @@ export async function checkSqlApp(
 		// Native runs the emitted engines.sql as migrate does and verifies the
 		// installed pg_proc bodies match the manifest's digested engine SQL.
 		if (options.native) {
-			const emitted = `${app}/services/database/pgroll/engines.sql`;
+			const emitted = `${app}/.pronto/database/pgroll/engines.sql`;
 			let emittedSql: string | undefined;
 			try {
 				emittedSql = await Deno.readTextFile(emitted);

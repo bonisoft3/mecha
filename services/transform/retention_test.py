@@ -161,7 +161,7 @@ class NativeRetentionTest(unittest.TestCase):
         dockerfile = (app / transform['build']['dockerfile']).read_text()
         command = json.loads(re.search(r'^CMD (.+)$', dockerfile, re.MULTILINE)[1])
         groups = set()
-        for source, target in re.findall(r'^COPY (docker/[^ ]+) (/pipelines/[^ ]+)$', dockerfile, re.MULTILINE):
+        for source, target in re.findall(r'^COPY (\.pronto/docker/[^ ]+) (/pipelines/[^ ]+)$', dockerfile, re.MULTILINE):
             if target in command:
                 groups.update(re.findall(r'^ +consumer_group: ([-a-z0-9]+)', (app / source).read_text(), re.MULTILINE))
         if '/compute-events.yaml' in command:
@@ -357,7 +357,7 @@ class NativeRetentionTest(unittest.TestCase):
             self.assertEqual(row['mine_counted'], 1)
             self.assertEqual(row['total_at_read'], 2)
 
-    def _run_sweep_pipeline(self, handler_cls, pipeline_rel='apps/realworld/docker/realworld-favorite-count.yaml', group='realworld-favorite-count'):
+    def _run_sweep_pipeline(self, handler_cls, pipeline_rel='apps/realworld/.pronto/docker/realworld-favorite-count.yaml', group='realworld-favorite-count'):
         server = ThreadingHTTPServer(('0.0.0.0', 0), handler_cls)
         port = server.server_address[1]
         thread = threading.Thread(target=server.serve_forever, daemon=True)
@@ -485,7 +485,7 @@ class NativeRetentionTest(unittest.TestCase):
 
         container, server = self._run_sweep_pipeline(
             IndexHandler,
-            pipeline_rel='apps/realworld/docker/realworld-favorite-index.yaml',
+            pipeline_rel='apps/realworld/.pronto/docker/realworld-favorite-index.yaml',
             group='realworld-favorite-index',
         )
         try:

@@ -396,6 +396,16 @@ A person signed in through a provider and one holding a passkey are two
 `app_user`s until one adds the other's way ([Ways in](#ways-in)): a guest
 becomes one or the other, once, and accounts are never merged.
 
+The Postgres auth service records schema upgrades in `mecha_auth.schema_migrations`
+under the startup advisory lock. That transaction disables pgroll inference for
+auth-owned DDL. A database from before the ledger runs the
+baseline once. The version commits with the upgrade, so a failed upgrade is
+retried on the next start. A current database skips the schema upgrade and
+still checks private grants, compatibility views and the Airlock effect trigger.
+When an existing database needs new DDL, add the upgrade to
+`upgradeAuthSchema`, increment `AUTH_SCHEMA_VERSION`, and test the upgrade
+from the previous version.
+
 All auth tables (`webauthn_credential`, `identity_link`, `webauthn_challenge`,
 `auth_native_ticket`, `auth_refresh_token`, `account_recovery`) live in
 `mecha_auth`, which no app role may use.

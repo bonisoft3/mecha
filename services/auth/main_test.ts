@@ -142,6 +142,78 @@ function post(path: string, body: unknown, token?: string): Request {
 const opts = { sanitizeResources: false, sanitizeOps: false };
 
 Deno.test({
+  name: "concurrent auth starts upgrade an unversioned schema once with pgroll inference disabled",
+  ...opts,
+  fn: async () => {
+    await sql`DROP TABLE mecha_auth.schema_migrations`;
+    await sql`CREATE FUNCTION public.require_auth_pgroll_setting() RETURNS event_trigger LANGUAGE plpgsql AS
+      $$ BEGIN
+        IF current_setting('pgroll.no_inferred_migrations', true) IS DISTINCT FROM 'TRUE' THEN
+          RAISE EXCEPTION 'pgroll would infer an auth migration for %', tg_tag;
+        END IF;
+      END $$`;
+    await sql`CREATE EVENT TRIGGER require_auth_pgroll_setting ON ddl_command_start
+      WHEN TAG IN ('ALTER TABLE') EXECUTE FUNCTION public.require_auth_pgroll_setting()`;
+    try {
+      await Promise.all([migrate(), migrate()]);
+      assertEquals((await sql`SELECT version FROM mecha_auth.schema_migrations`).length, 1);
+    } finally {
+      await sql`DROP EVENT TRIGGER require_auth_pgroll_setting`;
+      await sql`DROP FUNCTION public.require_auth_pgroll_setting()`;
+    }
+  },
+});
+
+async function createAirlockLedger() {
+  await sql`CREATE SCHEMA IF NOT EXISTS airlock`;
+  await sql`CREATE TABLE IF NOT EXISTS airlock.external_effect_ledger (key text primary key, effect text not null, row jsonb not null, input jsonb not null)`;
+}
+
+Deno.test({
+  name: "restarting auth on a current schema issues no DDL and serves sign-in",
+  ...opts,
+  fn: async () => {
+    await createAirlockLedger();
+    await sql`CREATE OR REPLACE TRIGGER mecha_auth_effect_requested AFTER INSERT ON airlock.external_effect_ledger
+      FOR EACH ROW WHEN (false) EXECUTE FUNCTION mecha_auth.effect_requested()`;
+    await migrate();
+    const [trigger] = await sql`SELECT tgqual IS NULL AS unconditional FROM pg_trigger
+      WHERE tgrelid = 'airlock.external_effect_ledger'::regclass AND tgname = 'mecha_auth_effect_requested'`;
+    assertEquals(trigger.unconditional, true);
+    // pgroll inspects even an ALTER TABLE ... IF NOT EXISTS that changes nothing.
+    await sql`CREATE FUNCTION public.reject_auth_boot_ddl() RETURNS event_trigger LANGUAGE plpgsql AS
+      $$ BEGIN RAISE EXCEPTION 'DDL on warm auth startup: %', tg_tag; END $$`;
+    await sql`CREATE EVENT TRIGGER reject_auth_boot_ddl ON ddl_command_start
+      EXECUTE FUNCTION public.reject_auth_boot_ddl()`;
+    try {
+      await Promise.all([migrate(), migrate()]);
+      assertEquals((await handler(post("/auth/login/start", {}))).status, 200);
+    } finally {
+      await sql`DROP EVENT TRIGGER reject_auth_boot_ddl`;
+      await sql`DROP FUNCTION public.reject_auth_boot_ddl()`;
+    }
+  },
+});
+
+Deno.test({
+  name: "warm auth startup still revokes grants on the private schema and migration ledger",
+  ...opts,
+  fn: async () => {
+    await sql`DELETE FROM mecha.rls_exempt WHERE table_name = 'mecha_auth.schema_migrations'`;
+    await sql`GRANT USAGE ON SCHEMA mecha_auth TO app_user`;
+    await sql`GRANT INSERT ON mecha_auth.schema_migrations TO app_user`;
+    await sql`GRANT EXECUTE ON FUNCTION mecha_auth.effect_requested() TO PUBLIC`;
+    await migrate();
+    assertEquals((await sql`SELECT table_name FROM mecha.rls_unprotected
+      WHERE table_name = 'mecha_auth.schema_migrations'`).length, 0);
+    const [access] = await sql`SELECT has_schema_privilege('app_user', 'mecha_auth', 'USAGE') AS usage,
+      has_table_privilege('app_user', 'mecha_auth.schema_migrations', 'INSERT') AS writable,
+      has_function_privilege('app_user', 'mecha_auth.effect_requested()', 'EXECUTE') AS executable`;
+    assertEquals({ ...access }, { usage: false, writable: false, executable: false });
+  },
+});
+
+Deno.test({
   name: "register/start is usernameless: generated identity, resident key",
   ...opts,
   fn: async () => {
@@ -1402,6 +1474,7 @@ Deno.test({
   name: "legacy links require their original issuer before migration can admit sign-in",
   ...opts,
   fn: async () => {
+    await sql`DROP TABLE mecha_auth.schema_migrations`;
     // The shape its auth service made, in public, with a row signed in through the broker.
     await sql`drop view public.identity_link`;
     await sql`drop table mecha_auth.identity_link`;
@@ -1412,6 +1485,7 @@ Deno.test({
     const guest = (await (await handler(post("/auth/guest", {}))).json()).user;
     await sql`insert into identity_link (provider, sub, user_id) values ('google', 'pairwise-1', ${guest.id})`;
     await assertRejects(() => migrate(), Error, "identity_link has unassigned issuers");
+    assertEquals((await sql`SELECT to_regclass('mecha_auth.schema_migrations') AS ledger`)[0].ledger, null);
     await sql`alter table identity_link add column issuer text`;
     await sql`update identity_link set issuer = ${alice.issuer}`;
     await migrate();
@@ -1474,6 +1548,7 @@ Deno.test({
   name: "tables an earlier release made in public move with their rows and none of public's grants",
   ...opts,
   fn: async () => {
+    await sql`DROP TABLE mecha_auth.schema_migrations`;
     const owner = await signInAs({ ...alice, sub: "g-moved" });
     await sql`insert into mecha_auth.webauthn_credential (id, user_id, public_key) values ('moved', ${owner.id}, '\\x01')`;
     for (const table of ["webauthn_credential", "identity_link"]) {
@@ -2119,8 +2194,7 @@ Deno.test({
   async fn() {
     // The airlock's ledger as airlock.sql makes it, which the service stamps
     // when it finds it at start.
-    await sql`CREATE SCHEMA IF NOT EXISTS airlock`;
-    await sql`CREATE TABLE IF NOT EXISTS airlock.external_effect_ledger (key text primary key, effect text not null, row jsonb not null, input jsonb not null)`;
+    await createAirlockLedger();
     await migrate();
     const effect = (claims: Record<string, unknown>) =>
       sql.begin(async (tx) => {

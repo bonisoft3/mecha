@@ -38,7 +38,7 @@ import { authorizeStoredDocument } from "./blob-read.ts";
 import { type Provider } from "./oidc.ts";
 import { liveHandler } from "./live.ts";
 import { deploymentProviders } from "./deployment.ts";
-import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from "./schema.ts";
+import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, ENSURE_EFFECT_TRIGGER, EFFECT_STAMP_FUNCTION } from "./schema.ts";
 export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
 
 function required(name: string): string {
@@ -143,29 +143,45 @@ const SHAPE_TOKEN_TTL_S = 900;
 // unhandled rejection that ends the process. An array is read as JSON instead.
 export const sql = postgres(DATABASE_URL, { fetch_types: false, connection: { statement_timeout: STATEMENT_TIMEOUT_MS } });
 
+const AUTH_SCHEMA_VERSION = 1;
+
+async function upgradeAuthSchema(tx: postgres.TransactionSql): Promise<void> {
+  await tx.unsafe(prepareAuthTables(AUTH_TABLES));
+  await tx.unsafe(EVOLVE_AUTH_TABLES);
+  await tx`ALTER TABLE mecha_auth.identity_link ADD COLUMN IF NOT EXISTS issuer text`;
+  // A legacy provider label may have named any issuer. Its owner must supply
+  // that issuer before these accounts can safely accept another sign-in.
+  const [legacy] = await tx`SELECT EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE issuer IS NULL) AS unassigned`;
+  if (legacy.unassigned) throw new Error("identity_link has unassigned issuers: add and populate its issuer column from the original identity provider before starting auth");
+  await tx`ALTER TABLE mecha_auth.identity_link ALTER COLUMN issuer SET NOT NULL`;
+  await tx`DO $$ BEGIN
+    IF NOT EXISTS (SELECT 1 FROM pg_constraint c
+      JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
+      WHERE c.conrelid = 'mecha_auth.identity_link'::regclass AND c.contype = 'p' AND a.attname = 'issuer') THEN
+      ALTER TABLE mecha_auth.identity_link DROP CONSTRAINT identity_link_pkey;
+      ALTER TABLE mecha_auth.identity_link ADD PRIMARY KEY (provider, issuer, sub);
+    END IF;
+  END $$`;
+  await tx.unsafe(LINK_PER_PROVIDER);
+  await tx.unsafe(EFFECT_STAMP_FUNCTION);
+}
+
 export async function migrate(): Promise<void> {
-  // One instance at a time: replicas starting together (a rollout) would race
-  // each step below. Where the tables live and why: schema.ts.
   await sql.begin(async (tx) => {
     await tx`SELECT pg_advisory_xact_lock(hashtext('mecha auth: migrate'))`;
-    await tx.unsafe(prepareAuthTables(AUTH_TABLES));
-    await tx.unsafe(EVOLVE_AUTH_TABLES);
-    await tx`ALTER TABLE mecha_auth.identity_link ADD COLUMN IF NOT EXISTS issuer text`;
-    // A legacy provider label may have named any issuer. Its owner must supply
-    // that issuer before these accounts can safely accept another sign-in.
-    const [legacy] = await tx`SELECT EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE issuer IS NULL) AS unassigned`;
-    if (legacy.unassigned) throw new Error("identity_link has unassigned issuers: add and populate its issuer column from the original identity provider before starting auth");
-    await tx`ALTER TABLE mecha_auth.identity_link ALTER COLUMN issuer SET NOT NULL`;
-    await tx`DO $$ BEGIN
-      IF NOT EXISTS (SELECT 1 FROM pg_constraint c
-        JOIN pg_attribute a ON a.attrelid = c.conrelid AND a.attnum = ANY(c.conkey)
-        WHERE c.conrelid = 'mecha_auth.identity_link'::regclass AND c.contype = 'p' AND a.attname = 'issuer') THEN
-        ALTER TABLE mecha_auth.identity_link DROP CONSTRAINT identity_link_pkey;
-        ALTER TABLE mecha_auth.identity_link ADD PRIMARY KEY (provider, issuer, sub);
-      END IF;
-    END $$`;
-    await tx.unsafe(LINK_PER_PROVIDER);
-    await tx.unsafe(STAMP_EFFECTS);
+    await tx`SET LOCAL pgroll.no_inferred_migrations = 'TRUE'`;
+    const [ledger] = await tx`SELECT to_regclass('mecha_auth.schema_migrations') IS NOT NULL AS present`;
+    const version = ledger.present
+      ? (await tx`SELECT coalesce(max(version), 0) AS version FROM mecha_auth.schema_migrations`)[0].version
+      : 0;
+    if (version < AUTH_SCHEMA_VERSION) {
+      await upgradeAuthSchema(tx);
+      if (!ledger.present) await tx`CREATE TABLE mecha_auth.schema_migrations (version integer PRIMARY KEY)`;
+      await tx`INSERT INTO mecha_auth.schema_migrations VALUES (${AUTH_SCHEMA_VERSION})`;
+    }
+    await tx`INSERT INTO mecha.rls_exempt VALUES ('mecha_auth.schema_migrations', 'the private auth migration ledger')
+      ON CONFLICT DO NOTHING`;
+    await tx.unsafe(ENSURE_EFFECT_TRIGGER);
     await tx.unsafe(sealAuthTables(AUTH_TABLES));
   });
 }

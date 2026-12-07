@@ -185,11 +185,7 @@ BEGIN
       END IF;
       EXECUTE format('ALTER TABLE public.%I SET SCHEMA mecha_auth', t);
       DELETE FROM mecha.rls_exempt WHERE table_name = 'public.' || t;
-    ELSIF kind = 'v' THEN
-      IF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass('public.' || t) AND reloptions @> ARRAY['security_invoker=true']) THEN
-        RAISE EXCEPTION 'public.% is a view without security_invoker, not the auth service''s', t;
-      END IF;
-    ELSIF kind IS NOT NULL THEN
+    ELSIF kind <> 'v' THEN
       RAISE EXCEPTION 'public.% is a %, neither the table an earlier release made nor the auth service''s view', t, kind;
     END IF;
   END LOOP;
@@ -211,7 +207,7 @@ CREATE INDEX IF NOT EXISTS identity_link_issuer_sub_idx ON mecha_auth.identity_l
  * their account and the service's own moves stamp none. Set up recovery is
  * asked of an account so stamped (core.ts). A cluster with no ledger has no
  * external effects to stamp. */
-export const STAMP_EFFECTS = `
+export const EFFECT_STAMP_FUNCTION = `
 CREATE OR REPLACE FUNCTION mecha_auth.effect_requested() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $stamp$
 DECLARE claims jsonb := nullif(current_setting('request.jwt.claims', true), '')::jsonb;
@@ -223,13 +219,21 @@ BEGIN
       ON CONFLICT (user_id) DO UPDATE SET effected_at = coalesce(account_recovery.effected_at, excluded.effected_at);
   END IF;
   RETURN NULL;
-END $stamp$;
+END $stamp$;`;
+
+export const ENSURE_EFFECT_TRIGGER = `
 DO $stamp$ BEGIN
-  IF to_regclass('airlock.external_effect_ledger') IS NOT NULL THEN
+  IF to_regclass('airlock.external_effect_ledger') IS NOT NULL AND NOT EXISTS (
+    SELECT 1 FROM pg_trigger WHERE tgrelid = to_regclass('airlock.external_effect_ledger')
+      AND tgname = 'mecha_auth_effect_requested' AND tgfoid = 'mecha_auth.effect_requested()'::regprocedure
+      AND tgtype = 5 AND tgqual IS NULL AND tgenabled IN ('O', 'A')
+  ) THEN
     CREATE OR REPLACE TRIGGER mecha_auth_effect_requested AFTER INSERT ON airlock.external_effect_ledger
       FOR EACH ROW EXECUTE FUNCTION mecha_auth.effect_requested();
   END IF;
 END $stamp$;`;
+
+export const STAMP_EFFECTS = EFFECT_STAMP_FUNCTION + ENSURE_EFFECT_TRIGGER;
 
 /**
  * Takes back every privilege anyone but the owner holds on mecha_auth, on the
@@ -242,7 +246,6 @@ export function sealAuthTables(tables: AuthTable[] = AUTH_TABLES): string {
 DO $auth$
 DECLARE t text; g record;
 BEGIN
-  REVOKE ALL ON ALL FUNCTIONS IN SCHEMA mecha_auth FROM PUBLIC CASCADE;
   FOR g IN
     SELECT 'SCHEMA mecha_auth' AS target, a.grantee
       FROM pg_namespace n, aclexplode(n.nspacl) a WHERE n.nspname = 'mecha_auth' AND a.grantee <> n.nspowner
@@ -253,7 +256,7 @@ BEGIN
       FROM pg_class c JOIN pg_attribute at ON at.attrelid = c.oid, aclexplode(at.attacl) a
       WHERE c.relnamespace = 'mecha_auth'::regnamespace AND at.attnum > 0 AND NOT at.attisdropped AND a.grantee <> c.relowner
     UNION SELECT format('FUNCTION %s', p.oid::regprocedure), a.grantee
-      FROM pg_proc p, aclexplode(p.proacl) a
+      FROM pg_proc p, aclexplode(coalesce(p.proacl, acldefault('f', p.proowner))) a
       WHERE p.pronamespace = 'mecha_auth'::regnamespace AND a.grantee <> p.proowner
   LOOP
     EXECUTE format('REVOKE ALL %s FROM %s CASCADE',
@@ -263,6 +266,9 @@ BEGIN
   FOREACH t IN ARRAY ${list(legacyViews)} LOOP
     IF to_regclass('public.' || t) IS NULL THEN
       EXECUTE format('CREATE VIEW public.%I WITH (security_invoker = true) AS SELECT * FROM mecha_auth.%I', t, t);
+    ELSIF NOT EXISTS (SELECT 1 FROM pg_class WHERE oid = to_regclass('public.' || t)
+      AND relkind = 'v' AND reloptions @> ARRAY['security_invoker=true']) THEN
+      RAISE EXCEPTION 'public.% is not the auth service''s security_invoker view', t;
     END IF;
   END LOOP;
   FOREACH t IN ARRAY ${list(tables)} LOOP

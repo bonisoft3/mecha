@@ -631,6 +631,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 #Cluster: {
 	let X = self
 	_cdcPipelineGroups: [for p in X.state.pipelines if p.group != _|_ {p.group}]
+	_hostCdcGroups: list.SortStrings(list.Concat([X._cdcPipelineGroups, [if len(X.state.computations) > 0 {"\(X.meta.app)-compute"}]]))
 	_cdcGroups: list.SortStrings(list.Concat([
 		X._cdcPipelineGroups,
 		[if len(X.state.computations) > 0 && X.state.duckstreamEngine == "duckdb-snapshot" {"\(X.meta.app)-compute"}],
@@ -773,22 +774,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 			auth: true
 		}
 
-		// The change feed: conduit reading the WAL onto the bus (redis, behind
-		// the mesh-events sidecar) and transform running the pipelines off it.
-		// A pipeline, computation or schedule turns it on, and refuses it off: the
-		// pipeline would never run, and the ticker's wake is addressed to that
-		// sidecar. Off otherwise, since nothing in the cluster reads the feed.
-		// The WAL is the data plane's, so it presupposes `server`.
-		capture: *false | bool
-		if len(X.state.pipelines)+len(X.state.computations)+len(X.state.schedules) > 0 {
-			capture: true
-		}
-		if capture {
-			server: true
-		}
-
-		// An effect runs from the database's queue and settles in its ledger.
-		if len(X.state.effects) > 0 {
+		// Host computations consume CDC invalidations even when containers run RisingWave.
+		capture: len(X._hostCdcGroups) > 0
+		if capture || X._wakes || len(X.state.pipelines) > 0 {
 			server: true
 		}
 
@@ -1009,6 +997,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	let origin = "${ORIGIN:-\(X.meta.door.scheme)://localhost:${\(X.meta.door.env)}}"
 
 	surface: {
+		containerCapture: len(X._cdcGroups) > 0
+		hostOnlyServices: [
+			if X.capabilities.capture && !X.surface.containerCapture for n in ["redis", "mesh-events", "conduit", if len(X.state.pipelines) == 0 {"transform"}] {n},
+		]
 		// What the app's absolute addresses are spelled against
 		// (docs/proxy.md, "The origin").
 		"origin": origin
@@ -1586,6 +1578,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					}
 				}
 			}
+			for n in X.surface.hostOnlyServices {(n): compose: manual: true}
 			if X.capabilities.capture {
 				redis: X._image & {
 					"process-compose": activate: "mise x --"
@@ -1782,18 +1775,24 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				transform: X._image & {
 					"process-compose": {
 						activate: "mise x --"
+						if !X.surface.containerCapture && len(X.state.computations) > 0 {
+							after: redis: "healthy"
+							env: REDIS_URL: {peer: "redis", port: "redis", prefix: "redis://"}
+						}
 						if len(X.state.computations) > 0 {
 							env: {
 								COMPUTE_URL:   {peer: "compute", port: "tcp", prefix: "http://"}
 								COMPUTE_GROUP: "\(X.meta.app)-compute"
-								CDC_GROUPS:    json.Marshal(list.SortStrings(list.Concat([X._cdcPipelineGroups, ["\(X.meta.app)-compute"]])))
+								CDC_GROUPS:    json.Marshal(X._hostCdcGroups)
 							}
 						}
 					}
 					entrypoint: {
 						shell: "nu"
 						do: strings.Join(list.Concat([
-							["let mecha = (if ('services/transform/cdc-trace.yaml' | path exists) { $env.PWD } else { (^mise where github:bonisoft3/mecha | str trim) }); let tdir = (if (($env.MECHA_TRANSFORM_DIR? | default '') != '') { $env.MECHA_TRANSFORM_DIR } else { ($mecha | path join 'services/transform') }); let cdir = (if (($env.COMPUTE_APP_DIR? | default '') != '') { $env.COMPUTE_APP_DIR } else { ($mecha | path join 'services/compute') }); exec redpanda-connect streams --set ('http.enabled=' + ((($env.CDC_REPLAY_PORT? | default '') != '') | into string)) --set ('http.address=127.0.0.1:' + ($env.CDC_REPLAY_PORT? | default '0')) --no-api -r ($tdir | path join 'cdc-trace.yaml') ($tdir | path join 'durable-retry.yaml')"],
+							[if X.capabilities.capture {"let mecha = (if ('services/transform/cdc-trace.yaml' | path exists) { $env.PWD } else { (^mise where github:bonisoft3/mecha | str trim) }); let tdir = (if (($env.MECHA_TRANSFORM_DIR? | default '') != '') { $env.MECHA_TRANSFORM_DIR } else { ($mecha | path join 'services/transform') }); let cdir = (if (($env.COMPUTE_APP_DIR? | default '') != '') { $env.COMPUTE_APP_DIR } else { ($mecha | path join 'services/compute') });"}],
+							["exec redpanda-connect streams --set ('http.enabled=' + ((($env.CDC_REPLAY_PORT? | default '') != '') | into string)) --set ('http.address=127.0.0.1:' + ($env.CDC_REPLAY_PORT? | default '0')) --no-api"],
+							[if X.capabilities.capture {"-r ($tdir | path join 'cdc-trace.yaml') ($tdir | path join 'durable-retry.yaml')"}],
 							[for p in X.state.pipelines {"'\(p.file)'"}],
 							[if len(X.state.computations) > 0 {"($cdir | path join 'events.yaml')"}],
 						]), " ")
@@ -1801,7 +1800,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// Straight to PostgREST: the proxy's client-facing Prefer
 							// injection would clobber the pipelines' merge-duplicates upserts.
 							CRUD_URL:   {peer: "crud", port: "http", prefix: "http://"}
-							REDIS_URL:  {peer: "redis", port: "redis", prefix: "redis://"}
+							if X.surface.containerCapture {REDIS_URL: {peer: "redis", port: "redis", prefix: "redis://"}}
 							CDC_GROUPS: json.Marshal(X._cdcGroups)
 							if len(X.state.computations) > 0 && X.state.duckstreamEngine == "duckdb-snapshot" {COMPUTE_GROUP: "\(X.meta.app)-compute"}
 							if X.capabilities.auth {
@@ -1809,7 +1808,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							}
 						}
 						after: {
-							redis: "healthy"
+							if X.surface.containerCapture {redis: "healthy"}
 							crud:  "healthy"
 							if len(X.state.computations) > 0 {compute: "healthy"}
 						}
@@ -1823,7 +1822,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							["COPY <<'DURABLERETRY' /durable-retry.yaml\n\(_durableRetry)\nDURABLERETRY"],
 							[if len(X.state.computations) > 0 {"COPY <<'COMPUTE' /compute-events.yaml\n\(_computeEvents)\nCOMPUTE"}],
 						])
-						cmd: list.Concat([["streams", "--no-api", "-r", "/cdc-trace.yaml", "/durable-retry.yaml"], [for p in X.state.pipelines {"/pipelines/\(p.name).yaml"}], [if len(X.state.computations) > 0 && X.state.duckstreamEngine == "duckdb-snapshot" {"/compute-events.yaml"}]])
+						cmd: list.Concat([["streams", "--no-api"], if X.surface.containerCapture {["-r", "/cdc-trace.yaml", "/durable-retry.yaml"]}, [for p in X.state.pipelines {"/pipelines/\(p.name).yaml"}], [if len(X.state.computations) > 0 && X.state.duckstreamEngine == "duckdb-snapshot" {"/compute-events.yaml"}]])
 					}
 					compose: {
 						restart: "on-failure"
@@ -1868,6 +1867,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				// queued and do not block capture of subsequent invalidations.
 				compute: bayt.healthcheck.tcp & X._image & {
 					"process-compose": activate: "mise x --"
+					if !X.surface.containerCapture {"process-compose": after: conduit: "healthy"}
 					taskfile: {}
 					cmd: "duckdb": {
 						shell:      "nu"
@@ -1914,7 +1914,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						after: {
 							X._schemaReady
 							crud:    "healthy"
-							conduit: "healthy"
+							if X.surface.containerCapture {conduit: "healthy"}
 						}
 					}
 					srcs: globs: list.Concat([[for c in X.state.computations {c.file}], [for w in _wasm {w.file}], [for f in _risingwave {f.file}], [for f in _steps {f.file}]])
@@ -2174,8 +2174,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// reader and the pipeline worker; and the airlock, for the
 							// job an interpreter enqueued.
 							WAKE_URLS: list.Concat([
-								[if X.capabilities.capture {{peer: "mesh-events", port: "http", prefix: "http://", suffix: "/v1.0/healthz/outbound"}}],
-								[if X.capabilities.capture && len(X.state.effects) > 0 {","}],
+								[if X.surface.containerCapture {{peer: "mesh-events", port: "http", prefix: "http://", suffix: "/v1.0/healthz/outbound"}}],
+								[if X.surface.containerCapture && len(X.state.effects) > 0 {","}],
 								[if len(X.state.effects) > 0 {{peer: "airlock", port: "tcp", prefix: "http://", suffix: "/healthz"}}],
 							])
 							SERVICE_JWT: "${SERVICE_JWT:-\(_devServiceJwt)}"
@@ -2475,6 +2475,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					from: name: bayt.lock.images.busybox
 					cmd: ["tail", "-f", "/dev/null"]
 				}
+				if X.capabilities.capture && !X.surface.containerCapture {"process-compose": after: {transform: "started", conduit: "healthy"}}
 				"process-compose": {
 					activate: "mise x --"
 					readiness_probe: {
@@ -2494,12 +2495,12 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							crud:     "healthy"
 							electric: "healthy"
 						}
-						if X.capabilities.capture {
+						if X.surface.containerCapture {
 							redis:         "healthy"
 							"mesh-events": "healthy"
 							conduit:       "healthy"
 						}
-						if len(X.state.pipelines)+len(X.state.computations) > 0 {
+						if len(X.state.pipelines) > 0 || X.surface.containerCapture {
 							transform: "started"
 						}
 						if len(X.state.computations) > 0 {

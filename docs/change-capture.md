@@ -172,6 +172,11 @@ The stream tier's webhook sink has neither ([streaming joins](streaming-joins.md
   the docker appliance, `electric` likewise drops a `lost`
   `electric_slot_default` and clears its shape storage on start so a WAL cap
   hit does not stall startup.
+- **Retiring the last reader leaves the existing slot on the database.** After
+  deploying the reader-free release, stop every old Conduit instance (including
+  any old Kubernetes Deployment), confirm its slot is inactive, and drop that
+  slot once its unpublished changes can be discarded. Check the slot stays
+  absent through the next deployment. Electric uses a separate slot.
 - **Reset the database and Conduit together.** Conduit keeps its position in
   memory (`CONDUIT_DB_TYPE: inmemory`); under a running Conduit, a reset
   database is asked for WAL it never had, and the feed dies silently. Compose

@@ -87,6 +87,7 @@
         "prefix": "http://",
         "suffix": ""
       },
+      "CDC_GROUPS": "[\"rpk-transform\"]",
       "REDIS_URL": {
         "peer": "redis",
         "port": "redis",
@@ -94,7 +95,6 @@
         "prefix": "redis://",
         "suffix": ""
       },
-      "CDC_GROUPS": "[\"rpk-transform\"]",
       "SERVICE_JWT": "${SERVICE_JWT:-eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJtZWNoYTpzdGFjayIsInJvbGUiOiJzZXJ2aWNlIiwic3ViIjoiMDAwMDAwMDAtMDAwMC0wMDAwLTAwMDAtMDAwMDAwMDAwMDAwIiwiZXhwIjoxOTg4MTUwNDAwfQ.K4ZX9EDs-BwPIh3r_ZOKmO9XfrQrEx18rwlw3siXcxs}"
     },
     "after": {

@@ -13,7 +13,7 @@ type Effect = { name: string; origin?: string; bridge?: string; ai?: "text" | "i
 type Bridge = { name: string; container: string; port?: number; action?: string; targets?: string[]; instance_type?: string; simulator?: boolean | Record<string, unknown>; appliance?: Record<string, unknown> };
 type State = {
   migrations: string[];
-  pipelines: { name: string; file: string }[];
+  pipelines: { name: string; file: string; group?: string }[];
   schedules: string[];
   computations: { name: string; file: string; to: string[]; wasm: string[]; onComplete?: string; risingwave?: string }[];
   duckstreamEngine?: "duckdb-snapshot" | "risingwave";
@@ -200,16 +200,17 @@ Deno.test("a cluster given neither a pipeline nor a schedule runs no change feed
   assert.deepEqual(await feed({}), { run: [], waited: [] });
 });
 
-Deno.test("a pipeline starts its worker, while a schedule only needs the feed", async () => {
-  const all = { run: FEED, waited: FEED };
-  assert.deepEqual(await feed({ pipelines: [{ name: "p", file: "p.yaml" }] }), all);
-  const withoutWorker = { run: FEED.filter((n) => n !== "transform"), waited: FEED.filter((n) => n !== "transform") };
-  assert.deepEqual(await feed({ schedules: ["tick"] }), withoutWorker);
-  assert.deepEqual(await feed({}, { capture: true }), withoutWorker, "stated on, it runs without either");
+Deno.test("a ticker needs a change feed only when a stream consumes its ticks", async () => {
+  const schedules = ["tick"];
+  assert.deepEqual(await feed({ schedules }), { run: [], waited: [] });
+  assert.deepEqual(await feed({ schedules, pipelines: [{ name: "p", file: "p.yaml", group: "p" }] }), { run: FEED, waited: FEED });
+  const got = await exported({ schedules }, "capabilities", { capture: true });
+  assert.equal(got.ok, false);
+  assert.match(got.stderr, /capabilities\.capture: conflicting values/);
 });
 
 Deno.test("a cluster given a pipeline refuses the change feed off", async () => {
-  const got = await exported({ pipelines: [{ name: "p", file: "p.yaml" }] }, "capabilities", { capture: false });
+  const got = await exported({ pipelines: [{ name: "p", file: "p.yaml", group: "p" }] }, "capabilities", { capture: false });
   assert.equal(got.ok, false);
   assert.match(got.stderr, /capabilities\.capture: conflicting values/);
 });
@@ -233,7 +234,7 @@ async function targets(state: Partial<State>, meta: Record<string, unknown> = {}
 // a worker listening for jobs nobody enqueues, and the steps a database that
 // never claims a ledger runs for nothing.
 Deno.test("a cluster with no effect places no airlock, no steps of its own and no networks", async () => {
-  for (const state of [{}, { schedules: ["tick"] }, { pipelines: [{ name: "p", file: "p.yaml" }] }]) {
+  for (const state of [{}, { schedules: ["tick"] }, { pipelines: [{ name: "p", file: "p.yaml", group: "p" }] }]) {
     const t = await targets(state);
     assert.deepEqual(AIRLOCK.filter((n) => n in t), [], JSON.stringify(state));
     assert.deepEqual(Object.keys(t.launch.compose.depends_on ?? {}).filter((n) => n.startsWith("airlock")), []);
@@ -249,11 +250,9 @@ Deno.test("an effect places the airlock and its daprd, and the ticker and clock 
   assert.deepEqual(t.launch.compose.depends_on?.airlock, { condition: "service_healthy" });
   assert.deepEqual(t.launch.compose.depends_on?.clock, { condition: "service_started" });
   assert.equal("airlock-clock" in t, false, "the worker hears an enqueue at its commit; the platform's ticker wakes a cluster asleep");
-  // The wake reaches what a tick needs up: the airlock alone here, no change
-  // feed being on; mesh-events alone for a schedule; both for both.
   assert.equal(t.ticker.compose.environment?.WAKE_URLS, "http://airlock:9997/healthz");
-  assert.equal((await targets({ schedules: ["tick"] })).ticker.compose.environment?.WAKE_URLS, "http://mesh-events:3500/v1.0/healthz/outbound");
-  assert.equal((await targets({ schedules: ["tick"], effects: [PROBE] })).ticker.compose.environment?.WAKE_URLS, "http://mesh-events:3500/v1.0/healthz/outbound,http://airlock:9997/healthz");
+  assert.equal((await targets({ schedules: ["tick"] })).ticker.compose.environment?.WAKE_URLS, "");
+  assert.equal((await targets({ schedules: ["tick"], effects: [PROBE] })).ticker.compose.environment?.WAKE_URLS, "http://airlock:9997/healthz");
   assert.deepEqual(Object.keys(t.airlock.compose.environment ?? {}).sort(), ["AIRLOCK_DIR", "DATABASE_URL", "MESH_URL", "ORIGIN", "PRONTO_DEPLOYMENT"]);
   assert.deepEqual(t.airlock.dockerfile.cmd, [
     "run", "--frozen", "--unstable-worker-options", "--allow-net=database:5432,airlock-mesh:3500,0.0.0.0:9997",
@@ -937,7 +936,9 @@ Deno.test("RisingWave deployment selects its pinned internal service and ships t
       assert.equal(risingwave.compose.ports, undefined);
       assert.equal(compute.compose.depends_on.risingwave.condition, "service_healthy");
       assert.equal(compute.compose.environment.RISINGWAVE_URL, "http://risingwave:4566");
-      assert.deepEqual(transform.dockerfile.cmd, ["streams", "--no-api", "-r", "/cdc-trace.yaml", "/durable-retry.yaml"]);
+      assert.deepEqual(transform.dockerfile.cmd, ["streams", "--no-api"]);
+      assert.equal(transform.compose.manual, true);
+      assert.equal(got.value.conduit.compose.manual, true);
       assert.equal(transform.compose.environment.COMPUTE_GROUP, undefined);
     } else {
       assert.equal(risingwave, undefined);
@@ -1040,7 +1041,7 @@ Deno.test("bus budgets cap PostgreSQL slots, configure Redis noeviction, and rec
   const args = await evaluated("#PostgresArgs");
   assert.equal(args.ok, true, args.stderr);
   assert.ok(args.value.includes("max_slot_wal_keep_size=1GB"), JSON.stringify(args.value));
-  const got = await exported({ pipelines: [{ name: "p", file: "p.yaml" }] }, "surface.targets");
+  const got = await exported({ pipelines: [{ name: "p", file: "p.yaml", group: "p" }] }, "surface.targets");
   assert.equal(got.ok, true, got.stderr);
   const t = got.value;
   assert.match(t.redis.entrypoint.do, /--maxmemory .* --maxmemory-policy noeviction/);
@@ -1119,7 +1120,7 @@ Deno.test("caddy host entrypoint writes etags under comma and bracketed HTTP roo
 // ls over *.yaml failed with no_matches_found on an empty subscriptions
 // directory and misparsed wax metacharacters in the directory path.
 Deno.test("mesh-events host entrypoint accepts empty and bracketed subscription directories", async () => {
-  const got = await exported({}, "surface.targets[\"mesh-events\"].entrypoint.do", { capture: true });
+  const got = await exported({ pipelines: [{ name: "p", file: "p.yaml", group: "p" }] }, "surface.targets[\"mesh-events\"].entrypoint.do");
   assert.equal(got.ok, true, got.stderr);
   const work = await Deno.makeTempDir({ prefix: "mecha-mesh-nu-" });
   const bin = `${work}/bin`;

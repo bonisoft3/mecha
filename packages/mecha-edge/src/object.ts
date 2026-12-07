@@ -682,24 +682,31 @@ export function edgeObject({ assets, tables, schema, accountsOnly, admin, recove
       }
       const { cluster, clock, airlock, ticks } = await this.#boot()
       if (!this.#flagTableReady) return
-      if (admin?.flags) {
-        this.#flagAuditAt = Date.now() + 30_000
-        await clock.arm()
-        const edits = this.#flagEdits
+      const runJobs = async () => {
+        await (await cluster.drains()).retryDue()
+        if (hasAirlock) await airlock.drain()
+        if (ticks) {
+          const { report, failed } = await clock.sweep('alarm')
+          if (failed) console.error(`edge sweep failed: ${JSON.stringify(report.schedules.filter((s) => s.error !== undefined))}`)
+          if (hasAirlock) await airlock.drain()
+        }
+      }
+      if (this.#flagAuditAt === null) {
+        await runJobs()
+        if (!ticks) await clock.arm()
+        return
+      }
+      this.#flagAuditAt = Date.now() + 30_000
+      const edits = this.#flagEdits
+      const deliverAudit = async () => {
         await cluster.drainFlagEvents()
         if (edits === this.#flagEdits) this.#flagAuditAt = null
       }
-      // A failed drain's retry is called within the alarm, not on a timer an
-      // eviction would drop.
-      await (await cluster.drains()).retryDue()
-      if (hasAirlock) await airlock.drain()
-      if (!ticks) {
-        await clock.arm()
-        return
-      }
-      const { report, failed } = await clock.sweep('alarm')
-      if (failed) console.error(`edge sweep failed: ${JSON.stringify(report.schedules.filter((s) => s.error !== undefined))}`)
-      if (hasAirlock) await airlock.drain()
+      const results = await Promise.allSettled([runJobs(), deliverAudit()])
+      await clock.arm()
+      const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
+      if (errors.length === 1) throw errors[0]
+      if (errors.length) throw new AggregateError(errors, 'edge jobs and flag audit failed')
     }
 
     /** The database once booted, and the alarm re-read from it, for a

@@ -1,0 +1,160 @@
+{
+  "name": "snapcards",
+  "provenance": {
+    "sha256": "51d7f4f88163c48b795a5410aaf175e0798995885a83ce92b82a48e30f017bbf",
+    "host": "pglite-sql",
+    "originalCases": 2,
+    "gaps": [],
+    "costPolicy": "illustrative-v1: init20, step5, snapshot3, restore2, assertion1, snapshot-slot1; not fitted to elapsed time",
+    "databaseHashFormat": "scripts-and-fixture-v1"
+  },
+  "nodes": [
+    {
+      "id": "deck_press:0:root0",
+      "parent": null,
+      "cost": 20,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:0",
+      "parent": "deck_press:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:1",
+      "parent": "deck_press:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:2",
+      "parent": "deck_press:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:3",
+      "parent": "deck_press:0:2",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:4",
+      "parent": "deck_press:0:3",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:5",
+      "parent": "deck_press:0:4",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:6",
+      "parent": "deck_press:0:5",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "deck_press:0:7",
+      "parent": "deck_press:0:6",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    }
+  ],
+  "cases": [
+    {
+      "id": "deck_press:0:case0",
+      "tip": "deck_press:0:0",
+      "covers": [
+        "deck_press:arrow:[\"active\",\"finish_deck\",0]"
+      ]
+    },
+    {
+      "id": "deck_press:0:case1",
+      "tip": "deck_press:0:7",
+      "covers": [
+        "deck_press:arrow:[\"active\",\"configure_print\",0]",
+        "deck_press:arrow:[\"active\",\"flip_card\",0]",
+        "deck_press:arrow:[\"active\",\"master_card\",0]",
+        "deck_press:arrow:[\"active\",\"next_card\",0]",
+        "deck_press:arrow:[\"active\",\"prev_card\",0]",
+        "deck_press:arrow:[\"active\",\"restart_session\",0]",
+        "deck_press:arrow:[\"active\",\"select_deck\",0]"
+      ]
+    }
+  ],
+  "obligations": [
+    {
+      "id": "deck_press:arrow:[\"active\",\"configure_print\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"finish_deck\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"flip_card\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"master_card\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"next_card\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"prev_card\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"restart_session\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "deck_press:arrow:[\"active\",\"select_deck\",0]",
+      "weight": 1,
+      "required": true
+    }
+  ],
+  "budget": 82,
+  "capacity": 4
+}

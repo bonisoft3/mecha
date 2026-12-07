@@ -32,3 +32,8 @@ node = "26.11.1"
 
 # Redis runs in Docker (events profile). Native Windows binary available at
 # https://github.com/redis-windows/redis-windows if needed for native dev.
+
+# The test planner's solver: machine-test resolves exactly this version.
+[tools.'github:Z3Prover/z3']
+matching_regex = '^z3-.*\.zip$'
+version = 'z3-4.15.4'

@@ -45,6 +45,13 @@ say:
 
   integrate:
     rulemap:
+      # The machine-test framework roster under the package's own config and the
+      # pinned native solver; effect-machine.test.ts runs in pronto, whose
+      # compiler it needs.
+      machine-test:
+        priority: -2
+        cmds:
+          - do: "let z3 = (^mise which z3 --tool github:Z3Prover/z3@z3-4.15.4 | str trim); let roster = (open packages/machine-test/framework.json | each {|test| ['packages' 'machine-test' $test] | path join }); let tmp = ([($env.TMPDIR? | default '' | str trim -r -c '/') ($nu.temp-dir | str trim -r -c '/') ($nu.temp-dir | path expand)] | where {|p| $p != ''} | uniq | str join ','); with-env {NATIVE_Z3_EXECUTABLE: $z3, NATIVE_Z3_VERSION: '4.15.4'} { mise x -- deno test --config packages/machine-test/deno.json --lock packages/machine-test/deno.lock --frozen --allow-read --allow-env --allow-sys=homedir $'--allow-write=($tmp)' $'--allow-run=($z3),/missing/z3' ...$roster }"
       browser:
         platform: browser
         priority: -1

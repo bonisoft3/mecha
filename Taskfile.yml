@@ -61,6 +61,7 @@ tasks:
       - task: test:cluster
       - task: test:isolate
       - task: test:browser
+      - task: test:machines
 
   test:auth:
     desc: "OIDC authorization, issuer isolation and browser sessions"
@@ -68,6 +69,12 @@ tasks:
     cmds:
       - mise x -- deno check --frozen main.ts main_test.ts
       - mise x -- deno test --frozen --allow-read --allow-write --allow-env oidc_test.ts handles_test.ts deployment_test.ts live_test.ts
+
+  test:machines:
+    desc: "Machine routes and committed database forks"
+    dir: packages/machine-test
+    cmds:
+      - mise x -- deno test --config deno.json --allow-read --allow-env --allow-write cow-fs.test.ts snapshot.test.ts postman.test.ts history.test.ts battery.test.ts database-fixture.test.ts journey.test.ts virtual-clock.test.ts prepared-image.test.ts cel-oracle.test.ts worker-pool.test.ts input-read-index.test.ts cortex-session.test.ts test-machine.test.ts schedule-executor.test.ts planned-worker-pool.test.ts authored-worker.test.ts
 
   test:browser:
     desc: "browser PostgREST reads under their request scopes"

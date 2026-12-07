@@ -1,0 +1,212 @@
+import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
+import { ManagedWorkerPool } from "./worker-pool.ts";
+
+type Init = { prefix: string; counters?: SharedArrayBuffer; fail?: boolean };
+type Job =
+  | { kind: "value"; value: number }
+  | { kind: "hold"; value: number }
+  | { kind: "fail" }
+  | { kind: "crash" };
+
+const fixture = new URL("./worker-pool.fixture.ts", import.meta.url);
+
+function counters(): { buffer: SharedArrayBuffer; values: Int32Array } {
+  const buffer = new SharedArrayBuffer(Int32Array.BYTES_PER_ELEMENT * 4);
+  return { buffer, values: new Int32Array(buffer) };
+}
+
+async function waitFor(
+  counters: Int32Array,
+  index: number,
+  minimum: number,
+): Promise<void> {
+  while (Atomics.load(counters, index) < minimum) {
+    await Atomics.waitAsync(counters, index, Atomics.load(counters, index))
+      .value;
+  }
+}
+
+function release(counters: Int32Array): void {
+  Atomics.store(counters, 3, 1);
+  Atomics.notify(counters, 3);
+}
+
+async function create(init: Init, size = 2) {
+  return await ManagedWorkerPool.create<Init, Job, string>({
+    url: fixture,
+    size,
+    init,
+  });
+}
+
+Deno.test("worker pool bounds concurrency and preserves input order", async () => {
+  const shared = counters();
+  const pool = await create({ prefix: "result-", counters: shared.buffer });
+  try {
+    const result = pool.run([
+      { kind: "hold", value: 3 },
+      { kind: "hold", value: 1 },
+      { kind: "hold", value: 2 },
+      { kind: "hold", value: 0 },
+    ]);
+    await waitFor(shared.values, 2, 2);
+    assertEquals(Atomics.load(shared.values, 0), 2);
+    assertEquals(Atomics.load(shared.values, 1), 2);
+    assertEquals(Atomics.load(shared.values, 2), 2);
+    release(shared.values);
+    assertEquals(await result, [
+      "result-3",
+      "result-1",
+      "result-2",
+      "result-0",
+    ]);
+  } finally {
+    await pool.close();
+  }
+});
+
+Deno.test("worker initialization failures terminate the whole pool", async () => {
+  await assertRejects(
+    () => create({ prefix: "", fail: true }),
+    Error,
+    "fixture initialization failed",
+  );
+  await assertRejects(
+    () =>
+      ManagedWorkerPool.create<unknown, Job, string>({
+        url: fixture,
+        size: 2,
+        init: () => undefined,
+      }),
+    Error,
+  );
+  const controller = new AbortController();
+  controller.abort(new Error("pre-aborted"));
+  await assertRejects(
+    () =>
+      ManagedWorkerPool.create<Init, Job, string>({
+        url: fixture,
+        size: 2,
+        init: { prefix: "" },
+        signal: controller.signal,
+      }),
+    Error,
+    "pre-aborted",
+  );
+});
+
+Deno.test("job and worker crashes reject work and permanently close the pool", async (context) => {
+  await context.step("job failure", async () => {
+    const pool = await create({ prefix: "" });
+    await assertRejects(
+      () => pool.run([{ kind: "fail" }]),
+      Error,
+      "fixture job failed",
+    );
+    await assertRejects(
+      () => pool.run([{ kind: "value", value: 1 }]),
+      Error,
+      "fixture job failed",
+    );
+    await assertRejects(() => pool.close(), Error, "fixture job failed");
+  });
+  await context.step("uncloneable job", async () => {
+    const pool = await create({ prefix: "" });
+    await assertRejects(
+      () =>
+        pool.run([
+          {
+            kind: "value",
+            value: 1,
+            cannotClone: () => undefined,
+          } as unknown as Job,
+        ]),
+      Error,
+    );
+    await assertRejects(
+      () => pool.run([{ kind: "value", value: 1 }]),
+      Error,
+    );
+  });
+  await context.step("uncaught worker error", async () => {
+    const pool = await create({ prefix: "" });
+    await assertRejects(
+      () => pool.run([{ kind: "crash" }]),
+      Error,
+      "fixture crashed",
+    );
+    await assertRejects(
+      () => pool.run([{ kind: "value", value: 1 }]),
+      Error,
+      "fixture crashed",
+    );
+  });
+});
+
+Deno.test("aborting a run cancels queued and active work and closes the pool", async () => {
+  const shared = counters();
+  const pool = await create({ prefix: "", counters: shared.buffer });
+  const controller = new AbortController();
+  const running = pool.run(
+    [
+      { kind: "hold", value: 1 },
+      { kind: "hold", value: 2 },
+      { kind: "hold", value: 3 },
+    ],
+    { signal: controller.signal },
+  );
+  await waitFor(shared.values, 2, 2);
+  controller.abort(new Error("test abort"));
+  await assertRejects(() => running, Error, "test abort");
+  await assertRejects(
+    () => pool.run([{ kind: "value", value: 4 }]),
+    Error,
+    "test abort",
+  );
+  await assertRejects(() => pool.close(), Error, "test abort");
+});
+
+Deno.test("an abort releases a close waiting for active work", async () => {
+  const shared = counters();
+  const pool = await create({ prefix: "", counters: shared.buffer }, 1);
+  const controller = new AbortController();
+  const running = pool.run([{ kind: "hold", value: 1 }], {
+    signal: controller.signal,
+  });
+  await waitFor(shared.values, 2, 1);
+  const closing = pool.close();
+  controller.abort(new Error("close abort"));
+  await assertRejects(() => running, Error, "close abort");
+  await assertRejects(() => closing, Error, "close abort");
+});
+
+Deno.test("an unprintable abort reason still closes the pool", async () => {
+  const pool = await create({ prefix: "" });
+  const controller = new AbortController();
+  const circular: { self?: unknown } = {};
+  circular.self = circular;
+  const running = pool.run([{ kind: "value", value: 1 }], {
+    signal: controller.signal,
+  });
+  controller.abort(circular);
+  await assertRejects(() => running, Error, "[object Object]");
+  await assertRejects(() => pool.close(), Error, "[object Object]");
+});
+
+Deno.test("close is idempotent and waits for active work before terminating workers", async () => {
+  const shared = counters();
+  const pool = await create({ prefix: "", counters: shared.buffer }, 1);
+  const running = pool.run([{ kind: "hold", value: 7 }]);
+  await waitFor(shared.values, 2, 1);
+  const first = pool.close();
+  const second = pool.close();
+  release(shared.values);
+  assertEquals(await running, ["7"]);
+  await first;
+  await second;
+  await assertRejects(
+    () => pool.run([{ kind: "value", value: 8 }]),
+    Error,
+    "closed",
+  );
+});

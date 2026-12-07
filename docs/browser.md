@@ -193,9 +193,10 @@ its cancel), the host's `Date.now` and `setTimeout` (`hostTime`) unless the
 host passes one a driver holds. A bundled page passes omnishell's `heldTime`
 under `?clock=manual`, so the terminal's `__prontoClock.advance(ms)` steps the
 sweep with the screen's own waits, and nothing is swept until it passes an
-instant a schedule owes; the held instant starts at `?epoch`. The drains'
-one-second batching and their backoff stay on the host's clock. A given `time`
-reaches the database too: the cluster sets the session's `mecha.clock` to its
+instant a schedule owes; the held instant starts at `?epoch`. The drains' own
+one-second batching and backoff use that same clock, so a manual page has no
+logical timer outside the driver; only their between-transaction event-loop
+yield remains on the host scheduler. A given `time` reaches the database too: the cluster sets the session's `mecha.clock` to its
 instant, as ISO 8601, before the scripts run and before every pass through the
 connection, and leaves it unset without one. A function the app points at it
 reads the held instant; pronto's page does so for `machine_clock()`

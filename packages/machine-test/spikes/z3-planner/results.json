@@ -1,0 +1,147 @@
+[
+  {
+    "name": "snapcards",
+    "capacity": 0,
+    "candidates": 2,
+    "obligations": 8,
+    "independentCost": 82,
+    "selected": 2,
+    "snapshots": 0,
+    "cost": 82,
+    "elapsedMs": 81.84595900000002,
+    "solution": {
+      "status": "sat",
+      "cases": [
+        "deck_press:0:case0",
+        "deck_press:0:case1"
+      ],
+      "snapshots": [],
+      "cost": 82,
+      "score": 8,
+      "tie": "3"
+    }
+  },
+  {
+    "name": "snapcards",
+    "capacity": 4,
+    "candidates": 2,
+    "obligations": 8,
+    "independentCost": 82,
+    "selected": 2,
+    "snapshots": 1,
+    "cost": 69,
+    "elapsedMs": 55.40891599999998,
+    "solution": {
+      "status": "sat",
+      "cases": [
+        "deck_press:0:case0",
+        "deck_press:0:case1"
+      ],
+      "snapshots": [
+        "deck_press:0:root0"
+      ],
+      "cost": 69,
+      "score": 8,
+      "tie": "7"
+    }
+  },
+  {
+    "name": "apexrun",
+    "capacity": 0,
+    "candidates": 88,
+    "obligations": 39,
+    "independentCost": 5003,
+    "selected": 27,
+    "snapshots": 0,
+    "cost": 1142,
+    "elapsedMs": 393.36191599999995,
+    "solution": {
+      "status": "sat",
+      "cases": [
+        "apexrun_challenge:0:case0",
+        "apexrun_challenge:0:case1",
+        "apexrun_challenge:0:case2",
+        "apexrun_challenge:0:case3",
+        "apexrun_challenge:0:case4",
+        "apexrun_challenge:0:case5",
+        "apexrun_duel:0:case0",
+        "apexrun_duel:0:case2",
+        "apexrun_duel:0:case3",
+        "apexrun_duel:0:case6",
+        "apexrun_duel:0:case8",
+        "apexrun_duel:0:case42",
+        "apexrun_duel:0:case44",
+        "apexrun_duel:0:case45",
+        "apexrun_duel:0:case53",
+        "apexrun_duel:0:case54",
+        "apexrun_duel:0:case56",
+        "apexrun_duel:0:case57",
+        "apexrun_duel:0:case58",
+        "apexrun_duel:0:case59",
+        "apexrun_duel:0:case60",
+        "apexrun_presence:0:case7",
+        "apexrun_presence:0:case11",
+        "apexrun_presence:0:case12",
+        "apexrun_presence:0:case13",
+        "apexrun_presence:0:case18",
+        "apexrun_presence:0:case19"
+      ],
+      "snapshots": [],
+      "cost": 1142,
+      "score": 39,
+      "tie": "236382921361830963673322367"
+    }
+  },
+  {
+    "name": "apexrun",
+    "capacity": 4,
+    "candidates": 88,
+    "obligations": 39,
+    "independentCost": 5003,
+    "selected": 27,
+    "snapshots": 4,
+    "cost": 520,
+    "elapsedMs": 19410.715957999997,
+    "solution": {
+      "status": "sat",
+      "cases": [
+        "apexrun_challenge:0:case0",
+        "apexrun_challenge:0:case1",
+        "apexrun_challenge:0:case2",
+        "apexrun_challenge:0:case3",
+        "apexrun_challenge:0:case4",
+        "apexrun_challenge:0:case5",
+        "apexrun_duel:0:case0",
+        "apexrun_duel:0:case2",
+        "apexrun_duel:0:case3",
+        "apexrun_duel:0:case34",
+        "apexrun_duel:0:case35",
+        "apexrun_duel:0:case42",
+        "apexrun_duel:0:case44",
+        "apexrun_duel:0:case45",
+        "apexrun_duel:0:case53",
+        "apexrun_duel:0:case54",
+        "apexrun_duel:0:case56",
+        "apexrun_duel:0:case57",
+        "apexrun_duel:0:case58",
+        "apexrun_duel:0:case59",
+        "apexrun_duel:0:case60",
+        "apexrun_presence:0:case7",
+        "apexrun_presence:0:case11",
+        "apexrun_presence:0:case12",
+        "apexrun_presence:0:case13",
+        "apexrun_presence:0:case18",
+        "apexrun_presence:0:case19"
+      ],
+      "snapshots": [
+        "apexrun_challenge:0:root0",
+        "apexrun_duel:0:root0",
+        "apexrun_duel:0:44",
+        "apexrun_presence:0:root0"
+      ],
+      "cost": 520,
+      "score": 39,
+      "tie": "12677670840233119884435414582143"
+    }
+  }
+]

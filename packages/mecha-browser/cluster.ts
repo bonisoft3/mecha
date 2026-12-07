@@ -48,7 +48,7 @@ export interface ClusterConfig {
  * the same clock, returning the wait's cancel. */
 export interface Time {
   now: () => number
-  after: (ms: number, fire: () => void) => () => void
+  after: (ms: number, fire: () => void, label?: { kind: string }) => () => void
 }
 
 export interface Cluster {
@@ -143,7 +143,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
     return res
   }
 
-  const drains = await createDrains({ db, drains: cfg.drains ?? [], serialize, log })
+  const drains = await createDrains({ db, drains: cfg.drains ?? [], serialize, log, time })
   const compute = cfg.compute ? await createSnapshotCoordinator({ ...cfg.compute, db, serialize, now: time.now }) : null
   let computeTimer: (() => void) | null = null
   let computeStopped = false
@@ -158,7 +158,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
       computeTimer = null
       computeRunning = true
       void compute.resume().catch((e) => log(`compute retry: ${String(e)}`)).finally(() => { computeRunning = false }).then(armCompute).catch(computeError)
-    })
+    }, { kind: 'compute' })
   }
   const unlistenCompute = compute ? await db.listen(NOTIFY_CHANNEL, () => { void armCompute().catch(computeError) }) : null
   await armCompute()
@@ -188,7 +188,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
         timer = time.after(Math.max(at - time.now(), 0), () => {
           timer = timerAt = null
           sweep()
-        })
+        }, { kind: 'ticker' })
         return Promise.resolve()
       },
     },

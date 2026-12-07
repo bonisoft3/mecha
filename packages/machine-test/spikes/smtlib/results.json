@@ -1,0 +1,70 @@
+{
+  "coverage": {
+    "case_0": true,
+    "case_1": true,
+    "case_2": true,
+    "snapshot_0": true,
+    "score": 9,
+    "fuel": 24,
+    "storage": 1,
+    "worker_0": 0,
+    "worker_1": 0,
+    "maximum_worker_fuel": 24
+  },
+  "final": {
+    "case_0": true,
+    "case_1": true,
+    "case_2": true,
+    "snapshot_0": true,
+    "score": 9,
+    "fuel": 24,
+    "storage": 1,
+    "worker_0": 0,
+    "worker_1": 1,
+    "maximum_worker_fuel": 17
+  },
+  "boundaries": {
+    "noSnapshot": {
+      "case_0": true,
+      "case_1": true,
+      "case_2": false,
+      "snapshot_0": false,
+      "score": 7,
+      "fuel": 21,
+      "storage": 0,
+      "worker_0": 0,
+      "worker_1": 0,
+      "maximum_worker_fuel": 21
+    },
+    "tightFuel": {
+      "case_0": false,
+      "case_1": true,
+      "case_2": false,
+      "snapshot_0": false,
+      "score": 4,
+      "fuel": 11,
+      "storage": 0,
+      "worker_0": 0,
+      "worker_1": 0,
+      "maximum_worker_fuel": 11
+    },
+    "fixedScoreOverBudget": "unsat"
+  },
+  "planner": {
+    "cases": [
+      "left",
+      "right",
+      "isolated"
+    ],
+    "snapshots": [
+      "[\"a\"]"
+    ],
+    "fuel": 24,
+    "score": 9,
+    "storage": 1
+  },
+  "provenance": {
+    "backend": "native",
+    "version": "4.15.4"
+  }
+}

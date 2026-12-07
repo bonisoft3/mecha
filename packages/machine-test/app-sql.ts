@@ -1,0 +1,285 @@
+import {
+	arrowId,
+	type Coverage,
+	coverFromCases,
+	coverReducer,
+	reducerGraph,
+	replayCoverage,
+	witnesses,
+} from "./cases.ts";
+import {
+	type AppReducer,
+	type Artifact,
+	coverAppReducer,
+	type RootWitness,
+	seatsFor, rootStream } from "./app.ts";
+import type { TestDatabase } from "./database.ts";
+import type { Execute } from "./reducer-session.ts";
+import { SqlSession, traceSql } from "./sql-session.ts";
+import { dirtyTrackerSql, identifier as ident } from "./sql.ts";
+
+export type SqlMachineCoverage = {
+	machine: string;
+	code: string;
+	roots: {
+		instance: string;
+		origin: "seed" | "initializer";
+		witness?: RootWitness;
+		coverage: Coverage;
+	}[];
+	declared: string[];
+	covered: string[];
+	gaps: string[];
+	errors: string[];
+	rejectedRoots: string[];
+};
+
+// The caller has applied its actual migration list and installed the host's
+// engine. A root is either a retained seed instance or the real spawn port;
+// synthesized state rows cannot establish reachability.
+export async function coverSqlReducer(
+	base: TestDatabase,
+	spec: AppReducer,
+	artifact: Artifact,
+	options: {
+		roots?: RootWitness[];
+		budget?: number;
+		serverOnly?: boolean;
+		tables?: string[];
+		preRequest?: boolean;
+		timerRole?: string;
+		databaseCode?: string;
+		replay?: SqlMachineCoverage;
+		execute?: Execute;
+		seed?: string;
+	} = {},
+): Promise<SqlMachineCoverage> {
+	const schema = ident(`hybrid_${spec.name}`),
+		declared = reducerGraph(spec).arrows.map(arrowId);
+	const code = options.databaseCode
+		? `${artifact.engine.sha256}:${options.databaseCode}`
+		: artifact.engine.sha256;
+	if (options.replay) {
+		if (options.replay.machine !== spec.name) {
+			throw new Error(
+				`replay machine mismatch: expected ${spec.name}, got ${options.replay.machine}`,
+			);
+		}
+		if (options.replay.code !== code) {
+			throw new Error(
+				`replay code mismatch for ${spec.name}: expected ${code}, got ${options.replay.code}`,
+			);
+		}
+	}
+	const result: SqlMachineCoverage = {
+		machine: spec.name,
+		code,
+		roots: [],
+		declared,
+		covered: [],
+		gaps: [],
+		errors: options.replay ? [...options.replay.errors] : [],
+		rejectedRoots: options.replay ? [...options.replay.rejectedRoots] : [],
+	};
+	const covered = new Set<string>();
+	const runCandidate = async (
+		candidate: { instance: string; origin: "seed" } | {
+			instance: string;
+			origin: "initializer";
+			witness: RootWitness;
+		},
+		mode:
+			| { kind: "discover" }
+			| { kind: "replay" | "seed"; cases: Coverage["cases"] } = {
+				kind: "discover",
+			},
+	): Promise<boolean> => {
+		const db = await base.fork();
+		try {
+			await db.use((d) => d.exec(traceSql(spec.name)));
+			if (options.tables?.length) {
+				await db.use((d) => d.exec(dirtyTrackerSql(options.tables!)));
+			}
+			if (spec.entropy) {
+				await db.use((d) =>
+					d.exec(
+						`CREATE OR REPLACE FUNCTION ${schema}.draw() RETURNS text LANGUAGE sql AS $$SELECT '${
+							"01".repeat(spec.entropy!)
+						}'::text$$`,
+					)
+				);
+			}
+			if (candidate.origin === "initializer") {
+				if (!candidate.witness.seats.length) {
+					const msg =
+						"initializer has no declared participants; supply root witnesses or seed instances";
+					if (!result.errors.includes(msg)) result.errors.push(msg);
+					return false;
+				}
+				const participants = candidate.witness.participants ??
+					Object.fromEntries(
+						candidate.witness.seats.map((
+							seat,
+							i,
+						) => [
+							seat,
+							`eeeeeeee-eeee-eeee-eeee-${String(i + 1).padStart(12, "0")}`,
+						]),
+					);
+				if (
+					JSON.stringify(Object.keys(participants).sort()) !==
+						JSON.stringify([...candidate.witness.seats].sort())
+				) throw new Error("participant identities do not match the root seats");
+				try {
+					await db.use((d) =>
+						d.query(`SELECT ${schema}.spawn($1,$2::jsonb,$3::jsonb)`, [
+							candidate.instance,
+							JSON.stringify(candidate.witness.payload),
+							JSON.stringify(participants),
+						])
+					);
+				} catch (error) {
+					if (mode.kind === "replay") {
+						throw new Error(
+							`replay initializer rejected for ${spec.name}: ${String(error)}`,
+						);
+					}
+					result.rejectedRoots.push(`initializer: ${String(error)}`);
+					return false;
+				}
+			}
+			const members = await db.use((d) =>
+				d.query<{ seat: string; actor: string }>(
+					`SELECT seat, actor::text FROM ${schema}.member WHERE instance_id=$1 ORDER BY seat`,
+					[candidate.instance],
+				)
+			);
+			const root = new SqlSession(
+				db,
+				spec,
+				candidate.instance,
+				Object.fromEntries(members.rows.map((m) => [m.seat, m.actor])),
+				{
+					serverOnly: options.serverOnly,
+					tables: options.tables,
+					dirtyTables: Boolean(options.tables?.length),
+					preRequest: options.preRequest,
+					timerRole: options.timerRole,
+					entropy: "01".repeat(spec.entropy ?? 0),
+				},
+			);
+			const coverage = mode.kind === "replay"
+				? await replayCoverage(spec, root, mode.cases, {
+					machine: spec.name,
+					code,
+				})
+				: mode.kind === "seed"
+				? await coverFromCases(spec, root, mode.cases, {
+					machine: spec.name,
+					code,
+				})
+				: await coverReducer(spec, root, {
+					code,
+					actors: members.rows.map((m) => m.seat),
+					budget: options.budget,
+					seed: options.seed,
+				});
+			result.roots.push({ ...candidate, coverage });
+			for (const id of coverage.covered) covered.add(id);
+			return true;
+		} finally {
+			await db.close();
+		}
+	};
+	if (options.replay) {
+		for (const recorded of options.replay.roots) {
+			if (recorded.origin === "initializer" && !recorded.witness) {
+				throw new Error(
+					`replay initializer root missing witness for ${spec.name}`,
+				);
+			}
+			const candidate = recorded.origin === "seed"
+				? { instance: recorded.instance, origin: "seed" as const }
+				: {
+					instance: recorded.instance,
+					origin: "initializer" as const,
+					witness: recorded.witness!,
+				};
+			await runCandidate(candidate, {
+				kind: "replay",
+				cases: recorded.coverage.cases,
+			});
+		}
+	} else {
+		const seeds = await base.use((db) =>
+			db.query<{ id: string }>(
+				`SELECT id::text FROM ${schema}.instance ORDER BY id`,
+			)
+		);
+		if (!seeds.rows.length && spec.initialize && options.execute) {
+			const seedReport = await coverAppReducer(spec, artifact, options.execute, {
+				roots: options.roots,
+				budget: options.budget,
+				seed: options.seed,
+			});
+			result.rejectedRoots.push(...seedReport.rejectedRoots);
+			result.errors.push(...seedReport.errors);
+			for (const { witness, coverage: reducerCoverage } of seedReport.roots) {
+				const beforeLen = result.roots.length;
+				await runCandidate(
+					{
+						instance: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+						origin: "initializer",
+						witness,
+					},
+					{ kind: "seed", cases: reducerCoverage.cases },
+				);
+				if (reducerCoverage.failures.length > 0) {
+					if (result.roots.length > beforeLen) {
+						result.roots[beforeLen].coverage.failures.unshift(
+							...reducerCoverage.failures,
+						);
+					} else {
+						for (const failure of reducerCoverage.failures) {
+							result.errors.push(`reducer discovery failed: ${failure.error}`);
+						}
+					}
+				}
+			}
+		} else {
+			const candidates: ({ instance: string; origin: "seed" } | {
+				instance: string;
+				origin: "initializer";
+				witness: RootWitness;
+			})[] = seeds.rows.map((row) => ({ instance: row.id, origin: "seed" }));
+			if (spec.initialize) {
+				for (
+					const witness of options.roots ??
+						witnesses(spec.initialize.input, 8, rootStream(options.seed, spec.name)).map((payload) => ({
+							payload,
+							seats: seatsFor(spec),
+						}))
+				) {
+					candidates.push({
+						instance: "ffffffff-ffff-ffff-ffff-ffffffffffff",
+						origin: "initializer",
+						witness,
+					});
+				}
+			}
+			for (const candidate of candidates) {
+				const ran = await runCandidate(candidate);
+				if (
+					covered.size === declared.length ||
+					(ran && candidate.origin === "initializer" && !options.roots)
+				) break;
+			}
+		}
+	}
+	if (!result.roots.length && !result.errors.length) {
+		result.errors.push("no executable seed instance or initializer witness");
+	}
+	result.covered = [...covered].sort();
+	result.gaps = declared.filter((id) => !covered.has(id));
+	return result;
+}

@@ -17,7 +17,7 @@ def main --wrapped [initdb: string, ...args: string] {
 	let db = ($env.POSTGRES_DB? | default "postgres")
 	let init_args = ($env.POSTGRES_INITDB_ARGS? | default "--no-sync --encoding=UTF8 --auth=trust --locale-provider=icu --icu-locale=und --locale=C")
 	^$pg_ctl initdb -D $pgdata -s -o $"-U ($user) ($init_args)" out> (null-device)
-	"\ntimezone = 'UTC'\nlog_timezone = 'UTC'\n" | save --append ($pgdata | path join "postgresql.conf")
+	"\ntimezone = 'UTC'\nlog_timezone = 'UTC'\njit = off\n" | save --append ($pgdata | path join "postgresql.conf")
 	let pgsock = ($nu.temp-dir | path join $"pgs-($nu.pid)-(random int 1000..9999)")
 	let init_port = (if $os == "windows" {
 		(^deno eval --no-config 'const l = Deno.listen({hostname:"127.0.0.1",port:0}); console.log(l.addr.port); l.close()' | str trim)

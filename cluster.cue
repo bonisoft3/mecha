@@ -645,10 +645,14 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		pgroll: [grammar.#Name]: grammar.#Migration
 		// Idempotent SQL restated after ledger migrations on every release;
 		// `roles`, before them, so a migration may grant a role it creates.
-		reconcile: [=~"^[a-z][a-z0-9_]*$"]: string & !=""
+		reconcile: [=~"^[a-z][a-z0-9_]*$" & !="engines"]: string & !=""
 		// Materialized JSON, one <name>.json per vetted pgroll value, relative to the app.
 		reconcileFiles?: [=~"^[a-z][a-z0-9_.-]*$"]: string & !=""
 		pgrollDir?: string & !=""
+		// The machines' engines as the program compiles them now, relative to the
+		// app: installed after the set on every migrate, so the engine a database
+		// runs is its release's (pronto's engines.sql).
+		engines?: string & !=""
 		// `replay`: the stream reads a redelivered record at /<name>/replay,
 		// which durable retry sends back there.
 		pipelines: [...{name: string, file: string, group?: string, replay?: true}]
@@ -821,7 +825,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	}
 	// A migration given to a cluster with no database is one nothing applies.
 	if !X.capabilities.server {
-		state: {pgroll: [string]: _|_, reconcile: [string]: _|_}
+		state: {pgroll: [string]: _|_, reconcile: [string]: _|_, engines?: _|_}
 	}
 
 	// Every step postgres runs at initdb, keyed by the three digits its name
@@ -921,7 +925,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	// conditional list resolves that branch before reading reconciliation.
 	_schemaReady: {
 		database: "healthy"
-		if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {migrate: "completed"}
+		if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0 || X.state.engines != _|_}][0] {migrate: "completed"}
 		if len(X.state.timers) > 0 {"timer-check": "completed"}
 	}
 
@@ -1035,7 +1039,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				target: "database"
 				// The directory the image applies from.
 				initdb: #InitdbDir
-				if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {
+				if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0 || X.state.engines != _|_}][0] {
 					pgroll: {
 						// The target that applies them, named the same way.
 						target: "migrate"
@@ -1155,12 +1159,14 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						if len(X.state.effects) > 0 {networks: ["default", "airlock"]}
 					}
 				}
-				// Permissions are reconciled even when no ledger migration is due.
-				if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {
+				// Permissions are reconciled, and the engines installed, even when
+				// no ledger migration is due.
+				if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0 || X.state.engines != _|_}][0] {
 					migrate: X._image & {
 						let sources = [
 							if X.state.pgrollDir != _|_ for n, _ in X.state.pgroll {{srcs: ["\(X.state.pgrollDir)/\(n).json"], dst: "\(#PgRollDir)/\(n).json"}},
 							if X.state.reconcileFiles != _|_ for filename, source in X.state.reconcileFiles {{srcs: [source], dst: "\(#PgRollDir)/\(filename)"}},
+							if X.state.engines != _|_ {{srcs: [X.state.engines], dst: "\(#PgRollDir)/engines.sql"}},
 						]
 						if len(sources) > 0 {srcs: globs: [for f in sources {f.srcs[0]}]}
 						"process-compose": activate: "mise x --"
@@ -1225,7 +1231,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							}
 							after: {
 								database: "healthy"
-								if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0}][0] {migrate: "completed"}
+								if [if len(X.state.pgroll) > 0 {true}, if len(X.state.pgroll) == 0 {len(X.state.reconcile) > 0 || X.state.engines != _|_}][0] {migrate: "completed"}
 							}
 						}
 						dockerfile: {

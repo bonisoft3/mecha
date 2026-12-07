@@ -1,0 +1,128 @@
+[
+	{
+		"name": "apexrun",
+		"host": "pglite",
+		"capacity": 4,
+		"planningCost": 520,
+		"solverMs": 19410.715957999997,
+		"preparationMs": 117.41829100000001,
+		"hostStartupMs": 985.3611249999999,
+		"migrationMs": 125.93250000000012,
+		"shutdownMs": 0.6743329999999332,
+		"totalMs": 7287.95975,
+		"exactRecordedOutcomes": true,
+		"runs": [
+			{
+				"run": 0,
+				"executionMs": 2125.6937909999997,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			},
+			{
+				"run": 1,
+				"executionMs": 1886.358041,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			},
+			{
+				"run": 2,
+				"executionMs": 2046.1173750000007,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			}
+		]
+	},
+	{
+		"name": "apexrun",
+		"host": "native",
+		"capacity": 4,
+		"planningCost": 520,
+		"solverMs": 19410.715957999997,
+		"preparationMs": 56.09725,
+		"hostStartupMs": 2914.432708,
+		"migrationMs": 432.2243330000001,
+		"shutdownMs": 337.04699999999866,
+		"totalMs": 33841.751291,
+		"exactRecordedOutcomes": true,
+		"runs": [
+			{
+				"run": 0,
+				"executionMs": 10523.331000000002,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			},
+			{
+				"run": 1,
+				"executionMs": 9932.320957999998,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			},
+			{
+				"run": 2,
+				"executionMs": 9644.811290999998,
+				"initializations": 3,
+				"snapshots": 4,
+				"restores": 28,
+				"steps": 73,
+				"cases": 27
+			}
+		]
+	},
+	{
+		"name": "apexrun",
+		"host": "pglite",
+		"capacity": 0,
+		"planningCost": 1142,
+		"solverMs": 393.36191599999995,
+		"preparationMs": 104.52175,
+		"hostStartupMs": 991.7275,
+		"migrationMs": 128.56554200000005,
+		"shutdownMs": 0.6472909999993135,
+		"totalMs": 8336.646583,
+		"exactRecordedOutcomes": true,
+		"runs": [
+			{
+				"run": 0,
+				"executionMs": 2666.443209,
+				"initializations": 27,
+				"snapshots": 0,
+				"restores": 0,
+				"steps": 115,
+				"cases": 27
+			},
+			{
+				"run": 1,
+				"executionMs": 2218.144959,
+				"initializations": 27,
+				"snapshots": 0,
+				"restores": 0,
+				"steps": 115,
+				"cases": 27
+			},
+			{
+				"run": 2,
+				"executionMs": 2226.2900420000005,
+				"initializations": 27,
+				"snapshots": 0,
+				"restores": 0,
+				"steps": 115,
+				"cases": 27
+			}
+		]
+	}
+]

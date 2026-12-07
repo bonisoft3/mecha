@@ -8,7 +8,8 @@
 # The schema initdb built is recorded once as <baseline>, whether the volume is
 # fresh or predates this runner. Then every migration the ledger lacks is
 # applied in name order and completed before the next starts. Idempotent SQL
-# reconciliations run transactionally after that on every invocation.
+# reconciliations run transactionally after that on every invocation, and the
+# machines' engines (engines.sql) after those.
 set -euo pipefail
 
 dir=$1
@@ -110,9 +111,10 @@ done
 
 # Permissions follow the current declaration, outside the immutable ledger.
 # Suppress inferred migrations so restating them does not alter pgroll history.
+# The engines come last, over the schema everything before them settled.
 for file in "$dir"/*.sql; do
 	[[ $(basename "$file") == flags.sql && -f "$dir/flags.document" ]] && continue
-	case "$(basename "$file")" in roles.sql | databases.sql) continue ;; esac
+	case "$(basename "$file")" in roles.sql | databases.sql | engines.sql) continue ;; esac
 	(
 		if [[ $(basename "$file") == flags.sql && -f "$dir/flags.release" ]]; then
 			cd "$dir"
@@ -121,6 +123,9 @@ for file in "$dir"/*.sql; do
 		ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$file"
 	)
 done
+if [ -f "$dir/engines.sql" ]; then
+	ask --single-transaction -c "SET LOCAL lock_timeout = '5s'; SET LOCAL statement_timeout = '60s'; SET LOCAL pgroll.no_inferred_migrations = 'TRUE';" --file="$dir/engines.sql"
+fi
 
 # PostgREST serves from a schema cache it reads once: a reader already running
 # is told, and one starting after this reads the schema fresh anyway.

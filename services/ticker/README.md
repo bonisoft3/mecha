@@ -359,7 +359,7 @@ about it.
 | host (process-compose) | the same container | 60s | not written |
 | cloud | Cloud Scheduler | 60s | not written |
 | edge (Cloudflare) | the object's alarm at the next owed instant, and an hourly Cron Trigger → POST from outside it | ms | wired ([the edge cluster](../../packages/mecha-edge/README.md#the-clock)) |
-| browser (wasm) | `setInterval` | ms | needs a different shell |
+| browser (wasm) | the page's timer at the next owed instant | ms | wired ([[../../packages/mecha-browser/clock.ts]]) |
 
 The binding floor is 60s, from Cloud Scheduler and CronJob. Local and compose
 may be told to go finer, which is the dangerous direction: a schedule that
@@ -368,6 +368,31 @@ keeps pace on a laptop and never does in the cloud.
 At k8s, deliberately **one** CronJob rather than one per schedule: the moment
 k8s objects hold schedules, the missed and overlap policies are k8s's at that
 tier and mecha's everywhere else.
+
+### Held time
+
+The browser shell uses the same `due.ts` and `sweep.ts`, with the page's
+`Time` capability supplying both the instant and the wait. Under
+`?clock=manual`, advancing that clock makes deadlines eligible; the sweep
+still writes the same tick rows through crud. The page's private PGlite
+connection also supplies that instant to `machine_clock()`, so entering a
+state and arming its next deadline agree with the ticker. See
+[[../../packages/mecha-browser/cluster.ts]] and
+[[../../../../plugins/pronto/bundle/held-clock.ts]].
+
+An isolated native test database can replace `machine_clock()` using
+`rowClockSql` and give the ticker handler the same instant through its `now`
+argument ([[../../packages/machine-test/row-session.ts]]). This changes time
+as input data; tick identity, wake-before-watermark ordering and CDC's LSN
+ordering remain the production contracts. `/poke` carries no time, and a
+page's query parameters cannot change a shared server's clock.
+
+Holding an entire native service stack needs more than this ticker seam.
+Its test owner must also control the ordinary clock service, Graphile's job
+delivery and retries, airlock expiry and housekeeping, and transport timers.
+Those services currently read their host or database clock. A held ticker
+alone therefore does not freeze that stack; the browser's manual-clock
+control applies to its own runtime and private database.
 
 ### The cloud clock, as a contract
 
@@ -481,11 +506,6 @@ Rejected:
   the ticker end to end.
 - **The k8s and host clocks**, when a tier needs one. Both run the same
   container as compose; only `?caller=` differs.
-- **The browser tier.** `due.ts` and `sweep.ts` port unchanged, as the edge
-  proves; `main.ts` does not — no Deno, no daprd to wake, and crud is
-  [the wasm PostgREST subset](../../docs/browser.md#what-stands-in-for-what). That subset answers
-  `resolution=ignore-duplicates` with a bare `ON CONFLICT DO NOTHING`, so the
-  derived key holds there too.
 - **A poke-specific credential.** `/poke` is routed on every app's public
   gateway and guarded only by `SERVICE_JWT` compared byte-for-byte, the token
   the ticker then writes with as `service`, which holds `BYPASSRLS`: the secret

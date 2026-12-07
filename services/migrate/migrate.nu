@@ -89,7 +89,10 @@ def main [dir: string, baseline: string] {
 			}
 			$latest = $name
 		}
-		let sql_files = (if ($dir | path exists) { do { cd $dir; glob "*.sql" --no-dir } | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql"] } } else { [] })
+		# Reconciliations in name order, then the machines' engines over the schema they settled.
+		let reconciles = (if ($dir | path exists) { do { cd $dir; glob "*.sql" --no-dir } | sort | where {|f| ($f | path basename) not-in ["roles.sql" "databases.sql" "engines.sql"] } } else { [] })
+		let engines = ($dir | path join "engines.sql")
+		let sql_files = ($reconciles | append (if ($engines | path exists) { [$engines] } else { [] }))
 		for file in $sql_files {
 			if ($file | path basename) == "flags.sql" and ($dir | path join flags.document | path exists) { continue }
 			let r = (do {

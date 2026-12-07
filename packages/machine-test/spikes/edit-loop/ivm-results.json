@@ -1,0 +1,149 @@
+{
+	"engine": "PGlite + pg_ivm 1.13",
+	"results": [
+		{
+			"edit": "unobserved input",
+			"directInvalidated": 0,
+			"ivmInvalidationMs": 2.2145000000000437,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"violations": 0
+		},
+		{
+			"edit": "guard edit, same decisions",
+			"directInvalidated": 28,
+			"ivmInvalidationMs": 3.2344580000001315,
+			"executed": 28,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 28
+			},
+			"violations": 0
+		},
+		{
+			"edit": "guard edit, changed decisions",
+			"directInvalidated": 28,
+			"ivmInvalidationMs": 3.3878339999998843,
+			"executed": 44,
+			"changedCells": 21,
+			"byKind": {
+				"dispatch": 28,
+				"transition": 8,
+				"oracle": 8
+			},
+			"violations": 0
+		},
+		{
+			"edit": "oracle edit introduces failures",
+			"directInvalidated": 32,
+			"ivmInvalidationMs": 1.9850420000002487,
+			"executed": 32,
+			"changedCells": 20,
+			"byKind": {
+				"oracle": 32
+			},
+			"violations": 19
+		},
+		{
+			"edit": "add absent handler",
+			"directInvalidated": 5,
+			"ivmInvalidationMs": 5.100750000000062,
+			"executed": 11,
+			"changedCells": 12,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 4,
+				"transition": 4,
+				"oracle": 2
+			},
+			"violations": 19
+		},
+		{
+			"edit": "actor-specific action edit",
+			"directInvalidated": 8,
+			"ivmInvalidationMs": 1.6714170000000195,
+			"executed": 23,
+			"changedCells": 23,
+			"byKind": {
+				"transition": 8,
+				"oracle": 8,
+				"dispatch": 7
+			},
+			"violations": 23
+		},
+		{
+			"edit": "helper edit",
+			"directInvalidated": 16,
+			"ivmInvalidationMs": 1.6222920000000158,
+			"executed": 69,
+			"changedCells": 42,
+			"byKind": {
+				"transition": 24,
+				"oracle": 24,
+				"dispatch": 21
+			},
+			"violations": 28
+		},
+		{
+			"edit": "query changes empty to matching",
+			"directInvalidated": 8,
+			"ivmInvalidationMs": 1.3370830000001206,
+			"executed": 24,
+			"changedCells": 32,
+			"byKind": {
+				"dispatch": 8,
+				"transition": 8,
+				"oracle": 8
+			},
+			"violations": 21
+		},
+		{
+			"edit": "initial state edit",
+			"directInvalidated": 7,
+			"ivmInvalidationMs": 1.299250000000029,
+			"executed": 88,
+			"changedCells": 43,
+			"byKind": {
+				"transition": 32,
+				"oracle": 32,
+				"dispatch": 24
+			},
+			"violations": 23
+		},
+		{
+			"edit": "remove handler",
+			"directInvalidated": 29,
+			"ivmInvalidationMs": 1.2243329999998878,
+			"executed": 86,
+			"changedCells": 108,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 31,
+				"transition": 31,
+				"oracle": 23
+			},
+			"violations": 2
+		},
+		{
+			"edit": "runtime version edit",
+			"directInvalidated": 291,
+			"ivmInvalidationMs": 3.2949579999999514,
+			"executed": 291,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 3,
+				"dispatch": 96,
+				"transition": 96,
+				"oracle": 96
+			},
+			"violations": 2
+		}
+	],
+	"predicateChecks": [
+		"unrelated insertion stays empty",
+		"matching insertion becomes nonempty",
+		"matching deletion becomes empty"
+	],
+	"scope": "SQL receipt invalidation and violation maintenance; JS schedules execution; full receipt sync outside timed invalidation"
+}

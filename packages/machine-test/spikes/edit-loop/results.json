@@ -1,0 +1,3267 @@
+{
+	"runtime": "v26.12.0",
+	"platform": "darwin",
+	"architecture": "arm64",
+	"fixture": "synthetic explicit-state machine; no SQL or browser work",
+	"timing": "execution only; graph construction, equality checking and reporting excluded",
+	"rows": [
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.04791699999999821,
+			"cleanMs": 11.945791,
+			"fraction": 0.004011203611380629,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.5342910000000103,
+			"cleanMs": 10.130666000000005,
+			"fraction": 0.05273996793498177,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 1.1285420000000101,
+			"cleanMs": 6.828457999999998,
+			"fraction": 0.1652704021903643,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.5129590000000093,
+			"cleanMs": 11.741624999999999,
+			"fraction": 0.043687223872335326,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 0.16491699999998843,
+			"cleanMs": 7.772790999999998,
+			"fraction": 0.02121721785649305,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.10299999999999443,
+			"cleanMs": 6.433542000000017,
+			"fraction": 0.016009843411295698,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 1.2883329999999944,
+			"cleanMs": 9.292915999999991,
+			"fraction": 0.13863603200545402,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.12041600000000585,
+			"cleanMs": 8.860584000000017,
+			"fraction": 0.013590074875426452,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 1.0889589999999885,
+			"cleanMs": 6.585291999999981,
+			"fraction": 0.16536229524825802,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 1.0623329999999953,
+			"cleanMs": 6.498457999999999,
+			"fraction": 0.16347462736544507,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 11.062749999999994,
+			"cleanMs": 6.485416000000015,
+			"fraction": 1.7057888036788957,
+			"executed": 4616,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 8,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.025417000000004464,
+			"cleanMs": 6.365542000000005,
+			"fraction": 0.00399290429628843,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.36045799999999417,
+			"cleanMs": 6.195999999999998,
+			"fraction": 0.058175919948352854,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 0.6539589999999862,
+			"cleanMs": 11.980750000000029,
+			"fraction": 0.05458414539991108,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.35479099999997743,
+			"cleanMs": 6.305666000000031,
+			"fraction": 0.05626542858438358,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 0.14920799999998735,
+			"cleanMs": 6.159749999999974,
+			"fraction": 0.024223061000850355,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.10012499999999136,
+			"cleanMs": 6.289207999999974,
+			"fraction": 0.015920128575806648,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 0.9593750000000227,
+			"cleanMs": 7.324332999999967,
+			"fraction": 0.13098462344626152,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.07979100000000017,
+			"cleanMs": 6.364666999999997,
+			"fraction": 0.012536555329603294,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 0.9471249999999714,
+			"cleanMs": 6.097541999999976,
+			"fraction": 0.1553289833837922,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 0.8767500000000155,
+			"cleanMs": 7.249250000000018,
+			"fraction": 0.12094354588405881,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 7.908625000000029,
+			"cleanMs": 7.250292000000002,
+			"fraction": 1.0908008946398335,
+			"executed": 4616,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 8,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.0072499999999990905,
+			"cleanMs": 7.177917000000036,
+			"fraction": 0.0010100423284358198,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.3472499999999741,
+			"cleanMs": 8.408875000000023,
+			"fraction": 0.04129565488843313,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 0.7438750000000027,
+			"cleanMs": 8.190375000000017,
+			"fraction": 0.09082306976176319,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.26462500000002365,
+			"cleanMs": 6.623874999999998,
+			"fraction": 0.0399501802192861,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 0.10112500000002456,
+			"cleanMs": 6.787250000000029,
+			"fraction": 0.014899259641242644,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.09695799999997234,
+			"cleanMs": 13.87620800000002,
+			"fraction": 0.006987355623378678,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 1.194582999999966,
+			"cleanMs": 7.218042000000025,
+			"fraction": 0.16549959116336005,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.09316599999999653,
+			"cleanMs": 6.849916000000007,
+			"fraction": 0.013601042698917246,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 1.15866699999998,
+			"cleanMs": 8.04000000000002,
+			"fraction": 0.14411281094527076,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 1.053416000000027,
+			"cleanMs": 10.63537500000001,
+			"fraction": 0.0990483175252425,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 8,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 8.36054200000001,
+			"cleanMs": 8.762374999999963,
+			"fraction": 0.9541410861781247,
+			"executed": 4616,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 8,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4616
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.014625000000023647,
+			"cleanMs": 34.77166700000009,
+			"fraction": 0.0004206010600533937,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.479959000000008,
+			"cleanMs": 37.205708999999956,
+			"fraction": 0.01290014389995924,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 0.9275420000000167,
+			"cleanMs": 34.101749999999925,
+			"fraction": 0.027199249305388105,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.5280839999999216,
+			"cleanMs": 40.00408399999992,
+			"fraction": 0.01320075220319812,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 0.22500000000002274,
+			"cleanMs": 42.570041999999944,
+			"fraction": 0.005285407047520015,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.16245900000001257,
+			"cleanMs": 36.464624999999955,
+			"fraction": 0.004455249436954659,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 1.4932080000000951,
+			"cleanMs": 38.03399999999999,
+			"fraction": 0.03925982016091117,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.16183399999999892,
+			"cleanMs": 60.74462500000004,
+			"fraction": 0.0026641698751123876,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 1.5969170000000759,
+			"cleanMs": 37.211708000000044,
+			"fraction": 0.042914369853705024,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 1.3925839999999425,
+			"cleanMs": 36.59291600000006,
+			"fraction": 0.038056109002079536,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 38.94908299999997,
+			"cleanMs": 37.27562499999999,
+			"fraction": 1.0448941634110758,
+			"executed": 18464,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 32,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.0060829999999896245,
+			"cleanMs": 36.399415999999974,
+			"fraction": 0.00016711806585000235,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.5991659999999683,
+			"cleanMs": 46.52629200000001,
+			"fraction": 0.012878008847126012,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 1.0278749999999945,
+			"cleanMs": 35.42766699999993,
+			"fraction": 0.02901334146558385,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.6029170000001614,
+			"cleanMs": 34.626333999999815,
+			"fraction": 0.017412094505879962,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 0.1846250000000964,
+			"cleanMs": 40.842750000000024,
+			"fraction": 0.004520386115041135,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1489169999999831,
+			"cleanMs": 42.788125000000036,
+			"fraction": 0.0034803347891496287,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 1.7907090000001062,
+			"cleanMs": 47.465416000000005,
+			"fraction": 0.03772660498751567,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.1349999999999909,
+			"cleanMs": 32.76316700000007,
+			"fraction": 0.0041204807825809585,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 1.3500409999999192,
+			"cleanMs": 35.76341699999989,
+			"fraction": 0.03774921730772883,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 1.646792000000005,
+			"cleanMs": 52.03387500000008,
+			"fraction": 0.03164845977740467,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 47.29054200000019,
+			"cleanMs": 37.05475000000001,
+			"fraction": 1.276234274958006,
+			"executed": 18464,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 32,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.006832999999915046,
+			"cleanMs": 40.29104099999995,
+			"fraction": 0.00016959105126906635,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.5572090000000571,
+			"cleanMs": 33.741791999999805,
+			"fraction": 0.016513912479813174,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 0.9970410000000811,
+			"cleanMs": 34.04545800000005,
+			"fraction": 0.02928558047302755,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.5628339999998389,
+			"cleanMs": 34.926124999999956,
+			"fraction": 0.016114985558799883,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 0.22533300000031886,
+			"cleanMs": 49.21033299999999,
+			"fraction": 0.004578977346085402,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.14154099999996106,
+			"cleanMs": 48.77491700000019,
+			"fraction": 0.002901921903833491,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 1.3490409999999429,
+			"cleanMs": 41.728000000000065,
+			"fraction": 0.03232939513036668,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.12900000000036016,
+			"cleanMs": 34.127542000000176,
+			"fraction": 0.0037799382094485297,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 1.4362500000002,
+			"cleanMs": 40.51362500000005,
+			"fraction": 0.03545103653401043,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 1.5057499999998072,
+			"cleanMs": 37.0004170000002,
+			"fraction": 0.0406954872967999,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 32,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 62.55362500000001,
+			"cleanMs": 39.868582999999944,
+			"fraction": 1.568995441849541,
+			"executed": 18464,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 32,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18464
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.0048750000000836735,
+			"cleanMs": 195.12883299999976,
+			"fraction": 0.00002498349385446117,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.5835839999999735,
+			"cleanMs": 160.51891699999987,
+			"fraction": 0.0036356088796685184,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 1.0918329999999514,
+			"cleanMs": 167.99500000000035,
+			"fraction": 0.006499199380933654,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.6675829999999223,
+			"cleanMs": 160.56879200000003,
+			"fraction": 0.004157613641385072,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 0.23566600000003746,
+			"cleanMs": 167.7353750000002,
+			"fraction": 0.001404986872924314,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1564170000001468,
+			"cleanMs": 151.66933299999982,
+			"fraction": 0.001031302748592868,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 1.4905829999997877,
+			"cleanMs": 159.71750000000065,
+			"fraction": 0.00933262166011728,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.16945799999939481,
+			"cleanMs": 172.98824999999943,
+			"fraction": 0.0009795925445768448,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 1.559374999999818,
+			"cleanMs": 214.50362500000028,
+			"fraction": 0.007269690663735012,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 1.7639170000002196,
+			"cleanMs": 179.09129100000064,
+			"fraction": 0.009849261737692277,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 187.04274999999961,
+			"cleanMs": 175.8234169999996,
+			"fraction": 1.0638102318304963,
+			"executed": 73856,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 128,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.025209000000359083,
+			"cleanMs": 163.45837500000016,
+			"fraction": 0.00015422274937187562,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.7778330000001006,
+			"cleanMs": 148.35270800000035,
+			"fraction": 0.005243133141864176,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 1.2353749999992942,
+			"cleanMs": 163.7362920000005,
+			"fraction": 0.007544906415733969,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.605333000000428,
+			"cleanMs": 159.48216700000012,
+			"fraction": 0.0037956155938138687,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 0.20799999999962893,
+			"cleanMs": 146.1319999999996,
+			"fraction": 0.0014233706511895374,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.15662499999962165,
+			"cleanMs": 151.2082500000006,
+			"fraction": 0.0010358231115009998,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 1.4375,
+			"cleanMs": 155.69820900000013,
+			"fraction": 0.009232604595984779,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.1682090000003882,
+			"cleanMs": 212.9997910000002,
+			"fraction": 0.0007897143899093686,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 1.5609169999997903,
+			"cleanMs": 143.62454100000014,
+			"fraction": 0.010868038213607163,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 1.5094159999989643,
+			"cleanMs": 154.3858340000006,
+			"fraction": 0.009776907381275398,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 151.18054200000006,
+			"cleanMs": 171.15737500000068,
+			"fraction": 0.883283831619873,
+			"executed": 73856,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 128,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.005167000001165434,
+			"cleanMs": 154.90720800000054,
+			"fraction": 0.00003335545238905485,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 0.7314170000008744,
+			"cleanMs": 155.7974579999991,
+			"fraction": 0.004694665814129514,
+			"executed": 176,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 176
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 1.1755410000005213,
+			"cleanMs": 190.22145799999998,
+			"fraction": 0.0061798548510784805,
+			"executed": 372,
+			"changedCells": 263,
+			"byKind": {
+				"dispatch": 176,
+				"transition": 98,
+				"oracle": 98
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 0.5762080000004062,
+			"cleanMs": 170.70729200000096,
+			"fraction": 0.0033754152693161047,
+			"executed": 192,
+			"changedCells": 148,
+			"byKind": {
+				"oracle": 192
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 0.22312500000043656,
+			"cleanMs": 152.17233300000044,
+			"fraction": 0.0014662652244441564,
+			"executed": 33,
+			"changedCells": 34,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 16,
+				"transition": 16
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1522079999995185,
+			"cleanMs": 152.75133300000016,
+			"fraction": 0.0009964430228541334,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 1.4998329999998532,
+			"cleanMs": 165.34541700000045,
+			"fraction": 0.009070907601871113,
+			"executed": 525,
+			"changedCells": 276,
+			"byKind": {
+				"transition": 180,
+				"oracle": 180,
+				"dispatch": 165
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.15808300000026065,
+			"cleanMs": 181.04791600000135,
+			"fraction": 0.0008731555904805857,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 1.7747920000001614,
+			"cleanMs": 166.8328339999989,
+			"fraction": 0.010638145726159474,
+			"executed": 564,
+			"changedCells": 243,
+			"byKind": {
+				"transition": 192,
+				"oracle": 192,
+				"dispatch": 180
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 1.7416670000002341,
+			"cleanMs": 157.8905419999992,
+			"fraction": 0.011030850726956419,
+			"executed": 558,
+			"changedCells": 724,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 191,
+				"transition": 191,
+				"oracle": 175
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 128,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 163.20979200000147,
+			"cleanMs": 152.83633299999929,
+			"fraction": 1.0678729906455047,
+			"executed": 73856,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 128,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73856
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.004000000000814907,
+			"cleanMs": 6.040709000000788,
+			"fraction": 0.0006621739270695518,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 4.135333000000173,
+			"cleanMs": 6.314875000000029,
+			"fraction": 0.6548558760070713,
+			"executed": 1408,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 1408
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 9.15179199999875,
+			"cleanMs": 7.944541999999274,
+			"fraction": 1.1519596724392152,
+			"executed": 3024,
+			"changedCells": 2169,
+			"byKind": {
+				"dispatch": 1408,
+				"transition": 808,
+				"oracle": 808
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 2.665458999999828,
+			"cleanMs": 9.569124999999985,
+			"fraction": 0.2785478296082277,
+			"executed": 1536,
+			"changedCells": 1194,
+			"byKind": {
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 0.8396250000005239,
+			"cleanMs": 10.105124999998225,
+			"fraction": 0.0830890266078521,
+			"executed": 257,
+			"changedCells": 258,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 128,
+				"transition": 128
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.103291999999783,
+			"cleanMs": 7.294207999999344,
+			"fraction": 0.014160824588466944,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 10.331041999999798,
+			"cleanMs": 7.057457999999315,
+			"fraction": 1.4638474646254787,
+			"executed": 4445,
+			"changedCells": 2328,
+			"byKind": {
+				"transition": 1524,
+				"oracle": 1524,
+				"dispatch": 1397
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.10195800000110466,
+			"cleanMs": 8.5748339999991,
+			"fraction": 0.011890375953763695,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 8.664666999999099,
+			"cleanMs": 7.9788750000006985,
+			"fraction": 1.0859509642648044,
+			"executed": 4596,
+			"changedCells": 1960,
+			"byKind": {
+				"transition": 1536,
+				"oracle": 1536,
+				"dispatch": 1524
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 8.096542000001136,
+			"cleanMs": 7.230958000000101,
+			"fraction": 1.119705300459638,
+			"executed": 4553,
+			"changedCells": 5951,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1535,
+				"transition": 1535,
+				"oracle": 1482
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 6.361666000000696,
+			"cleanMs": 6.791832999999315,
+			"fraction": 0.9366640787547835,
+			"executed": 4609,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.003457999999227468,
+			"cleanMs": 6.812207999999373,
+			"fraction": 0.0005076180878839557,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 2.3903339999997115,
+			"cleanMs": 8.25891700000102,
+			"fraction": 0.2894246303721682,
+			"executed": 1408,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 1408
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 5.4757079999999405,
+			"cleanMs": 7.982916999999361,
+			"fraction": 0.6859282139599321,
+			"executed": 3024,
+			"changedCells": 2169,
+			"byKind": {
+				"dispatch": 1408,
+				"transition": 808,
+				"oracle": 808
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 2.0128749999985303,
+			"cleanMs": 8.938292000000729,
+			"fraction": 0.2251968273131339,
+			"executed": 1536,
+			"changedCells": 1194,
+			"byKind": {
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 0.7575830000005226,
+			"cleanMs": 6.349958000000697,
+			"fraction": 0.11930519855413838,
+			"executed": 257,
+			"changedCells": 258,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 128,
+				"transition": 128
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.07041700000081619,
+			"cleanMs": 8.250249999999141,
+			"fraction": 0.008535135299030152,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 7.537709000000177,
+			"cleanMs": 7.660083000000668,
+			"fraction": 0.9840244550874344,
+			"executed": 4445,
+			"changedCells": 2328,
+			"byKind": {
+				"transition": 1524,
+				"oracle": 1524,
+				"dispatch": 1397
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.07512499999938882,
+			"cleanMs": 7.762584000000061,
+			"fraction": 0.00967783408197428,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 7.621708000000581,
+			"cleanMs": 8.193583999998737,
+			"fraction": 0.9302044135999284,
+			"executed": 4596,
+			"changedCells": 1960,
+			"byKind": {
+				"transition": 1536,
+				"oracle": 1536,
+				"dispatch": 1524
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 7.332875000000058,
+			"cleanMs": 7.56275000000096,
+			"fraction": 0.969604310601187,
+			"executed": 4553,
+			"changedCells": 5951,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1535,
+				"transition": 1535,
+				"oracle": 1482
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 6.790457999999489,
+			"cleanMs": 8.064416999999594,
+			"fraction": 0.842027142197611,
+			"executed": 4609,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.0030839999999443535,
+			"cleanMs": 9.89666699999907,
+			"fraction": 0.0003116200635976378,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 2.3334580000009737,
+			"cleanMs": 8.561792000000423,
+			"fraction": 0.2725431778768812,
+			"executed": 1408,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 1408
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 5.277374999999665,
+			"cleanMs": 8.04504199999974,
+			"fraction": 0.6559785517589388,
+			"executed": 3024,
+			"changedCells": 2169,
+			"byKind": {
+				"dispatch": 1408,
+				"transition": 808,
+				"oracle": 808
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 1.8566659999996773,
+			"cleanMs": 6.532500000001164,
+			"fraction": 0.2842198239570373,
+			"executed": 1536,
+			"changedCells": 1194,
+			"byKind": {
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 0.6567500000001019,
+			"cleanMs": 7.065249999999651,
+			"fraction": 0.09295495559253167,
+			"executed": 257,
+			"changedCells": 258,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 128,
+				"transition": 128
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.07104199999957928,
+			"cleanMs": 8.86145899999974,
+			"fraction": 0.008016964249293638,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 7.729583000000275,
+			"cleanMs": 8.580916999999317,
+			"fraction": 0.9007875265546667,
+			"executed": 4445,
+			"changedCells": 2328,
+			"byKind": {
+				"transition": 1524,
+				"oracle": 1524,
+				"dispatch": 1397
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.0946669999993901,
+			"cleanMs": 6.413875000000189,
+			"fraction": 0.014759720137886583,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 9.818874999999025,
+			"cleanMs": 5.916583000000173,
+			"fraction": 1.6595516364764489,
+			"executed": 4596,
+			"changedCells": 1960,
+			"byKind": {
+				"transition": 1536,
+				"oracle": 1536,
+				"dispatch": 1524
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 9.506624999999985,
+			"cleanMs": 5.4404169999997976,
+			"fraction": 1.7474074138067615,
+			"executed": 4553,
+			"changedCells": 5951,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1535,
+				"transition": 1535,
+				"oracle": 1482
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 128,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 8.78191599999991,
+			"cleanMs": 5.97899999999936,
+			"fraction": 1.4687934437198278,
+			"executed": 4609,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 1536,
+				"transition": 1536,
+				"oracle": 1536
+			},
+			"cleanExecuted": 4609
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.003749999999854481,
+			"cleanMs": 42.84354099999837,
+			"fraction": 0.00008752777927143379,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 15.696667000000161,
+			"cleanMs": 39.47691699999996,
+			"fraction": 0.3976163336159249,
+			"executed": 5632,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 5632
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 29.046125000000757,
+			"cleanMs": 43.31945800000176,
+			"fraction": 0.6705098895743242,
+			"executed": 12112,
+			"changedCells": 8697,
+			"byKind": {
+				"dispatch": 5632,
+				"transition": 3240,
+				"oracle": 3240
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 11.397166999999172,
+			"cleanMs": 39.37908300000163,
+			"fraction": 0.2894218486499216,
+			"executed": 6144,
+			"changedCells": 4778,
+			"byKind": {
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 4.095208000000639,
+			"cleanMs": 38.21758299999965,
+			"fraction": 0.10715507571477444,
+			"executed": 1025,
+			"changedCells": 1026,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 512,
+				"transition": 512
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1257919999989099,
+			"cleanMs": 65.8299590000006,
+			"fraction": 0.00191086249953321,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 37.874416999999085,
+			"cleanMs": 43.29337499999929,
+			"fraction": 0.8748317034650154,
+			"executed": 17885,
+			"changedCells": 9368,
+			"byKind": {
+				"transition": 6132,
+				"oracle": 6132,
+				"dispatch": 5621
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.19658400000116671,
+			"cleanMs": 35.37958400000025,
+			"fraction": 0.00555642485793969,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 35.82054099999914,
+			"cleanMs": 28.90270799999962,
+			"fraction": 1.239348956506069,
+			"executed": 18420,
+			"changedCells": 7848,
+			"byKind": {
+				"transition": 6144,
+				"oracle": 6144,
+				"dispatch": 6132
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 33.409208000000945,
+			"cleanMs": 26.526041999999507,
+			"fraction": 1.259487110817421,
+			"executed": 18249,
+			"changedCells": 23871,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6143,
+				"transition": 6143,
+				"oracle": 5962
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 28.05120800000077,
+			"cleanMs": 42.05225000000064,
+			"fraction": 0.6670560552645897,
+			"executed": 18433,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.008374999999432475,
+			"cleanMs": 34.73212500000045,
+			"fraction": 0.00024113122935703952,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 13.546916999999667,
+			"cleanMs": 34.016208000000915,
+			"fraction": 0.3982488877066868,
+			"executed": 5632,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 5632
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 27.614208000000872,
+			"cleanMs": 35.20658299999923,
+			"fraction": 0.7843478590353821,
+			"executed": 12112,
+			"changedCells": 8697,
+			"byKind": {
+				"dispatch": 5632,
+				"transition": 3240,
+				"oracle": 3240
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 11.681040999999823,
+			"cleanMs": 36.640667000001486,
+			"fraction": 0.31879990066772934,
+			"executed": 6144,
+			"changedCells": 4778,
+			"byKind": {
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 3.9877920000017184,
+			"cleanMs": 33.95233299999927,
+			"fraction": 0.11745266518214828,
+			"executed": 1025,
+			"changedCells": 1026,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 512,
+				"transition": 512
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.126166000000012,
+			"cleanMs": 34.82120800000121,
+			"fraction": 0.0036232516689256623,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 36.21508300000096,
+			"cleanMs": 29.765666999999667,
+			"fraction": 1.216672987707662,
+			"executed": 17885,
+			"changedCells": 9368,
+			"byKind": {
+				"transition": 6132,
+				"oracle": 6132,
+				"dispatch": 5621
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.13579200000094716,
+			"cleanMs": 33.65600000000086,
+			"fraction": 0.004034704064682187,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 36.78508300000067,
+			"cleanMs": 30.24579199999971,
+			"fraction": 1.2162049848124665,
+			"executed": 18420,
+			"changedCells": 7848,
+			"byKind": {
+				"transition": 6144,
+				"oracle": 6144,
+				"dispatch": 6132
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 33.566625000001295,
+			"cleanMs": 34.08379199999945,
+			"fraction": 0.9848266002797411,
+			"executed": 18249,
+			"changedCells": 23871,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6143,
+				"transition": 6143,
+				"oracle": 5962
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 49.18633300000147,
+			"cleanMs": 30.618415999999343,
+			"fraction": 1.6064297055733558,
+			"executed": 18433,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.005624999999781721,
+			"cleanMs": 37.36475000000064,
+			"fraction": 0.00015054295826364756,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 13.782583000000159,
+			"cleanMs": 35.148707999998805,
+			"fraction": 0.3921220376009447,
+			"executed": 5632,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 5632
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 27.112374999998792,
+			"cleanMs": 31.832500000000437,
+			"fraction": 0.851719940312524,
+			"executed": 12112,
+			"changedCells": 8697,
+			"byKind": {
+				"dispatch": 5632,
+				"transition": 3240,
+				"oracle": 3240
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 10.011500000000524,
+			"cleanMs": 44.08274999999958,
+			"fraction": 0.22710697495053325,
+			"executed": 6144,
+			"changedCells": 4778,
+			"byKind": {
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 3.1067500000008295,
+			"cleanMs": 31.832040999999663,
+			"fraction": 0.09759820301817475,
+			"executed": 1025,
+			"changedCells": 1026,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 512,
+				"transition": 512
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.14324999999917054,
+			"cleanMs": 33.82374999999956,
+			"fraction": 0.004235189770477028,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 40.1022920000014,
+			"cleanMs": 36.732624999998734,
+			"fraction": 1.0917349903526574,
+			"executed": 17885,
+			"changedCells": 9368,
+			"byKind": {
+				"transition": 6132,
+				"oracle": 6132,
+				"dispatch": 5621
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.17104199999994307,
+			"cleanMs": 36.19745900000089,
+			"fraction": 0.0047252488082088545,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 40.61387500000092,
+			"cleanMs": 32.699500000000626,
+			"fraction": 1.2420335173320736,
+			"executed": 18420,
+			"changedCells": 7848,
+			"byKind": {
+				"transition": 6144,
+				"oracle": 6144,
+				"dispatch": 6132
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 36.43454099999872,
+			"cleanMs": 28.596833000001425,
+			"fraction": 1.2740760838795298,
+			"executed": 18249,
+			"changedCells": 23871,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6143,
+				"transition": 6143,
+				"oracle": 5962
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 512,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 30.335041000000274,
+			"cleanMs": 28.944166999999652,
+			"fraction": 1.0480536890213714,
+			"executed": 18433,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 6144,
+				"transition": 6144,
+				"oracle": 6144
+			},
+			"cleanExecuted": 18433
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "unobserved input",
+			"incrementalMs": 0.0057500000002619345,
+			"cleanMs": 187.3782080000001,
+			"fraction": 0.0000306865993737219,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 61.14745800000128,
+			"cleanMs": 172.95654200000172,
+			"fraction": 0.35354232510037503,
+			"executed": 22528,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 22528
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 145.5841670000009,
+			"cleanMs": 225.0866670000014,
+			"fraction": 0.646791606719202,
+			"executed": 48464,
+			"changedCells": 34809,
+			"byKind": {
+				"dispatch": 22528,
+				"transition": 12968,
+				"oracle": 12968
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 51.22608299999956,
+			"cleanMs": 161.58212500000081,
+			"fraction": 0.3170281551873346,
+			"executed": 24576,
+			"changedCells": 19114,
+			"byKind": {
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "add absent handler",
+			"incrementalMs": 17.10112499999741,
+			"cleanMs": 171.02699999999822,
+			"fraction": 0.09999079092773415,
+			"executed": 4097,
+			"changedCells": 4098,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 2048,
+				"transition": 2048
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1729169999998703,
+			"cleanMs": 158.9547500000008,
+			"fraction": 0.001087837890971295,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "helper edit",
+			"incrementalMs": 232.80587500000183,
+			"cleanMs": 164.5503749999989,
+			"fraction": 1.414800027043411,
+			"executed": 71645,
+			"changedCells": 37528,
+			"byKind": {
+				"transition": 24564,
+				"oracle": 24564,
+				"dispatch": 22517
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.23725000000194996,
+			"cleanMs": 178.81995800000004,
+			"fraction": 0.0013267534712313818,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "initial state edit",
+			"incrementalMs": 178.91549999999916,
+			"cleanMs": 157.05816700000287,
+			"fraction": 1.139167121439765,
+			"executed": 73716,
+			"changedCells": 31400,
+			"byKind": {
+				"transition": 24576,
+				"oracle": 24576,
+				"dispatch": 24564
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "remove handler",
+			"incrementalMs": 186.804874999998,
+			"cleanMs": 141.62733300000036,
+			"fraction": 1.3189888635408924,
+			"executed": 73033,
+			"changedCells": 95551,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24575,
+				"transition": 24575,
+				"oracle": 23882
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 0,
+			"edit": "runtime version edit",
+			"incrementalMs": 146.39970900000117,
+			"cleanMs": 143.22279199999684,
+			"fraction": 1.0221816441059492,
+			"executed": 73729,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "unobserved input",
+			"incrementalMs": 0.004957999997714069,
+			"cleanMs": 178.64954099999886,
+			"fraction": 0.000027752660152169662,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 62.13129099999787,
+			"cleanMs": 169.35770799999955,
+			"fraction": 0.3668642646013965,
+			"executed": 22528,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 22528
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 128.95583400000032,
+			"cleanMs": 160.51829200000066,
+			"fraction": 0.8033715808538493,
+			"executed": 48464,
+			"changedCells": 34809,
+			"byKind": {
+				"dispatch": 22528,
+				"transition": 12968,
+				"oracle": 12968
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 53.570457999998325,
+			"cleanMs": 175.22729199999958,
+			"fraction": 0.305719830447408,
+			"executed": 24576,
+			"changedCells": 19114,
+			"byKind": {
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "add absent handler",
+			"incrementalMs": 19.134667000002082,
+			"cleanMs": 199.12241699999868,
+			"fraction": 0.0960949916553203,
+			"executed": 4097,
+			"changedCells": 4098,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 2048,
+				"transition": 2048
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.16287500000180444,
+			"cleanMs": 177.03266700000313,
+			"fraction": 0.0009200279403902419,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "helper edit",
+			"incrementalMs": 199.9700410000005,
+			"cleanMs": 166.76366699999926,
+			"fraction": 1.1991223543915077,
+			"executed": 71645,
+			"changedCells": 37528,
+			"byKind": {
+				"transition": 24564,
+				"oracle": 24564,
+				"dispatch": 22517
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.1895409999997355,
+			"cleanMs": 164.57837499999732,
+			"fraction": 0.0011516762150540045,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "initial state edit",
+			"incrementalMs": 170.52312500000335,
+			"cleanMs": 172.70808300000135,
+			"fraction": 0.987348837633743,
+			"executed": 73716,
+			"changedCells": 31400,
+			"byKind": {
+				"transition": 24576,
+				"oracle": 24576,
+				"dispatch": 24564
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "remove handler",
+			"incrementalMs": 167.01266699999906,
+			"cleanMs": 153.48474999999962,
+			"fraction": 1.0881385088746567,
+			"executed": 73033,
+			"changedCells": 95551,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24575,
+				"transition": 24575,
+				"oracle": 23882
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 1,
+			"edit": "runtime version edit",
+			"incrementalMs": 157.46604200000002,
+			"cleanMs": 138.0560000000005,
+			"fraction": 1.1405954250449053,
+			"executed": 73729,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "unobserved input",
+			"incrementalMs": 0.005375000000640284,
+			"cleanMs": 167.30687500000204,
+			"fraction": 0.000032126593725692495,
+			"executed": 0,
+			"changedCells": 1,
+			"byKind": {},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "guard edit, same decisions",
+			"incrementalMs": 69.29854200000045,
+			"cleanMs": 153.2039169999989,
+			"fraction": 0.4523287873899526,
+			"executed": 22528,
+			"changedCells": 1,
+			"byKind": {
+				"dispatch": 22528
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "guard edit, changed decisions",
+			"incrementalMs": 124.90191699999923,
+			"cleanMs": 143.9172499999986,
+			"fraction": 0.8678731493271338,
+			"executed": 48464,
+			"changedCells": 34809,
+			"byKind": {
+				"dispatch": 22528,
+				"transition": 12968,
+				"oracle": 12968
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "oracle edit introduces failures",
+			"incrementalMs": 60.005166999999346,
+			"cleanMs": 166.95800000000236,
+			"fraction": 0.359402765965084,
+			"executed": 24576,
+			"changedCells": 19114,
+			"byKind": {
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "add absent handler",
+			"incrementalMs": 20.011458000000857,
+			"cleanMs": 175.42433399999936,
+			"fraction": 0.11407458443023606,
+			"executed": 4097,
+			"changedCells": 4098,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 2048,
+				"transition": 2048
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "actor-specific action edit",
+			"incrementalMs": 0.1654579999994894,
+			"cleanMs": 167.8225420000017,
+			"fraction": 0.0009859104624901209,
+			"executed": 25,
+			"changedCells": 25,
+			"byKind": {
+				"transition": 9,
+				"oracle": 8,
+				"dispatch": 8
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "helper edit",
+			"incrementalMs": 197.39337499999965,
+			"cleanMs": 224.27804200000173,
+			"fraction": 0.8801279574216995,
+			"executed": 71645,
+			"changedCells": 37528,
+			"byKind": {
+				"transition": 24564,
+				"oracle": 24564,
+				"dispatch": 22517
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "query changes empty to matching",
+			"incrementalMs": 0.20970799999849987,
+			"cleanMs": 190.14508299999943,
+			"fraction": 0.0011028841592422376,
+			"executed": 36,
+			"changedCells": 48,
+			"byKind": {
+				"dispatch": 12,
+				"transition": 12,
+				"oracle": 12
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "initial state edit",
+			"incrementalMs": 175.92479200000162,
+			"cleanMs": 184.8070829999997,
+			"fraction": 0.9519374968977888,
+			"executed": 73716,
+			"changedCells": 31400,
+			"byKind": {
+				"transition": 24576,
+				"oracle": 24576,
+				"dispatch": 24564
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "remove handler",
+			"incrementalMs": 186.44012499999735,
+			"cleanMs": 181.8273330000011,
+			"fraction": 1.0253690791361727,
+			"executed": 73033,
+			"changedCells": 95551,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24575,
+				"transition": 24575,
+				"oracle": 23882
+			},
+			"cleanExecuted": 73729
+		},
+		{
+			"machines": 1,
+			"cases": 2048,
+			"repetition": 2,
+			"edit": "runtime version edit",
+			"incrementalMs": 170.59162500000093,
+			"cleanMs": 140.61845800000083,
+			"fraction": 1.213152436929723,
+			"executed": 73729,
+			"changedCells": 1,
+			"byKind": {
+				"discovery": 1,
+				"dispatch": 24576,
+				"transition": 24576,
+				"oracle": 24576
+			},
+			"cleanExecuted": 73729
+		}
+	]
+}

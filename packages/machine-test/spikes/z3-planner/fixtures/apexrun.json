@@ -1,0 +1,2104 @@
+{
+  "name": "apexrun",
+  "provenance": {
+    "sha256": "051481cbe4def35e27ba70aa38a444e385b1c528526bf3faf1803054c7678262",
+    "host": "pglite-sql",
+    "originalCases": 371,
+    "gaps": [
+      "[\"offered\",\"accept\",0]",
+      "[\"racing\",\"always\",0]"
+    ],
+    "costPolicy": "illustrative-v1: init20, step5, snapshot3, restore2, assertion1, snapshot-slot1; not fitted to elapsed time",
+    "databaseHashFormat": "scripts-v1"
+  },
+  "nodes": [
+    {
+      "id": "apexrun_challenge:0:root0",
+      "parent": null,
+      "cost": 20,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:0",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:1",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:2",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:3",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:4",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_challenge:0:5",
+      "parent": "apexrun_challenge:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:root0",
+      "parent": null,
+      "cost": 20,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:0",
+      "parent": "apexrun_duel:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:1",
+      "parent": "apexrun_duel:0:root0",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:2",
+      "parent": "apexrun_duel:0:1",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:3",
+      "parent": "apexrun_duel:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:4",
+      "parent": "apexrun_duel:0:1",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:5",
+      "parent": "apexrun_duel:0:4",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:6",
+      "parent": "apexrun_duel:0:4",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:7",
+      "parent": "apexrun_duel:0:4",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:8",
+      "parent": "apexrun_duel:0:4",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:9",
+      "parent": "apexrun_duel:0:8",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:10",
+      "parent": "apexrun_duel:0:9",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:11",
+      "parent": "apexrun_duel:0:9",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:12",
+      "parent": "apexrun_duel:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:13",
+      "parent": "apexrun_duel:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:14",
+      "parent": "apexrun_duel:0:11",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:15",
+      "parent": "apexrun_duel:0:14",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:16",
+      "parent": "apexrun_duel:0:14",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:17",
+      "parent": "apexrun_duel:0:14",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:18",
+      "parent": "apexrun_duel:0:14",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:19",
+      "parent": "apexrun_duel:0:18",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:20",
+      "parent": "apexrun_duel:0:18",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:21",
+      "parent": "apexrun_duel:0:18",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:22",
+      "parent": "apexrun_duel:0:18",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:23",
+      "parent": "apexrun_duel:0:18",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:24",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:25",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:26",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:27",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:28",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:29",
+      "parent": "apexrun_duel:0:23",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:30",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:31",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:32",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:33",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:34",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:35",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:36",
+      "parent": "apexrun_duel:0:29",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:37",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:38",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:39",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:40",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:41",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:42",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:43",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:44",
+      "parent": "apexrun_duel:0:36",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:45",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:46",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:47",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:48",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:49",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:50",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:51",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:52",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:53",
+      "parent": "apexrun_duel:0:44",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:54",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:55",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:56",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:57",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:58",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:59",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:60",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:61",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:62",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:63",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:64",
+      "parent": "apexrun_duel:0:53",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:65",
+      "parent": "apexrun_duel:0:8",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:66",
+      "parent": "apexrun_duel:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:67",
+      "parent": "apexrun_duel:0:9",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:68",
+      "parent": "apexrun_duel:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:69",
+      "parent": "apexrun_duel:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_duel:0:70",
+      "parent": "apexrun_duel:0:2",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:root0",
+      "parent": null,
+      "cost": 20,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:0",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:1",
+      "parent": "apexrun_presence:0:0",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:2",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:3",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:4",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:5",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:6",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:7",
+      "parent": "apexrun_presence:0:1",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:8",
+      "parent": "apexrun_presence:0:7",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:9",
+      "parent": "apexrun_presence:0:7",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:10",
+      "parent": "apexrun_presence:0:9",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:11",
+      "parent": "apexrun_presence:0:10",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:12",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:13",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:14",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:15",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:16",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:17",
+      "parent": "apexrun_presence:0:11",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:18",
+      "parent": "apexrun_presence:0:17",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:19",
+      "parent": "apexrun_presence:0:18",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:20",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:21",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:22",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:23",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:24",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:25",
+      "parent": "apexrun_presence:0:root0",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:26",
+      "parent": "apexrun_presence:0:25",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:27",
+      "parent": "apexrun_presence:0:25",
+      "cost": 5,
+      "snapshot": true,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:28",
+      "parent": "apexrun_presence:0:27",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    },
+    {
+      "id": "apexrun_presence:0:29",
+      "parent": "apexrun_presence:0:27",
+      "cost": 5,
+      "snapshot": false,
+      "snapshotCost": 3,
+      "restoreCost": 2,
+      "size": 1
+    }
+  ],
+  "cases": [
+    {
+      "id": "apexrun_challenge:0:case0",
+      "tip": "apexrun_challenge:0:0",
+      "covers": [
+        "apexrun_challenge:arrow:[\"offered\",\"after:30000\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_challenge:0:case1",
+      "tip": "apexrun_challenge:0:1",
+      "covers": [
+        "apexrun_challenge:arrow:[\"offered\",\"cancel\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_challenge:0:case2",
+      "tip": "apexrun_challenge:0:2",
+      "covers": [
+        "apexrun_challenge:refusal:[\"offered\",\"decline\",\"inviter\",\"not_target\"]"
+      ]
+    },
+    {
+      "id": "apexrun_challenge:0:case3",
+      "tip": "apexrun_challenge:0:3",
+      "covers": [
+        "apexrun_challenge:arrow:[\"offered\",\"decline\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_challenge:0:case4",
+      "tip": "apexrun_challenge:0:4",
+      "covers": [
+        "apexrun_challenge:refusal:[\"offered\",\"accept\",\"inviter\",\"not_target\"]"
+      ]
+    },
+    {
+      "id": "apexrun_challenge:0:case5",
+      "tip": "apexrun_challenge:0:5",
+      "covers": [
+        "apexrun_challenge:refusal:[\"offered\",\"accept\",\"target\",\"racer_unavailable\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case0",
+      "tip": "apexrun_duel:0:0",
+      "covers": [
+        "apexrun_duel:refusal:[\"waiting\",\"start\",null,\"waiting_for_players\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case1",
+      "tip": "apexrun_duel:0:2",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case2",
+      "tip": "apexrun_duel:0:3",
+      "covers": [
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"signalling\",\"describe\",\"b\",\"no_offer\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case3",
+      "tip": "apexrun_duel:0:5",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"signalling\",\"describe\",\"a\",\"described\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case4",
+      "tip": "apexrun_duel:0:6",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case5",
+      "tip": "apexrun_duel:0:7",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"signalling\",\"describe\",\"a\",\"described\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case6",
+      "tip": "apexrun_duel:0:10",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case7",
+      "tip": "apexrun_duel:0:12",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case8",
+      "tip": "apexrun_duel:0:13",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case9",
+      "tip": "apexrun_duel:0:15",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case10",
+      "tip": "apexrun_duel:0:16",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case11",
+      "tip": "apexrun_duel:0:17",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case12",
+      "tip": "apexrun_duel:0:19",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case13",
+      "tip": "apexrun_duel:0:20",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case14",
+      "tip": "apexrun_duel:0:21",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case15",
+      "tip": "apexrun_duel:0:22",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case16",
+      "tip": "apexrun_duel:0:24",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case17",
+      "tip": "apexrun_duel:0:25",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case18",
+      "tip": "apexrun_duel:0:26",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case19",
+      "tip": "apexrun_duel:0:27",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case20",
+      "tip": "apexrun_duel:0:28",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case21",
+      "tip": "apexrun_duel:0:30",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case22",
+      "tip": "apexrun_duel:0:31",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case23",
+      "tip": "apexrun_duel:0:32",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case24",
+      "tip": "apexrun_duel:0:33",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case25",
+      "tip": "apexrun_duel:0:34",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case26",
+      "tip": "apexrun_duel:0:35",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case27",
+      "tip": "apexrun_duel:0:37",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case28",
+      "tip": "apexrun_duel:0:38",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case29",
+      "tip": "apexrun_duel:0:39",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case30",
+      "tip": "apexrun_duel:0:40",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case31",
+      "tip": "apexrun_duel:0:41",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case32",
+      "tip": "apexrun_duel:0:42",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case33",
+      "tip": "apexrun_duel:0:43",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case34",
+      "tip": "apexrun_duel:0:45",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case35",
+      "tip": "apexrun_duel:0:46",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case36",
+      "tip": "apexrun_duel:0:47",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case37",
+      "tip": "apexrun_duel:0:48",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case38",
+      "tip": "apexrun_duel:0:49",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case39",
+      "tip": "apexrun_duel:0:50",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case40",
+      "tip": "apexrun_duel:0:51",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case41",
+      "tip": "apexrun_duel:0:52",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case42",
+      "tip": "apexrun_duel:0:54",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.closing\",\"after:15000\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case43",
+      "tip": "apexrun_duel:0:53",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case44",
+      "tip": "apexrun_duel:0:55",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case45",
+      "tip": "apexrun_duel:0:56",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case46",
+      "tip": "apexrun_duel:0:57",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case47",
+      "tip": "apexrun_duel:0:58",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case48",
+      "tip": "apexrun_duel:0:59",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case49",
+      "tip": "apexrun_duel:0:60",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case50",
+      "tip": "apexrun_duel:0:61",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case51",
+      "tip": "apexrun_duel:0:62",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"b\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case52",
+      "tip": "apexrun_duel:0:63",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+        "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case53",
+      "tip": "apexrun_duel:0:64",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"always\",1]",
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case54",
+      "tip": "apexrun_duel:0:65",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"after:150000\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case55",
+      "tip": "apexrun_duel:0:14",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case56",
+      "tip": "apexrun_duel:0:66",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"after:30000\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case57",
+      "tip": "apexrun_duel:0:67",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"cancel\",0]",
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case58",
+      "tip": "apexrun_duel:0:68",
+      "covers": [
+        "apexrun_duel:arrow:[\"waiting\",\"after:600000\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case59",
+      "tip": "apexrun_duel:0:69",
+      "covers": [
+        "apexrun_duel:arrow:[\"waiting\",\"cancel\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case60",
+      "tip": "apexrun_duel:0:70",
+      "covers": [
+        "apexrun_duel:arrow:[\"signalling\",\"cancel\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_duel:0:case61",
+      "tip": "apexrun_duel:0:36",
+      "covers": [
+        "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+        "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+        "apexrun_duel:arrow:[\"waiting\",\"start\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case0",
+      "tip": "apexrun_presence:0:2",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case1",
+      "tip": "apexrun_presence:0:3",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case2",
+      "tip": "apexrun_presence:0:4",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case3",
+      "tip": "apexrun_presence:0:5",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case4",
+      "tip": "apexrun_presence:0:6",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case5",
+      "tip": "apexrun_presence:0:8",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case6",
+      "tip": "apexrun_presence:0:12",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case7",
+      "tip": "apexrun_presence:0:13",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case8",
+      "tip": "apexrun_presence:0:14",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case9",
+      "tip": "apexrun_presence:0:15",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case10",
+      "tip": "apexrun_presence:0:16",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case11",
+      "tip": "apexrun_presence:0:19",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"hide\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"touch\",0]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case12",
+      "tip": "apexrun_presence:0:20",
+      "covers": [
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case13",
+      "tip": "apexrun_presence:0:21",
+      "covers": [
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case14",
+      "tip": "apexrun_presence:0:22",
+      "covers": [
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case15",
+      "tip": "apexrun_presence:0:23",
+      "covers": [
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case16",
+      "tip": "apexrun_presence:0:24",
+      "covers": [
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case17",
+      "tip": "apexrun_presence:0:26",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case18",
+      "tip": "apexrun_presence:0:28",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"name_required\"]"
+      ]
+    },
+    {
+      "id": "apexrun_presence:0:case19",
+      "tip": "apexrun_presence:0:29",
+      "covers": [
+        "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+        "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+        "apexrun_presence:arrow:[\"visible\",\"show\",0]"
+      ]
+    }
+  ],
+  "obligations": [
+    {
+      "id": "apexrun_challenge:arrow:[\"offered\",\"after:30000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_challenge:arrow:[\"offered\",\"cancel\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_challenge:arrow:[\"offered\",\"decline\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_challenge:refusal:[\"offered\",\"accept\",\"inviter\",\"not_target\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_challenge:refusal:[\"offered\",\"accept\",\"target\",\"racer_unavailable\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_challenge:refusal:[\"offered\",\"decline\",\"inviter\",\"not_target\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing\",\"after:150000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing\",\"always\",1]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing\",\"cancel\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing\",\"lift\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing.closing\",\"after:15000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"racing.open\",\"always\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"signalling\",\"after:30000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"signalling\",\"always\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"signalling\",\"cancel\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"signalling\",\"describe\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"waiting\",\"after:600000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"waiting\",\"cancel\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:arrow:[\"waiting\",\"start\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"a\",\"lifted\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"racing.closing\",\"lift\",\"b\",\"lifted\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"a\",\"lifted\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"racing.open\",\"lift\",\"b\",\"lifted\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"signalling\",\"describe\",\"a\",\"described\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"signalling\",\"describe\",\"b\",\"no_offer\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_duel:refusal:[\"waiting\",\"start\",null,\"waiting_for_players\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"hidden\",\"hide\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"hidden\",\"leave\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"hidden\",\"show\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"hidden\",\"touch\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"visible\",\"after:30000\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"visible\",\"hide\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"visible\",\"leave\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"visible\",\"show\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:arrow:[\"visible\",\"touch\",0]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"disconnected\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:refusal:[\"hidden\",\"show\",\"owner\",\"name_required\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"disconnected\"]",
+      "weight": 1,
+      "required": true
+    },
+    {
+      "id": "apexrun_presence:refusal:[\"visible\",\"show\",\"owner\",\"name_required\"]",
+      "weight": 1,
+      "required": true
+    }
+  ],
+  "budget": 5003,
+  "capacity": 4
+}

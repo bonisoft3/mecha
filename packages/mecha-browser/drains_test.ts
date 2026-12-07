@@ -223,11 +223,11 @@ Deno.test("a frozen archive's page sweeps nothing over the schedules it keeps", 
  * ?clock=manual: no wait comes due until the test advances past it. */
 function heldClock(start: number) {
   let now = start
-  const waits = new Set<{ at: number; fire: () => void }>()
+  const waits = new Set<{ at: number; fire: () => void; label?: { kind: string } }>()
   const time: Time = {
     now: () => now,
-    after: (ms, fire) => {
-      const wait = { at: now + ms, fire }
+    after: (ms, fire, label) => {
+      const wait = { at: now + ms, fire, label }
       waits.add(wait)
       return () => waits.delete(wait)
     },
@@ -236,7 +236,7 @@ function heldClock(start: number) {
     now += ms
     for (const w of [...waits]) if (w.at <= now) { waits.delete(w); w.fire() }
   }
-  return { time, advance, waits: () => [...waits].map((w) => w.at - now) }
+  return { time, advance, waits: () => [...waits].map((w) => w.at - now), kinds: () => [...waits].map((w) => w.label?.kind) }
 }
 
 Deno.test("under a held clock nothing is swept until the clock passes a due instant, and then only what is due", async () => {
@@ -253,6 +253,7 @@ Deno.test("under a held clock nothing is swept until the clock passes a due inst
     await cluster.swept()
     assert.deepEqual(await ticks(), [])
     assert.deepEqual(held.waits(), [5000])
+    assert.deepEqual(held.kinds(), ['ticker'])
     held.advance(4999)
     await cluster.swept()
     assert.deepEqual(await ticks(), [])
@@ -266,6 +267,71 @@ Deno.test("under a held clock nothing is swept until the clock passes a due inst
     assert.deepEqual(held.waits(), [])
   } finally {
     await cluster.stop()
+    await db.close()
+  }
+})
+
+Deno.test('a held clock batches drains only when it reaches the settle', async () => {
+  const held = heldClock(0)
+  const { db, cluster } = await pageWith({ drains: [DRAINS[1]], time: held.time })
+  try {
+    assert.deepEqual(held.waits(), [1000])
+    assert.deepEqual(held.kinds(), ['drain-batch'])
+    held.advance(1000)
+    await cluster.drains.idle()
+    await db.exec('DELETE FROM calls; INSERT INTO request (id) VALUES (1); INSERT INTO request (id) VALUES (2)')
+    assert.deepEqual(held.waits(), [1000])
+    assert.deepEqual(held.kinds(), ['drain-batch'])
+    held.advance(999)
+    assert.deepEqual(await outcomes(db), ['', ''])
+    held.advance(1)
+    await cluster.drains.idle()
+    assert.deepEqual(await outcomes(db), ['', ''])
+    assert.deepEqual(await calls(db), ['project'])
+  } finally {
+    await cluster.stop()
+    await db.close()
+  }
+})
+
+Deno.test('a held clock owns drain retry deadlines and cancellation', async () => {
+  const held = heldClock(0)
+  const { db, cluster, lines } = await pageWith({
+    drains: [{ name: 'apply', on: ['request'], call: 'apply', body: {} }], time: held.time,
+  }, "CREATE OR REPLACE FUNCTION apply(batch_size integer DEFAULT 50) RETURNS integer LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken'; END $$", 'INSERT INTO request (id) VALUES (1)')
+  try {
+    held.advance(1000)
+    await cluster.drains.idle()
+    assert.match(lines.join('\n'), /drain apply failed \(1 in a row\): broken/)
+    assert.equal(cluster.drains.retryAt(), 31_000)
+    assert.deepEqual(held.waits(), [30_000])
+    assert.deepEqual(held.kinds(), ['drain-retry'])
+
+    await db.exec(`CREATE OR REPLACE FUNCTION apply(batch_size integer DEFAULT 50) RETURNS integer LANGUAGE plpgsql AS $$
+      BEGIN RETURN 0; END $$`)
+    held.advance(30_000)
+    assert.deepEqual(held.waits(), [1000])
+    assert.deepEqual(held.kinds(), ['drain-batch'])
+    held.advance(1000)
+    await cluster.drains.idle()
+    assert.deepEqual(await outcomes(db), [''])
+    assert.equal(cluster.drains.retryAt(), null)
+
+    await db.exec(`CREATE OR REPLACE FUNCTION apply(batch_size integer DEFAULT 50) RETURNS integer LANGUAGE plpgsql AS $$
+      BEGIN RAISE EXCEPTION 'broken again'; END $$;
+      INSERT INTO request (id) VALUES (2)`)
+    held.advance(1000)
+    await cluster.drains.idle()
+    assert.deepEqual(held.waits(), [30_000])
+    assert.deepEqual(held.kinds(), ['drain-retry'])
+    const failures = lines.length
+    await cluster.stop()
+    assert.deepEqual(held.waits(), [])
+    assert.deepEqual(held.kinds(), [])
+    held.advance(30_000)
+    assert.equal(lines.length, failures)
+    assert.deepEqual(await outcomes(db), ['', ''])
+  } finally {
     await db.close()
   }
 })

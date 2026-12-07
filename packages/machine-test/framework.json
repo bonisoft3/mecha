@@ -1,0 +1,17 @@
+[
+  "prepared-image.test.ts",
+  "cel-oracle.test.ts",
+  "worker-pool.test.ts",
+  "input-read-index.test.ts",
+  "cortex-session.test.ts",
+  "execution-planner.test.ts",
+  "budgeted-execution-planner.test.ts",
+  "test-machine.test.ts",
+  "schedule-executor.test.ts",
+  "native-execution-planner.test.ts",
+  "battery.test.ts",
+  "planned-worker-pool.test.ts",
+  "seed.test.ts",
+  "witnesses.test.ts",
+  "composed-row.test.ts"
+]

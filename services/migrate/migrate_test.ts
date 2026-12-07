@@ -199,6 +199,18 @@ Deno.test("the migrate target carries every volume forward, and a failure keeps 
       assert.equal(await sql("SELECT (rolpassword IS NULL)::text FROM pg_authid WHERE rolname = 'lake_reader'"), "true");
     });
 
+    // The engines install over the schema the reconciliations settled, whatever
+    // the names sort to: a reconcile named after them once ran after the engines.
+    await t.step("the engines run after every reconciliation, whatever the names sort to", async () => {
+      const keyed = `${scratch}/lake-password.yaml`;
+      await Deno.writeTextFile(`${sets}/zz_order.sql`, "CREATE TABLE IF NOT EXISTS public.order_probe (seq serial, who text);\nINSERT INTO public.order_probe (who) VALUES ('zz_order');\n");
+      await Deno.writeTextFile(`${sets}/engines.sql`, "INSERT INTO public.order_probe (who) VALUES ('engines');\n");
+      await must(compose(["run", "--rm", "--no-deps", svc("migrate")], [mounted, keyed]), "migrate with a reconciliation and the engines");
+      assert.equal(await sql("SELECT string_agg(who, ',' ORDER BY seq) FROM public.order_probe"), "zz_order,engines");
+      await Deno.remove(`${sets}/zz_order.sql`);
+      await Deno.remove(`${sets}/engines.sql`);
+    });
+
     await t.step("an existing database with an incompatible pg_ivm catalog is refused before migrations", async () => {
       await sql("CREATE EXTENSION pg_ivm VERSION '1.13'");
       const before = await ledger();

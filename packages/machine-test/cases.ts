@@ -1,0 +1,885 @@
+import { type Edge, postman } from "./postman.ts";
+import { deriveStream, type Stream } from "./seed.ts";
+
+export type Shape =
+	| { type: "string"; maxLength: number; values?: string[] }
+	| { type: "integer"; min: number; max: number }
+	| { type: "boolean" }
+	| { type: "array"; maxItems: number; items: Shape }
+	| { type: "object"; fields: Record<string, Shape> };
+export type Transition = {
+	target?: string;
+	guard?: string[];
+	reduce?: string;
+	reenter?: boolean;
+};
+export type Reducer = {
+	name: string;
+	fuel: number;
+	entropy?: number;
+	initial: string;
+	initialize?: { input: Shape };
+	state: Shape;
+	events: Record<string, { tier: "mecha" | "omnishell"; payload: Shape }>;
+	states: Record<
+		string,
+		{
+			final: boolean;
+			initial?: string;
+			on: Record<string, Transition | Transition[]>;
+			always?: Transition[];
+			after?: Record<string, Transition[]>;
+		}
+	>;
+};
+export type Arrow = {
+	state: string;
+	key: string;
+	index: number;
+	target?: string;
+};
+export type Trace = {
+	state: string;
+	key: string;
+	index: number;
+	from: string;
+	to: string;
+};
+export const arrowId = (arrow: Arrow) =>
+	JSON.stringify([arrow.state, arrow.key, arrow.index]);
+export type Stimulus = {
+	kind: "event";
+	event: string;
+	payload: unknown;
+	actor?: string;
+} | { kind: "timer"; event: string };
+export type Scheduled = { event: string; at: number };
+export type Observation = {
+	environment?: unknown;
+	revision?: string;
+	phase: string;
+	state: unknown;
+	timers: Scheduled[];
+	views?: unknown;
+	public?: unknown;
+	rows?: unknown;
+};
+export type InputRead = { key: string; present: boolean; value: unknown };
+export type Outcome = {
+	kind: "accepted" | "rejected";
+	reason?: string;
+	trace: Trace[];
+	observation: Observation;
+	reads?: InputRead[];
+};
+export type Recorded = { stimulus: Stimulus; outcome: Outcome };
+export type TestCase = {
+	version: 1;
+	machine: string;
+	code: string;
+	/** The seed whose streams drew the tour and the payloads (seed.ts). */
+	seed?: string;
+	initial: Observation;
+	steps: Recorded[];
+};
+export interface MachineSession {
+	observe(): Promise<Observation>;
+	step(stimulus: Stimulus): Promise<Outcome>;
+	/** Lightweight transactional fork for sequential isolated runs when supported. */
+	forkEphemeral?(): Promise<MachineSession>;
+	fork(): Promise<MachineSession>;
+	close(): Promise<void>;
+}
+export type Coverage = {
+	seed?: string;
+	declared: string[];
+	covered: string[];
+	gaps: { arrow: string; reason: string }[];
+	failures: { trace: Recorded[]; stimulus: Stimulus; error: string }[];
+	cases: TestCase[];
+	attempts: number;
+};
+
+export function reducerGraph(
+	spec: Reducer,
+): { arrows: Arrow[]; edges: Edge<Arrow>[]; initial: string } {
+	const leaf = (name: string): string => {
+		const visited = new Set<string>();
+		while (spec.states[name]?.initial) {
+			if (visited.has(name)) throw new Error("cyclic initial state");
+			visited.add(name);
+			name = spec.states[name].initial!;
+		}
+		if (!spec.states[name]) throw new Error(`unknown target ${name}`);
+		return name;
+	};
+	const arrows: Arrow[] = [];
+	for (const [state, node] of Object.entries(spec.states)) {
+		for (const [event, candidates] of Object.entries(node.on)) {
+			for (
+				const [index, transition]
+					of (Array.isArray(candidates) ? candidates : [candidates]).entries()
+			) arrows.push({ state, key: event, index, target: transition.target });
+		}
+		for (const [index, transition] of (node.always ?? []).entries()) {
+			arrows.push({ state, key: "always", index, target: transition.target });
+		}
+		for (const [delay, candidates] of Object.entries(node.after ?? {})) {
+			for (const [index, transition] of candidates.entries()) {
+				arrows.push({
+					state,
+					key: `after:${delay}`,
+					index,
+					target: transition.target,
+				});
+			}
+		}
+	}
+	const edges: Edge<Arrow>[] = [];
+	for (const arrow of arrows) {
+		const leaves = spec.states[arrow.state].initial
+			? Object.keys(spec.states).filter((name) =>
+				name.startsWith(arrow.state + ".") && !spec.states[name].initial
+			)
+			: [arrow.state];
+		for (const from of leaves) {
+			let shadowed = false;
+			if (arrow.key !== "always" && !arrow.key.startsWith("after:")) {
+				for (
+					let current = from;
+					current !== arrow.state;
+					current = current.slice(0, current.lastIndexOf("."))
+				) {
+					if (spec.states[current].on[arrow.key]) {
+						shadowed = true;
+						break;
+					}
+				}
+			}
+			if (!shadowed) {
+				edges.push({
+					id: JSON.stringify([arrowId(arrow), from]),
+					from,
+					to: arrow.target ? leaf(arrow.target) : from,
+					action: arrow,
+				});
+			}
+		}
+	}
+	return { arrows, edges, initial: leaf(spec.initial) };
+}
+
+// Boundary witnesses are constructive. Their bounded product is input
+// search, not a claim that opaque cross-field preconditions are satisfied.
+// Under a stream, draws inside the shape's bounds follow them up to the limit:
+// the boundary table is always present, so a seed only adds.
+export function witnesses(shape: Shape, limit = 16, stream?: Stream): unknown[] {
+	const fixed = boundaries(shape, limit);
+	if (!stream || fixed.length >= limit) return fixed;
+	const seen = new Set(fixed.map((value) => JSON.stringify(value)));
+	const values = [...fixed];
+	for (let attempt = 0; values.length < limit && attempt < limit * 4; attempt++) {
+		const value = draw(shape, limit, stream);
+		if (value === undefined) break;
+		const key = JSON.stringify(value);
+		if (seen.has(key)) continue;
+		seen.add(key);
+		values.push(value);
+	}
+	return values;
+}
+
+const ALPHABET = "abcxyz019 -_";
+
+/** One value inside the shape's bounds, or undefined when the boundary table
+ * already is the whole domain. */
+function draw(shape: Shape, limit: number, stream: Stream): unknown {
+	switch (shape.type) {
+		case "boolean":
+			return undefined;
+		case "integer":
+			return stream.int(shape.min, shape.max);
+		case "string": {
+			if (shape.values) return shape.values.length > limit ? stream.pick(shape.values) : undefined;
+			const length = stream.int(0, Math.min(shape.maxLength, 64));
+			return Array.from({ length }, () => ALPHABET[stream.int(0, ALPHABET.length - 1)]).join("");
+		}
+		case "array": {
+			if (!shape.maxItems) return undefined;
+			const pool = witnesses(shape.items, limit, stream);
+			if (!pool.length) return undefined;
+			return Array.from({ length: stream.int(0, Math.min(shape.maxItems, 16)) }, () => stream.pick(pool));
+		}
+		case "object": {
+			const value: Record<string, unknown> = {};
+			for (const [name, field] of Object.entries(shape.fields)) {
+				const pool = witnesses(field, limit, stream);
+				if (!pool.length) return undefined;
+				value[name] = stream.pick(pool);
+			}
+			return value;
+		}
+	}
+}
+
+function boundaries(shape: Shape, limit: number): unknown[] {
+	switch (shape.type) {
+		case "boolean":
+			return [false, true];
+		case "integer":
+			return [
+				...new Set(
+					[shape.min, shape.max, 0, 1, -1].filter((n) =>
+						n >= shape.min && n <= shape.max
+					),
+				),
+			];
+		case "string":
+			return shape.values ? shape.values.slice(0, limit) : [
+				...new Set(
+					[
+						"",
+						"a",
+						"b",
+						"00000000-0000-0000-0000-000000000001",
+						"00000000-0000-0000-0000-000000000002",
+						"00000000-0000-0000-0000-000000000003",
+						"00000000-0000-0000-0000-000000000004",
+						"00000000-0000-0000-0000-000000000005",
+						"x".repeat(Math.min(shape.maxLength, 4096)),
+						"y".repeat(Math.min(shape.maxLength, 4096)),
+					].filter((s) => s.length <= shape.maxLength),
+				),
+			];
+		case "array": {
+			if (!shape.maxItems) return [[]];
+			const values = boundaries(shape.items, limit);
+			if (!values.length) return [[]];
+			const maxPrefix = Math.min(shape.maxItems, values.length);
+			const prefixes = Array.from(
+				{ length: Math.max(0, Math.min(maxPrefix, 6) - 2) },
+				(_, i) => values.slice(0, i + 2),
+			);
+			const candidates: unknown[][] = [
+				[],
+				values.slice(0, shape.maxItems),
+				...prefixes,
+				[values[0]],
+				Array.from(
+					{ length: Math.min(shape.maxItems, 16) },
+					(_, i) => values[i % values.length],
+				),
+				...values.slice(1, Math.max(1, limit - 3)).map((value) => [value]),
+			];
+			return [
+				...new Map(candidates.map((value) => [JSON.stringify(value), value]))
+					.values(),
+			].slice(0, limit);
+		}
+		case "object": {
+			const fields = Object.entries(shape.fields);
+			const domains = fields.map(([, value]) => boundaries(value, limit));
+			if (domains.some((values) => !values.length)) return [];
+			const base = Object.fromEntries(
+				fields.map(([name], i) => [name, domains[i][0]]),
+			);
+			const values = [base];
+			for (let offset = 0; offset < 7 && values.length < limit; offset++) {
+				values.push(
+					Object.fromEntries(
+						fields.map((
+							[name],
+							i,
+						) => [name, domains[i][(i + offset) % domains[i].length]]),
+					),
+				);
+			}
+			for (
+				let offset = 1;
+				values.length < limit && offset < Math.max(
+						1,
+						...domains.map((d) => d.length),
+					);
+				offset++
+			) {
+				values.push(
+					Object.fromEntries(
+						fields.map((
+							[name],
+							i,
+						) => [name, domains[i][offset % domains[i].length]]),
+					),
+				);
+			}
+			for (let i = 0; i < fields.length && values.length < limit; i++) {
+				for (const value of domains[i].slice(1)) {
+					if (values.length === limit) {
+						break;
+					}
+					values.push({ ...base, [fields[i][0]]: value });
+				}
+			}
+			return [
+				...new Map(values.map((value) => [JSON.stringify(value), value]))
+					.values(),
+			];
+		}
+	}
+}
+
+function route(
+	edges: Edge<Arrow>[],
+	from: string,
+	to: string,
+): Edge<Arrow>[] | undefined {
+	const queue = [{ state: from, path: [] as Edge<Arrow>[] }],
+		seen = new Set([from]);
+	for (let i = 0; i < queue.length; i++) {
+		if (queue[i].state === to) return queue[i].path;
+		for (const edge of edges) {
+			if (edge.from === queue[i].state && !seen.has(edge.to)) {
+				seen.add(edge.to);
+				queue.push({ state: edge.to, path: [...queue[i].path, edge] });
+			}
+		}
+	}
+}
+
+export async function coverReducer(
+	spec: Reducer,
+	root: MachineSession,
+	options: { code: string; actors?: string[]; budget?: number; seed?: string },
+): Promise<Coverage> {
+	const graph = reducerGraph(spec);
+	const stream = (purpose: string, ...identity: string[]) =>
+		options.seed === undefined ? undefined : deriveStream(options.seed, purpose, spec.name, ...identity);
+	const report: Coverage = {
+		...(options.seed === undefined ? {} : { seed: options.seed }),
+		declared: graph.arrows.map(arrowId),
+		covered: [],
+		gaps: [],
+		failures: [],
+		cases: [],
+		attempts: 0,
+	};
+	const covered = new Set<string>();
+	const budget = options.budget ?? 500;
+	const initial = await root.observe();
+	const plan = postman(initial.phase, graph.edges, 10, stream("tour"));
+	let session = await root.fork(), history: Recorded[] = [];
+	const save = () => {
+		if (history.length) {
+			report.cases.push({
+				version: 1,
+				machine: spec.name,
+				code: options.code,
+				...(options.seed === undefined ? {} : { seed: options.seed }),
+				initial,
+				steps: history,
+			});
+		}
+		history = [];
+	};
+	const reset = async () => {
+		save();
+		await session.close();
+		session = await root.fork();
+	};
+	const drive = async (
+		arrow: Arrow,
+		desired: Arrow = arrow,
+	): Promise<boolean> => {
+		if (arrow.key === "always") {
+			for (let round = 0; round < 3; round++) {
+				const phase = (await session.observe()).phase;
+				for (
+					const edge of graph.edges.filter((edge) =>
+						edge.from === phase && edge.to === phase &&
+						edge.action.key !== "always" &&
+						!edge.action.key.startsWith("after:")
+					)
+				) {
+					if (await drive(edge.action, arrow)) return true;
+					if ((await session.observe()).phase !== phase) return false;
+				}
+			}
+			return false;
+		}
+		const before = await session.observe();
+		const inputs: Stimulus[] = [];
+		if (arrow.key.startsWith("after:")) {
+			const event = `xstate.after.${arrow.key.slice(6)}.${arrow.state}`;
+			if (
+				before.timers.some((t) =>
+					t.event === event && !before.timers.some((other) => other.at < t.at)
+				)
+			) inputs.push({ kind: "timer", event });
+		} else {
+			const event = spec.events[arrow.key];
+			if (!event) throw new Error(`undeclared event ${arrow.key}`);
+			const actors = event.tier === "omnishell"
+				? options.actors ?? [undefined]
+				: [undefined];
+			for (const payload of witnesses(event.payload, 16, stream("witness", arrow.key, String(report.attempts)))) {
+				for (const actor of actors) {
+					inputs.push({
+						kind: "event",
+						event: arrow.key,
+						payload,
+						...(actor === undefined ? {} : { actor }),
+					});
+				}
+			}
+		}
+		for (const input of inputs) {
+			if (report.attempts >= budget) return false;
+			report.attempts++;
+			const attempt = await session.fork();
+			let retained = false;
+			try {
+				let outcome: Outcome;
+				try {
+					outcome = await attempt.step(input);
+				} catch (error) {
+					report.failures.push({
+						trace: history,
+						stimulus: input,
+						error: String(error),
+					});
+					continue;
+				}
+				if (outcome.kind === "rejected" && outcome.trace.length) {
+					throw new Error("refused step reported committed arrows");
+				}
+				for (const trace of outcome.trace) {
+					const id = arrowId(trace);
+					if (!report.declared.includes(id)) {
+						throw new Error(`host traced undeclared arrow ${id}`);
+					}
+					covered.add(id);
+				}
+				if (
+					outcome.kind === "rejected" ||
+					!outcome.trace.some((trace) => arrowId(trace) === arrowId(desired)) &&
+						!(desired !== arrow &&
+							JSON.stringify(outcome.observation.state) !==
+								JSON.stringify(before.state))
+				) {
+					report.cases.push({
+						version: 1,
+						machine: spec.name,
+						code: options.code,
+						initial,
+						steps: [...history, { stimulus: input, outcome }],
+					});
+					continue;
+				}
+				await session.close();
+				session = attempt;
+				retained = true;
+				history = [...history, { stimulus: input, outcome }];
+				return outcome.trace.some((trace) =>
+					arrowId(trace) === arrowId(desired)
+				);
+			} finally {
+				if (!retained) await attempt.close();
+			}
+		}
+		return false;
+	};
+	const traverse = async (edge: Edge<Arrow>) => {
+		if (await drive(edge.action)) return;
+		if ((await session.observe()).phase !== edge.from) return;
+		for (
+			const preparation of graph.edges.filter((candidate) =>
+				candidate.from === edge.from && candidate.to === edge.from &&
+				candidate.action.key !== "always" &&
+				!candidate.action.key.startsWith("after:") &&
+				arrowId(candidate.action) !== arrowId(edge.action)
+			)
+		) {
+			await drive(preparation.action);
+			if (await drive(edge.action)) return;
+			if ((await session.observe()).phase !== edge.from) return;
+		}
+	};
+	try {
+		for (const visit of plan.tour) {
+			if (report.attempts >= budget) break;
+			if (visit.kind === "reset") {
+				await reset();
+				continue;
+			}
+			const current = (await session.observe()).phase;
+			if (current !== visit.edge.from) {
+				const path = route(graph.edges, current, visit.edge.from);
+				if (!path) continue;
+				for (const edge of path) await traverse(edge);
+			}
+			if ((await session.observe()).phase === visit.edge.from) {
+				await drive(visit.edge.action);
+			}
+		}
+		for (const edge of graph.edges) {
+			if (!covered.has(arrowId(edge.action)) && report.attempts < budget) {
+				await reset();
+				const path = route(graph.edges, initial.phase, edge.from);
+				if (!path) continue;
+				for (const step of path) await traverse(step);
+				if ((await session.observe()).phase === edge.from) await traverse(edge);
+			}
+		}
+		save();
+	} finally {
+		await session.close();
+	}
+	report.covered = [...covered].sort();
+	for (const id of report.declared) {
+		if (!covered.has(id)) {
+			report.gaps.push({
+				arrow: id,
+				reason: report.attempts >= budget
+					? "execution budget exhausted"
+					: "no executed witness selected this arrow",
+			});
+		}
+	}
+	return report;
+}
+
+export async function replay(
+	test: TestCase,
+	session: MachineSession,
+	identity: { machine: string; code: string },
+	executed?: Recorded[],
+): Promise<void> {
+	if (
+		test.version !== 1 || test.machine !== identity.machine ||
+		test.code !== identity.code
+	) throw new Error("replay code identity differs");
+	const canonical = (value: unknown): unknown =>
+		Array.isArray(value)
+			? value.map(canonical)
+			: value !== null && typeof value === "object"
+			? Object.fromEntries(
+				Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map((
+					[key, v],
+				) => [key, canonical(v)]),
+			)
+			: value;
+	const equal = (left: unknown, right: unknown) =>
+		JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
+	if (!equal(await session.observe(), test.initial)) {
+		throw new Error("replay initial observation differs");
+	}
+	for (const [index, step] of test.steps.entries()) {
+		const observed = await session.step(step.stimulus);
+		if (observed.kind === "rejected" && observed.trace.length) {
+			throw new Error("refused step reported committed arrows");
+		}
+		if (!equal(observed, step.outcome)) {
+			throw new Error(
+				`replay diverged at step ${index}: ${JSON.stringify(observed)}`,
+			);
+		}
+		executed?.push({ stimulus: step.stimulus, outcome: observed });
+	}
+}
+
+/** Select the smallest subset of recorded cases preserving every covered
+ * declared arrow plus one shortest witness per distinct rejection reason. */
+export function selectReplayCases(
+	spec: Reducer,
+	cases: readonly TestCase[],
+): TestCase[] {
+	const declaredSet = new Set(reducerGraph(spec).arrows.map(arrowId));
+	const target = new Set<string>();
+	const entries = cases.map((test, index) => {
+		const arrows = new Set<string>();
+		for (const step of test.steps) {
+			for (const trace of step.outcome.trace) {
+				const id = arrowId(trace);
+				if (declaredSet.has(id)) {
+					arrows.add(id);
+					target.add(id);
+				}
+			}
+		}
+		const last = test.steps.at(-1);
+		const rejectionReason = last?.outcome.kind === "rejected"
+			? (last.outcome.reason ?? "")
+			: undefined;
+		return { test, index, arrows, rejectionReason };
+	});
+
+	const selectedIndices = new Set<number>();
+	while (target.size > 0) {
+		let best: typeof entries[number] | undefined;
+		let bestGain = 0;
+		for (const entry of entries) {
+			if (selectedIndices.has(entry.index)) continue;
+			let gain = 0;
+			for (const arrow of entry.arrows) {
+				if (target.has(arrow)) gain++;
+			}
+			if (
+				gain > bestGain ||
+				(gain === bestGain && gain > 0 && best && (
+					entry.test.steps.length < best.test.steps.length ||
+					(entry.test.steps.length === best.test.steps.length &&
+						entry.index < best.index)
+				))
+			) {
+				best = entry;
+				bestGain = gain;
+			}
+		}
+		if (!best || bestGain === 0) break;
+		selectedIndices.add(best.index);
+		for (const arrow of best.arrows) target.delete(arrow);
+	}
+
+	const rejectionBest = new Map<string, typeof entries[number]>();
+	for (const entry of entries) {
+		if (entry.rejectionReason === undefined) continue;
+		const prev = rejectionBest.get(entry.rejectionReason);
+		if (
+			!prev ||
+			entry.test.steps.length < prev.test.steps.length ||
+			(entry.test.steps.length === prev.test.steps.length &&
+				entry.index < prev.index)
+		) {
+			rejectionBest.set(entry.rejectionReason, entry);
+		}
+	}
+	for (const entry of rejectionBest.values()) {
+		selectedIndices.add(entry.index);
+	}
+
+	return [...selectedIndices].sort((a, b) => a - b).map((i) => cases[i]);
+}
+
+/** Replay previously captured cases against an already-initialized session root
+ * without re-running exploratory graph search. */
+export async function replayCoverage(
+	spec: Reducer,
+	root: MachineSession,
+	cases: readonly TestCase[],
+	identity: { machine: string; code: string },
+	options: { minimal?: boolean } = {},
+): Promise<Coverage> {
+	const declared = reducerGraph(spec).arrows.map(arrowId);
+	const declaredSet = new Set(declared);
+	const covered = new Set<string>();
+	const replayed: TestCase[] = [];
+	const failures: Coverage["failures"] = [];
+	let attempts = 0;
+	const selected = (options.minimal ?? true)
+		? selectReplayCases(spec, cases)
+		: cases;
+	if (!selected.length) {
+		await root.observe();
+	}
+	for (const test of selected) {
+		attempts++;
+		const session = root.forkEphemeral
+			? await root.forkEphemeral()
+			: await root.fork();
+		const executed: Recorded[] = [];
+		try {
+			await replay(test, session, identity, executed);
+			replayed.push(test);
+			for (const step of test.steps) {
+				if (step.outcome.kind === "rejected" && step.outcome.trace.length) {
+					throw new Error("refused step reported committed arrows");
+				}
+				for (const trace of step.outcome.trace) {
+					const id = arrowId(trace);
+					if (!declaredSet.has(id)) {
+						throw new Error(`host traced undeclared arrow ${id}`);
+					}
+					covered.add(id);
+				}
+			}
+		} catch (error) {
+			failures.push({
+				trace: executed,
+				stimulus: test.steps[executed.length]?.stimulus ??
+					test.steps[0]?.stimulus ??
+					{ kind: "event", event: "", payload: {} },
+				error: error instanceof Error ? error.message : String(error),
+			});
+		} finally {
+			await session.close();
+		}
+	}
+	const sortedCovered = [...covered].sort();
+	return {
+		declared,
+		covered: sortedCovered,
+		gaps: declared.filter((id) => !covered.has(id)).map((arrow) => ({
+			arrow,
+			reason: "not covered in replayed cases",
+		})),
+		failures,
+		cases: replayed,
+		attempts,
+	};
+}
+
+/** Execute previously discovered cases against another host session without
+ * requiring output parity, recording this host's own observations for replay. */
+export async function coverFromCases(
+	spec: Reducer,
+	root: MachineSession,
+	cases: readonly TestCase[],
+	identity: { machine: string; code: string },
+	options: { minimal?: boolean } = {},
+): Promise<Coverage> {
+	const declared = reducerGraph(spec).arrows.map(arrowId);
+	const declaredSet = new Set(declared);
+	const covered = new Set<string>();
+	const recordedCases: TestCase[] = [];
+	const failures: Coverage["failures"] = [];
+	const hostRejections = new Map<string, string>();
+	let attempts = 0;
+
+	const seedArrowsOf = (test: TestCase) => {
+		const arrows = new Set<string>();
+		for (const step of test.steps) {
+			for (const trace of step.outcome.trace) {
+				const id = arrowId(trace);
+				if (declaredSet.has(id)) arrows.add(id);
+			}
+		}
+		return arrows;
+	};
+
+	const runSeedCase = async (seedCase: TestCase) => {
+		attempts++;
+		const session = root.forkEphemeral
+			? await root.forkEphemeral()
+			: await root.fork();
+		const steps: Recorded[] = [];
+		let failedStimulus: Stimulus = seedCase.steps[0]?.stimulus ??
+			{ kind: "event", event: "", payload: {} };
+		let stepIndex = 0;
+		try {
+			const initial = await session.observe();
+			for (const [index, recordedStep] of seedCase.steps.entries()) {
+				stepIndex = index;
+				failedStimulus = recordedStep.stimulus;
+				const outcome = await session.step(recordedStep.stimulus);
+				if (outcome.kind === "rejected" && outcome.trace.length) {
+					throw new Error("refused step reported committed arrows");
+				}
+				steps.push({ stimulus: recordedStep.stimulus, outcome });
+				if (outcome.kind === "accepted") {
+					for (const trace of outcome.trace) {
+						const id = arrowId(trace);
+						if (!declaredSet.has(id)) {
+							throw new Error(`host traced undeclared arrow ${id}`);
+						}
+						covered.add(id);
+					}
+				} else {
+					const reason = outcome.reason
+						? `rejected by host: ${outcome.reason}`
+						: "rejected by host";
+					for (const dropped of seedCase.steps.slice(index)) {
+						for (const trace of dropped.outcome.trace) {
+							const id = arrowId(trace);
+							if (declaredSet.has(id) && !hostRejections.has(id)) {
+								hostRejections.set(id, reason);
+							}
+						}
+					}
+					break;
+				}
+			}
+			recordedCases.push({
+				version: 1,
+				machine: identity.machine,
+				code: identity.code,
+				initial,
+				steps,
+			});
+		} catch (error) {
+			const errorMessage = error instanceof Error ? error.message : String(error);
+			for (const dropped of seedCase.steps.slice(stepIndex)) {
+				for (const trace of dropped.outcome.trace) {
+					const id = arrowId(trace);
+					if (declaredSet.has(id) && !hostRejections.has(id)) {
+						hostRejections.set(id, `host threw during execution: ${errorMessage}`);
+					}
+				}
+			}
+			failures.push({
+				trace: steps,
+				stimulus: failedStimulus,
+				error: errorMessage,
+			});
+		} finally {
+			await session.close();
+		}
+	};
+
+	const useMinimal = options.minimal ?? true;
+	const selected = useMinimal ? selectReplayCases(spec, cases) : cases;
+	const runIndices = new Set<number>();
+	if (!selected.length) {
+		await root.observe();
+	}
+	for (const seedCase of selected) {
+		const idx = cases.indexOf(seedCase);
+		if (idx !== -1) runIndices.add(idx);
+		await runSeedCase(seedCase);
+	}
+	// If the minimal subset missed arrows present in other seed cases (e.g. a
+	// shorter seed rejected by this host), try unrun seed cases for those arrows.
+	if (useMinimal) {
+		const entryArrows = cases.map(seedArrowsOf);
+		const missingFromSeed = new Set<string>();
+		for (const arrows of entryArrows) {
+			for (const arrow of arrows) {
+				if (!covered.has(arrow)) missingFromSeed.add(arrow);
+			}
+		}
+		while (missingFromSeed.size > 0) {
+			let bestIndex = -1;
+			let bestGain = 0;
+			for (let i = 0; i < cases.length; i++) {
+				if (runIndices.has(i)) continue;
+				let gain = 0;
+				for (const arrow of entryArrows[i]) {
+					if (missingFromSeed.has(arrow)) gain++;
+				}
+				if (
+					gain > bestGain ||
+					(gain === bestGain && gain > 0 && bestIndex !== -1 &&
+						cases[i].steps.length < cases[bestIndex].steps.length)
+				) {
+					bestIndex = i;
+					bestGain = gain;
+				}
+			}
+			if (bestIndex === -1 || bestGain === 0) break;
+			runIndices.add(bestIndex);
+			await runSeedCase(cases[bestIndex]);
+			for (const arrow of covered) missingFromSeed.delete(arrow);
+		}
+	}
+
+	const sortedCovered = [...covered].sort();
+	return {
+		declared,
+		covered: sortedCovered,
+		gaps: declared.filter((id) => !covered.has(id)).map((arrow) => ({
+			arrow,
+			reason: hostRejections.get(arrow) ?? "no executed witness selected this arrow",
+		})),
+		failures,
+		cases: recordedCases,
+		attempts,
+	};
+}

@@ -20,6 +20,7 @@
 // platform's CPU limit at the edge, nothing in a page.
 import type { PGlite } from '@electric-sql/pglite'
 import { backoff } from './clock.ts'
+import type { Time } from './cluster.ts'
 
 export interface Drain {
   name: string
@@ -36,6 +37,8 @@ export interface DrainsConfig {
   /** The one chain every use of `db` goes through: PGlite is one connection. */
   serialize: <T>(fn: () => Promise<T>) => Promise<T>
   log: (line: string) => void
+  /** The clock that decides when a batch and a retry become due. */
+  time?: Time
   /** Told when the earliest retry moved — a call failed, or a failed drain
    * recovered — by a host whose timers do not outlive it (the object's
    * alarm), which reads it again from retryAt and calls retryDue when it is
@@ -61,6 +64,14 @@ export interface Drains {
 /** The container stream's batching period. */
 export const SETTLE_MS = 1000
 
+const hostTime: Time = {
+  now: () => Date.now(),
+  after: (ms, fire) => {
+    const timer = setTimeout(fire, ms)
+    return () => clearTimeout(timer)
+  },
+}
+
 const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/
 const ident = (s: string) => `"${s.replaceAll('"', '""')}"`
 function refuse(message: string): never {
@@ -78,6 +89,7 @@ interface State { drain: Drain; sql: string; owed: boolean; failures: number; re
 
 export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
   const { db, serialize, log } = cfg
+  const time = cfg.time ?? hostTime
   const states: State[] = cfg.drains.map((drain) => {
     if (!IDENTIFIER.test(drain.call)) refuse(`drain ${drain.name} calls ${drain.call}, which is not a function's name`)
     // A trigger reports its table unqualified, so a qualified name never wakes.
@@ -114,8 +126,8 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
   })
   if (states.length === 0) return { retryAt: () => null, retryDue: () => Promise.resolve(), idle: () => Promise.resolve(), stop: () => Promise.resolve() }
 
-  let settling: ReturnType<typeof setTimeout> | null = null
-  let retrying: ReturnType<typeof setTimeout> | null = null
+  let settling: (() => void) | null = null
+  let retrying: (() => void) | null = null
   let busy = false
   let current: Promise<void> = Promise.resolve()
   let stopped = false
@@ -129,12 +141,12 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
   }
 
   const settle = () => {
-    if (!stopped && settling === null && !busy) settling = setTimeout(() => { current = run() }, SETTLE_MS)
+    if (!stopped && settling === null && !busy) settling = time.after(SETTLE_MS, () => { current = run() }, { kind: 'drain-batch' })
   }
   const retryAt = () => states.reduce<number | null>((m, s) => s.retryAt !== null && (m === null || s.retryAt < m) ? s.retryAt : m, null)
   const retryDue = (): Promise<void> => {
     for (const s of states) {
-      if (s.retryAt === null || s.retryAt > Date.now()) continue
+      if (s.retryAt === null || s.retryAt > time.now()) continue
       s.owed = true
       s.retryAt = null
     }
@@ -143,17 +155,17 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
     return new Promise((resolve) => passing.push(resolve))
   }
   const armRetry = () => {
-    if (retrying !== null) clearTimeout(retrying)
+    retrying?.()
     retrying = null
     const at = retryAt()
     if (at === null || stopped || cfg.retry) return
     // A timer may fire a little before its instant; what is not yet due is
     // armed again rather than dropped.
-    retrying = setTimeout(() => {
+    retrying = time.after(Math.max(at - time.now(), 0), () => {
       retrying = null
       void retryDue()
       armRetry()
-    }, Math.max(at - Date.now(), 0))
+    }, { kind: 'drain-retry' })
   }
 
   // A call's own writes notify after its commit, while it still runs, so a
@@ -180,7 +192,7 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
         s.retryAt = null
       } catch (e) {
         s.failures++
-        s.retryAt = Date.now() + backoff(s.failures)
+        s.retryAt = time.now() + backoff(s.failures)
         failed = true
         log(`drain ${s.drain.name} failed (${s.failures} in a row): ${e instanceof Error ? e.message : String(e)}`)
       }
@@ -217,8 +229,8 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
     idle: () => quiet() ? Promise.resolve() : new Promise((resolve) => waiters.push(resolve)),
     stop: async () => {
       stopped = true
-      if (settling !== null) clearTimeout(settling)
-      if (retrying !== null) clearTimeout(retrying)
+      settling?.()
+      retrying?.()
       settling = retrying = null
       await current
       await serialize(() => unlisten())

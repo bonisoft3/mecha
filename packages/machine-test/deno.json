@@ -1,0 +1,23 @@
+{
+	"nodeModulesDir": "none",
+	"imports": {
+		"module": "node:module",
+		"util": "node:util",
+		"zlib": "node:zlib",
+		"fs": "node:fs",
+		"fs/promises": "node:fs/promises",
+		"stream": "node:stream",
+		"stream/promises": "node:stream/promises",
+		"@electric-sql/pglite": "npm:@electric-sql/pglite@0.5.17",
+		"acorn": "npm:acorn@8.19.0",
+		"acorn-walk": "npm:acorn-walk@8.3.5"
+	},
+	"lint": {
+		"rules": {
+			"exclude": [
+				"no-import-prefix",
+				"require-await"
+			]
+		}
+	}
+}

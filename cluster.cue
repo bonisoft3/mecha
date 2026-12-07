@@ -156,10 +156,10 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 
 // Graphile Worker's schema, the airlock's tables and the job key's function,
 // placed where an effect is declared, by default on the first digits after the
-// steps a caller opens with (pronto's 000-010: extensions, roles, grants,
-// types, tables, policies, publication, validations, and the machines, whose
-// guards are plpgsql and resolve add_job, the ledger and the job key only when
-// they run). A caller whose own steps hold those digits places them elsewhere
+// steps a caller opens with (pronto's 000-010 by default: extensions, roles,
+// grants, types, tables, policies, publication, functions, validations, and
+// the machines, whose guards are plpgsql and resolve add_job, the ledger and
+// the job key only when they run). A caller whose own steps hold those digits places them elsewhere
 // (state.steps), keeping the ledger before the airlock and the airlock before
 // the job key. Every caller step that can write a row into an invoking
 // state, a held seed included, is numbered above them, since such a row claims

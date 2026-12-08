@@ -1347,6 +1347,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// The door's port is the host's pick; auth reads this
 							// default as whichever port the request came through.
 							WEBAUTHN_ORIGIN:        "${WEBAUTHN_ORIGIN:-https://localhost:*}"
+							// Further sites the door serves by Host, each under
+							// WEBAUTHN_RP_ID; empty, WEBAUTHN_ORIGIN is the only one.
+							WEBAUTHN_ORIGINS:       "${WEBAUTHN_ORIGINS:-}"
 							ANDROID_APK_KEY_HASHES: "${ANDROID_APK_KEY_HASHES:-}"
 							NATIVE_SCHEMES:         "${NATIVE_SCHEMES:-}"
 							// The local stack is the dev deployment.

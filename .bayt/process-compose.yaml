@@ -167,6 +167,7 @@ processes:
     - PORT=${AUTH_HTTP_PORT:-20440}
     - PRONTO_DEPLOYMENT=dev
     - WEBAUTHN_ORIGIN=${WEBAUTHN_ORIGIN:-https://localhost:*}
+    - WEBAUTHN_ORIGINS=${WEBAUTHN_ORIGINS:-}
     - WEBAUTHN_RP_ID=${WEBAUTHN_RP_ID:-localhost}
   caddy:
     depends_on:

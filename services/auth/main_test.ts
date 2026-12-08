@@ -14,6 +14,7 @@ import {
 import { isoBase64URL, isoCBOR, isoUint8Array, toHash } from "@simplewebauthn/server/helpers";
 import {
   admittedOrigin,
+  admittedOrigins,
   androidOrigins,
   ceremonyOrigin,
   ceremonyOrigins,
@@ -925,11 +926,11 @@ Deno.test({
 // A passkey as a browser makes one: an EC2 P-256 key under a "none"
 // attestation, and client data naming the page's origin.
 type Cbor = Parameters<typeof isoCBOR.encode>[0];
-async function passkey() {
+async function passkey(rpId = "localhost") {
   const pair = await crypto.subtle.generateKey({ name: "ECDSA", namedCurve: "P-256" }, true, ["sign", "verify"]);
   const raw = new Uint8Array(await crypto.subtle.exportKey("raw", pair.publicKey));
   const id = crypto.getRandomValues(new Uint8Array(16));
-  const rpIdHash = await toHash(isoUint8Array.fromUTF8String("localhost"));
+  const rpIdHash = await toHash(isoUint8Array.fromUTF8String(rpId));
   const b64 = (bytes: Uint8Array) => isoBase64URL.fromBuffer(bytes);
   const clientData = (type: string, challenge: string, origin: string) =>
     isoUint8Array.fromUTF8String(JSON.stringify({ type, challenge, origin, crossOrigin: false }));
@@ -1406,6 +1407,66 @@ Deno.test("the dev door's origin is the forwarded Host's, a container's name inc
   assert(doorOrigin("https://localhost:*", "evil.example:8443") !== "https://evil.example:8443");
   assert(doorOrigin("https://localhost:*", null).endsWith("*"));
   assert(ceremonyOrigin("https://localhost:*", "caddy:8443") !== "https://caddy:8443");
+});
+
+// One app with two fronts behind one door, each on its own host: with the one
+// configured origin standing for both, a guest minted on the second host had
+// its adoption answered 403 "another origin".
+Deno.test("a door serving several sites by Host has each one's origin, and nothing beyond them", () => {
+  const others = admittedOrigins("app.example", "https://app.example", "https://ops.app.example, https://app.example,https://ops.app.example");
+  assertEquals(new Set(others.values()), new Set(["https://ops.app.example", "https://app.example"]));
+  assertEquals(doorOrigin("https://app.example", "ops.app.example", others), "https://ops.app.example");
+  assertEquals(doorOrigin("https://app.example", "OPS.app.example:443", others), "https://ops.app.example");
+  assertEquals(doorOrigin("https://app.example", "app.example", others), "https://app.example");
+  // Any other Host leaves the configured origin, as before.
+  assertEquals(doorOrigin("https://app.example", "evil.example", others), "https://app.example");
+  assertEquals(doorOrigin("https://app.example", "caddy:8443", others), "https://app.example");
+  assertEquals(doorOrigin("https://app.example", "ops.app.example:8443", others), "https://app.example");
+  assertEquals(doorOrigin("https://app.example", null, others), "https://app.example");
+  assertEquals(doorOrigin("https://app.example", "ops.app.example"), "https://app.example");
+  // A ceremony follows the same site, beside an Android app's origins.
+  assertEquals(ceremonyOrigin("https://app.example", "ops.app.example", others), "https://ops.app.example");
+  assertEquals(ceremonyOrigins("https://app.example", "ops.app.example", ["android:x"], others), ["https://ops.app.example", "android:x"]);
+  assertEquals(ceremonyOrigins("https://app.example", "evil.example", [], others), ["https://app.example"]);
+  // Behind the dev door a listed site is exact too, and the rest is the dev door's.
+  const local = admittedOrigins("localhost", "https://localhost:*", "https://localhost:8443");
+  assertEquals(doorOrigin("https://localhost:*", "localhost:8443", local), "https://localhost:8443");
+  assertEquals(doorOrigin("https://localhost:*", "caddy:8443", local), "https://caddy:8443");
+  // An empty list leaves only the primary origin.
+  assertEquals(new Set(admittedOrigins("app.example", "https://app.example").values()), new Set(["https://app.example"]));
+  assertEquals(new Set(admittedOrigins("app.example", "https://app.example", " , ").values()), new Set(["https://app.example"]));
+});
+
+Deno.test("a further origin is held to what WEBAUTHN_ORIGIN is, and is never a wildcard", async () => {
+  assertThrows(() => admittedOrigins("app.example", "https://app.example", "https://other.example"), Error, "is not on WEBAUTHN_RP_ID");
+  assertThrows(() => admittedOrigins("app.example", "https://app.example", "https://badapp.example"), Error, "is not on WEBAUTHN_RP_ID");
+  assertThrows(() => admittedOrigins("app.example", "https://app.example", "http://ops.app.example"), Error, "is not https");
+  assertThrows(() => admittedOrigins("app.example", "https://app.example", "https://ops.app.example/"), Error, "is not an origin");
+  assertThrows(() => admittedOrigins("localhost", "https://localhost:*", "https://localhost:*"), Error, "only WEBAUTHN_ORIGIN may name");
+  assertThrows(() => admittedOrigins("localhost", "https://localhost", "http://localhost"), Error, "Host localhost matches both");
+  assertThrows(() => admittedOrigins("localhost", "https://localhost", "http://localhost:443"), Error, "Host localhost:443 matches both");
+  assertThrows(() => admittedOrigins("localhost", "https://localhost:*", "http://localhost:8443"), Error, "conflicts with");
+  assertThrows(() => admittedOrigins("localhost", "https://app.localhost", "http://localhost,https://localhost"), Error, "matches both");
+  assertThrows(() => admittedOrigins("localhost", "https://localhost", "ftp://localhost"), Error, "is not https");
+  const { success, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: ["run", "-A", "--frozen", fileURLToPath(new URL("./main.ts", import.meta.url))],
+    env: { WEBAUTHN_RP_ID: "app.example", WEBAUTHN_ORIGIN: "https://app.example", WEBAUTHN_ORIGINS: "https://other.example", PRONTO_CONFIG: "" },
+    stdout: "null",
+    stderr: "piped",
+  }).output();
+  assert(!success);
+  assertStringIncludes(new TextDecoder().decode(stderr), "WEBAUTHN_ORIGINS entry https://other.example is not on WEBAUTHN_RP_ID");
+});
+
+Deno.test("a handler validates inherited sites against its own relying party", async () => {
+  const { success, stderr } = await new Deno.Command(Deno.execPath(), {
+    args: ["eval", "--frozen", `import { coreFor } from ${JSON.stringify(new URL("./main.ts", import.meta.url).href)};
+      coreFor({ rpId: "other.example", origin: "https://other.example" });`],
+    env: { WEBAUTHN_RP_ID: "app.example", WEBAUTHN_ORIGIN: "https://app.example", WEBAUTHN_ORIGINS: "https://ops.app.example" },
+    stderr: "piped",
+  }).output();
+  assert(!success);
+  assertStringIncludes(new TextDecoder().decode(stderr), "https://ops.app.example is not on WEBAUTHN_RP_ID other.example");
 });
 
 /** A provider's sign-in, hinted at a guest or not. */
@@ -1987,6 +2048,62 @@ Deno.test({
     const refused = await handler(atDoor("/auth/session/adopt", {}, door, token, own, origin));
     assertEquals(refused.status, 409);
     await refused.body?.cancel();
+  },
+});
+
+Deno.test({
+  name: "a passkey registered on the primary site signs in on a listed site",
+  ...opts,
+  async fn() {
+    const primary = "app.example";
+    const secondary = "ops.app.example";
+    const serve = createHandler({ rpId: primary, origin: `https://${primary}`, origins: [`https://${secondary}`] });
+    const key = await passkey(primary);
+    const registration = await (await serve(atDoor("/auth/register/start", {}, primary))).json();
+    const made = await serve(atDoor("/auth/register/verify", {
+      state: registration.state,
+      response: key.register(registration.challenge, `https://${primary}`),
+    }, primary));
+    assertEquals(made.status, 200);
+    const account = await made.json();
+    const login = await (await serve(atDoor("/auth/login/start", {}, secondary))).json();
+    const signed = await serve(atDoor("/auth/login/verify", {
+      state: login.state,
+      response: await key.login(login.challenge, `https://${secondary}`),
+    }, secondary));
+    assertEquals(signed.status, 200);
+    assertEquals((await signed.json()).user.id, account.user.id);
+  },
+});
+
+Deno.test({
+  name: "a guest minted on a second site of the door is adopted there; from elsewhere it is still refused",
+  ...opts,
+  async fn() {
+    const site = "ops.app.example";
+    const mint = async (serve: (req: Request) => Promise<Response>) =>
+      (await (await serve(atDoor("/auth/guest", { cookie: false }, site, undefined, undefined, `https://${site}`))).json()).token;
+    // One origin configured: the second site is another origin, as before.
+    const single = createHandler({ rpId: "app.example", origin: "https://app.example", origins: [] });
+    const lone = await single(atDoor("/auth/session/adopt", {}, site, await mint(single), undefined, `https://${site}`));
+    assertEquals(lone.status, 403);
+    await lone.body?.cancel();
+    // Listed, the site's own page adopts it, and the cookie is that host's own.
+    const serve = createHandler({ rpId: "app.example", origin: "https://app.example", origins: `https://${site}` });
+    const token = await mint(serve);
+    const adopted = await serve(atDoor("/auth/session/adopt", {}, site, token, undefined, `https://${site}`));
+    assertEquals([adopted.status, Boolean(cookies(adopted)[SESSION_COOKIE])], [200, true]);
+    assert(adopted.headers.getSetCookie().every((c) => !/;\s*domain=/i.test(c)), "no cookie is shared with a sibling host");
+    // Another listed site's page, or a foreign one, is still another origin.
+    for (const origin of ["https://app.example", "https://evil.test"]) {
+      const refused = await serve(atDoor("/auth/session/adopt", {}, site, await mint(serve), undefined, origin));
+      assertEquals(refused.status, 403, origin);
+      await refused.body?.cancel();
+    }
+    // A Host outside the set is the configured origin's, as before.
+    const elsewhere = await serve(atDoor("/auth/session/adopt", {}, "evil.test", await mint(serve), undefined, "https://evil.test"));
+    assertEquals(elsewhere.status, 403);
+    await elsewhere.body?.cancel();
   },
 });
 

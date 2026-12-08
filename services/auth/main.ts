@@ -63,32 +63,60 @@ const DEV_DOOR = "https://localhost:*";
  * ceremony with a 401; so is one no ceremony's origin can equal. DEV_DOOR
  * stands for localhost.
  */
-export function admittedOrigin(rpId: string, origin: string): string {
+export function admittedOrigin(rpId: string, origin: string, name = "WEBAUTHN_ORIGIN"): string {
   if (origin === DEV_DOOR) {
     if (rpId === "localhost") return origin;
     throw new Error(
-      `WEBAUTHN_ORIGIN is the dev door ${DEV_DOOR}, which serves only WEBAUTHN_RP_ID=localhost; ` +
-        `set WEBAUTHN_ORIGIN to the origin ${rpId}'s pages are served from`,
+      `${name} is the dev door ${DEV_DOOR}, which serves only WEBAUTHN_RP_ID=localhost; ` +
+        `set ${name} to the origin ${rpId}'s pages are served from`,
     );
   }
   // A ceremony's origin is bare, scheme://host[:port], and WebAuthn runs only
   // in a secure context: https, or http on localhost.
   const url = new URL(origin);
   if (url.origin !== origin) {
-    throw new Error(`WEBAUTHN_ORIGIN ${origin} is not an origin, which no ceremony's equals; set it to ${url.origin}`);
+    throw new Error(`${name} ${origin} is not an origin, which no ceremony's equals; set it to ${url.origin}`);
   }
-  if (url.protocol !== "https:" && url.hostname !== "localhost") {
-    throw new Error(`WEBAUTHN_ORIGIN ${origin} is not https, where no browser makes a ceremony`);
+  if (url.protocol !== "https:" && !(url.protocol === "http:" && url.hostname === "localhost")) {
+    throw new Error(`${name} ${origin} is not https, where no browser makes a ceremony`);
   }
   if (url.hostname === rpId || url.hostname.endsWith(`.${rpId}`)) return origin;
   throw new Error(
-    `WEBAUTHN_ORIGIN ${origin} is not on WEBAUTHN_RP_ID ${rpId}, so no ceremony made there verifies; ` +
+    `${name} ${origin} is not on WEBAUTHN_RP_ID ${rpId}, so no ceremony made there verifies; ` +
       `set WEBAUTHN_RP_ID to the domain its pages are served under`,
   );
 }
 
+export function admittedOrigins(rpId: string, primary: string, raw?: string | readonly string[]): ReadonlyMap<string, string> {
+  const sites = new Map<string, string>();
+  const register = (origin: string) => {
+    const url = new URL(origin);
+    if (primary === DEV_DOOR && url.hostname === "localhost" && url.protocol !== "https:") {
+      throw new Error(`${origin} conflicts with ${DEV_DOOR}`);
+    }
+    const hosts = [url.host];
+    if (!url.port) hosts.push(`${url.hostname}:${url.protocol === "https:" ? 443 : 80}`);
+    for (const host of hosts) {
+      const previous = sites.get(host);
+      if (previous && previous !== origin) throw new Error(`Host ${host} matches both ${previous} and ${origin}`);
+      sites.set(host, origin);
+    }
+  };
+  if (admittedOrigin(rpId, primary) !== DEV_DOOR) register(primary);
+  const entries = typeof raw === "string" ? raw.split(",") : raw ?? [];
+  for (const entry of entries) {
+    const origin = entry.trim();
+    if (!origin) continue;
+    if (origin === DEV_DOOR) throw new Error(`only WEBAUTHN_ORIGIN may name ${DEV_DOOR}`);
+    register(admittedOrigin(rpId, origin, "WEBAUTHN_ORIGINS entry"));
+  }
+  return sites;
+}
+
 const RP_ID = required("WEBAUTHN_RP_ID");
-const ORIGIN = admittedOrigin(RP_ID, required("WEBAUTHN_ORIGIN"));
+const ORIGIN = required("WEBAUTHN_ORIGIN");
+const ORIGINS = Deno.env.get("WEBAUTHN_ORIGINS");
+const SITES = admittedOrigins(RP_ID, ORIGIN, ORIGINS);
 const ANDROID_ORIGINS = androidOrigins(Deno.env.get("ANDROID_APK_KEY_HASHES"));
 const NATIVE_SCHEMES = nativeSchemesFrom(Deno.env.get("NATIVE_SCHEMES"));
 const PROVIDERS = await deploymentProviders(Deno.env.toObject());
@@ -107,19 +135,26 @@ const ENV_RECOVERY = resolveRecoveryConfig({
  * it forwards; a Host other than localhost leaves DEV_DOOR itself, which no
  * page's origin equals.
  */
-export function ceremonyOrigin(configured: string, host: string | null): string {
+export function ceremonyOrigin(configured: string, host: string | null, sites?: ReadonlyMap<string, string>): string {
+  const site = host === null ? undefined : sites?.get(host.toLowerCase());
+  if (site !== undefined) return site;
   if (configured !== DEV_DOOR) return configured;
   return host !== null && /^localhost(:\d+)?$/.test(host) ? `https://${host}` : configured;
 }
 
 /**
  * The origin a page the door served has, which its cookies and same-origin
- * checks are for. A configured origin is exact. Behind the dev door the Host
- * forwarded names it: localhost, or a container network's one-label name such
- * as `caddy`, where a stack's own browser reaches the door, though no passkey
- * on localhost verifies there. A dotted Host leaves DEV_DOOR itself.
+ * checks are for. A further origin (WEBAUTHN_ORIGINS) is the one
+ * whose host the request's Host names exactly, for a door serving several
+ * sites by Host; any other Host leaves the configured origin. A configured
+ * origin is exact. Behind the dev door the Host forwarded names it: localhost,
+ * or a container network's one-label name such as `caddy`, where a stack's own
+ * browser reaches the door, though no passkey on localhost verifies there. A
+ * dotted Host leaves DEV_DOOR itself.
  */
-export function doorOrigin(configured: string, host: string | null): string {
+export function doorOrigin(configured: string, host: string | null, sites?: ReadonlyMap<string, string>): string {
+  const site = host === null ? undefined : sites?.get(host.toLowerCase());
+  if (site !== undefined) return site;
   if (configured !== DEV_DOOR) return configured;
   return host !== null && /^[a-z0-9-]+(:\d+)?$/.test(host) ? `https://${host}` : configured;
 }
@@ -129,8 +164,9 @@ export function ceremonyOrigins(
   configured: string,
   host: string | null,
   android: readonly string[] = ANDROID_ORIGINS,
+  sites?: ReadonlyMap<string, string>,
 ): string[] {
-  return [ceremonyOrigin(configured, host), ...android];
+  return [ceremonyOrigin(configured, host, sites), ...android];
 }
 
 // A shape token outlives one long-poll cycle and little else: Electric holds a
@@ -518,6 +554,7 @@ export type AuthHandlerOptions = {
   admin?: AdminPolicy;
   rpId?: string;
   origin?: string;
+  origins?: string | readonly string[];
   androidApkKeyHashes?: string | readonly string[];
   nativeSchemes?: string | readonly string[];
   providers?: Record<string, Provider>;
@@ -527,7 +564,10 @@ export type AuthHandlerOptions = {
 
 export function coreFor(opts: AuthHandlerOptions) {
   const rpId = opts.rpId ?? RP_ID;
-  const configured = opts.origin !== undefined ? admittedOrigin(rpId, opts.origin) : ORIGIN;
+  const configured = opts.origin ?? ORIGIN;
+  const sites = rpId === RP_ID && configured === ORIGIN && opts.origins === undefined
+    ? SITES
+    : admittedOrigins(rpId, configured, opts.origins ?? ORIGINS);
   const android = opts.androidApkKeyHashes !== undefined ? androidOrigins(opts.androidApkKeyHashes) : ANDROID_ORIGINS;
   const recovery = opts.recovery
     ? resolveRecoveryConfig({
@@ -552,8 +592,8 @@ export function coreFor(opts: AuthHandlerOptions) {
     admin: opts.admin ?? (Deno.env.get("ADMIN_POLICY") ? JSON.parse(Deno.env.get("ADMIN_POLICY")!) : undefined),
     secret: JWT_SECRET,
     rpId: () => rpId,
-    origin: (req) => doorOrigin(configured, req.headers.get("host")),
-    ceremonyOrigins: (req) => ceremonyOrigins(configured, req.headers.get("host"), android),
+    origin: (req) => doorOrigin(configured, req.headers.get("host"), sites),
+    ceremonyOrigins: (req) => ceremonyOrigins(configured, req.headers.get("host"), android, sites),
     providers: opts.providers ?? PROVIDERS,
     nativeSchemes: opts.nativeSchemes !== undefined ? nativeSchemesFrom(opts.nativeSchemes) : NATIVE_SCHEMES,
     fetcher: opts.fetcher,

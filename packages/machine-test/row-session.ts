@@ -111,7 +111,7 @@ export function rowClockSql(now?: number): string {
 	if (now !== undefined && (!Number.isSafeInteger(now) || now < 0)) {
 		throw new Error("invalid held clock");
 	}
-	return `CREATE SCHEMA machine_test;
+	return `CREATE SCHEMA IF NOT EXISTS machine_test;
     CREATE TABLE machine_test.clock(now bigint NOT NULL);
     INSERT INTO machine_test.clock VALUES (${
 		now ?? "floor(extract(epoch FROM public.machine_clock()) * 1000)::bigint"
@@ -134,6 +134,7 @@ export class RowSession implements MachineSession {
 		private readonly role = "service",
 		private readonly tables: string[] = [],
 		private readonly dirtyTables = false,
+		private readonly ephemeralFork = true,
 	) {}
 	async fork() {
 		return new RowSession(
@@ -145,12 +146,13 @@ export class RowSession implements MachineSession {
 			this.role,
 			this.tables,
 			this.dirtyTables,
+			this.ephemeralFork,
 		);
 	}
 	/** Lightweight session branch backed by a rolled-back DB transaction when supported. */
 	async forkEphemeral() {
 		return new RowSession(
-			this.db.rollbackFork
+			this.ephemeralFork && this.db.rollbackFork
 				? await this.db.rollbackFork()
 				: await this.db.fork(),
 			this.spec,
@@ -160,6 +162,7 @@ export class RowSession implements MachineSession {
 			this.role,
 			this.tables,
 			this.dirtyTables,
+			this.ephemeralFork,
 		);
 	}
 	async close() {

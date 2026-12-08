@@ -9,8 +9,10 @@
 		"stream": "node:stream",
 		"stream/promises": "node:stream/promises",
 		"@electric-sql/pglite": "npm:@electric-sql/pglite@0.5.17",
+		"@electric-sql/pglite-pg_ivm": "npm:@electric-sql/pglite-pg_ivm@0.0.9",
 		"acorn": "npm:acorn@8.19.0",
-		"acorn-walk": "npm:acorn-walk@8.3.5"
+		"acorn-walk": "npm:acorn-walk@8.3.5",
+		"fast-check": "npm:fast-check@4.11.0"
 	},
 	"lint": {
 		"rules": {

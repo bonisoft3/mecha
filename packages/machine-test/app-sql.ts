@@ -5,6 +5,8 @@ import {
 	coverReducer,
 	reducerGraph,
 	replayCoverage,
+	runMatchingCorpusCases,
+	type TestCase,
 	witnesses,
 } from "./cases.ts";
 import {
@@ -52,6 +54,8 @@ export async function coverSqlReducer(
 		replay?: SqlMachineCoverage;
 		execute?: Execute;
 		seed?: string;
+		ephemeralFork?: boolean;
+		corpus?: readonly TestCase[];
 	} = {},
 ): Promise<SqlMachineCoverage> {
 	const schema = ident(`hybrid_${spec.name}`),
@@ -82,6 +86,7 @@ export async function coverSqlReducer(
 		rejectedRoots: options.replay ? [...options.replay.rejectedRoots] : [],
 	};
 	const covered = new Set<string>();
+	const pendingCorpus = !options.replay ? [...(options.corpus ?? [])] : [];
 	const runCandidate = async (
 		candidate: { instance: string; origin: "seed" } | {
 			instance: string;
@@ -166,6 +171,7 @@ export async function coverSqlReducer(
 					preRequest: options.preRequest,
 					timerRole: options.timerRole,
 					entropy: "01".repeat(spec.entropy ?? 0),
+					ephemeralFork: options.ephemeralFork,
 				},
 			);
 			const coverage = mode.kind === "replay"
@@ -184,6 +190,9 @@ export async function coverSqlReducer(
 					budget: options.budget,
 					seed: options.seed,
 				});
+			if (!options.replay) {
+				await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, code);
+			}
 			result.roots.push({ ...candidate, coverage });
 			for (const id of coverage.covered) covered.add(id);
 			return true;
@@ -270,11 +279,18 @@ export async function coverSqlReducer(
 			for (const candidate of candidates) {
 				const ran = await runCandidate(candidate);
 				if (
-					covered.size === declared.length ||
-					(ran && candidate.origin === "initializer" && !options.roots)
+					!pendingCorpus.length && (
+						covered.size === declared.length ||
+						(ran && candidate.origin === "initializer" && !options.roots)
+					)
 				) break;
 			}
 		}
+	}
+	for (const _unmatched of pendingCorpus) {
+		result.errors.push(
+			`pinned corpus case for ${spec.name} did not match any root initial observation`,
+		);
 	}
 	if (!result.roots.length && !result.errors.length) {
 		result.errors.push("no executable seed instance or initializer witness");

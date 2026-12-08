@@ -159,6 +159,22 @@ export function sinkMethod(method: unknown, body: unknown): string {
 /** The effect's name is also its Dapr HTTPEndpoint's. */
 const ENDPOINT = /^[a-z][a-z0-9-]*$/;
 
+// A path's characters, then optionally a query; no `%` in the path, no empty
+// segment and no dot segment, so what daprd appends to the endpoint's declared
+// base URL stays beneath it.
+const PATH = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/]*(\?[A-Za-z0-9\-._~!$&'()*+,;=:@/?%]*)?$/;
+const DOT_SEGMENT = /(^|\/)\.\.?(\/|\?|$)/;
+
+/** `path` checked as one the sink may be asked: absolute, in the safe
+ * characters, with no dot segment. */
+export function sinkPath(path: unknown): string {
+  const segments = typeof path === "string" ? path.split("?")[0] : "";
+  if (typeof path !== "string" || !PATH.test(path) || DOT_SEGMENT.test(segments) || segments.includes("//")) {
+    throw new TypeError(`sink path ${JSON.stringify(path)}: an absolute path in plain characters, with no empty or dot segment`);
+  }
+  return path;
+}
+
 /** The body of one sink call: JSON unless the effect declares otherwise, when
  * only the handler knows the encoding, but for multipart/form-data, which the
  * airlock has encoded (multipart.ts) and sends as bytes under its boundary.

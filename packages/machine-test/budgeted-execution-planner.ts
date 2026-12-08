@@ -4,6 +4,7 @@ import {
 	type ExecutionPlan,
 	type ExecutionPlanInput,
 } from "./execution-planner.ts";
+import { deriveStream } from "./seed.ts";
 
 export type BudgetedExecutionInput =
 	& Omit<
@@ -15,6 +16,8 @@ export type BudgetedExecutionInput =
 			selection: "mandatory" | "budgeted";
 		})[];
 		generatedFuelBudget: number;
+		budgetedPoolLimit?: number;
+		seed?: string;
 	};
 
 export type ExecutionBudget = {
@@ -47,6 +50,13 @@ export async function planBudgetedExecution(
 	solve: (input: ExecutionPlanInput) => Promise<ExecutionPlan>,
 ): Promise<BudgetedExecutionPlan> {
 	integer(input.generatedFuelBudget, "generated fuel budget");
+	if (
+		input.budgetedPoolLimit !== undefined &&
+		(!Number.isSafeInteger(input.budgetedPoolLimit) ||
+			input.budgetedPoolLimit < 1)
+	) {
+		throw Error("invalid budgeted pool limit");
+	}
 	if (
 		input.cases.some((test) =>
 			test.selection !== "mandatory" && test.selection !== "budgeted"
@@ -85,8 +95,56 @@ export async function planBudgetedExecution(
 	verify(baselineInput, baseline);
 	const fuelBudget = baseline.fuel + input.generatedFuelBudget;
 	integer(fuelBudget, "combined fuel budget");
+	const seed = input.seed;
+	const requiredObligations = new Set(
+		problem.obligations.filter((obligation) => obligation.required).map((
+			obligation,
+		) => obligation.id),
+	);
+	const mandatorySet = new Set(problem.requiredCases);
+	const optionalCases = problem.cases.filter((test) => !mandatorySet.has(test.id));
+	const pinned = optionalCases.filter((test) =>
+		test.covers.some((id) => requiredObligations.has(id))
+	);
+	const pool = optionalCases.filter((test) =>
+		!test.covers.some((id) => requiredObligations.has(id))
+	);
+	const limit = input.budgetedPoolLimit;
+	const trimmed = limit !== undefined && pool.length > limit;
+	const sampled = trimmed
+		? (seed !== undefined
+			? deriveStream(seed, "candidates").shuffle(pool)
+			: pool).slice(0, limit)
+		: pool;
+	const jointCases = trimmed
+		? [
+			...problem.cases.filter((test) => mandatorySet.has(test.id)),
+			...pinned,
+			...sampled,
+		]
+		: problem.cases;
+	const coveredByJoint = trimmed
+		? new Set(jointCases.flatMap((test) => test.covers))
+		: undefined;
+	const jointObligations = coveredByJoint
+		? problem.obligations.filter((obligation) =>
+			obligation.required || coveredByJoint.has(obligation.id)
+		)
+		: problem.obligations;
 	const jointInput: ExecutionPlanInput = {
 		...problem,
+		cases: jointCases,
+		obligations: seed === undefined
+			? jointObligations
+			: jointObligations.map((obligation) =>
+				!obligation.required && obligation.weight > 0
+					? {
+						...obligation,
+						weight: obligation.weight * 100 +
+							deriveStream(seed, "weights", obligation.id).int(0, 99),
+					}
+					: obligation
+			),
 		fuelBudget,
 		objective: "fuel",
 	};

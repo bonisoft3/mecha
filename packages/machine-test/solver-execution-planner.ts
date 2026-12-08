@@ -31,6 +31,8 @@ export type SolverExecutionPlan =
 export type SolverExecutionOptions = {
 	executable?: NativeZ3Executable;
 	generatedFuelBudget?: number;
+	budgetedPoolLimit?: number;
+	seed?: string;
 	native?: { environment: string; version: string };
 };
 
@@ -72,9 +74,16 @@ async function solve(
 async function solveBudgeted(
 	input: SolverExecutionInput,
 	solver: ExecutionSolverProvenance,
-	generatedFuelBudget?: number,
+	options: Pick<
+		SolverExecutionOptions,
+		"generatedFuelBudget" | "budgetedPoolLimit" | "seed"
+	>,
 ): Promise<SolverExecutionPlan> {
+	const { generatedFuelBudget, budgetedPoolLimit, seed } = options;
 	if (generatedFuelBudget === undefined) {
+		if (budgetedPoolLimit !== undefined) {
+			throw Error("budgetedPoolLimit requires generatedFuelBudget");
+		}
 		if (input.fuelBudget === undefined) {
 			throw Error("execution plan requires a fuel budget");
 		}
@@ -98,6 +107,8 @@ async function solveBudgeted(
 			selection: mandatory.has(test.id) ? "mandatory" : "budgeted",
 		})),
 		generatedFuelBudget,
+		budgetedPoolLimit,
+		seed,
 	}, (candidate) => solve(candidate, solver));
 	return { ...plan, solver };
 }
@@ -116,6 +127,6 @@ export async function planSolverExecution(
 		executable: executable.path,
 		version: executable.version,
 	};
-	const plan = await solveBudgeted(input, solver, options.generatedFuelBudget);
+	const plan = await solveBudgeted(input, solver, options);
 	return plan;
 }

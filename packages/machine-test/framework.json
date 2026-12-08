@@ -13,5 +13,7 @@
   "planned-worker-pool.test.ts",
   "seed.test.ts",
   "witnesses.test.ts",
-  "composed-row.test.ts"
+  "composed-row.test.ts",
+  "arbitrary.test.ts",
+  "invariants.test.ts"
 ]

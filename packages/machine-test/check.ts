@@ -1,4 +1,5 @@
 import { readRootWitnesses } from "./app.ts";
+import { readCorpus } from "./cases.ts";
 import { batterySeed } from "./seed.ts";
 import { reportJson } from "./history.ts";
 import { dirname, resolve } from "node:path";
@@ -26,6 +27,7 @@ export async function checkApp(
 	const artifacts: Record<string, Artifact> = names.length
 		? JSON.parse(await Deno.readTextFile(`${app}/.pronto/mecha-reducers.json`))
 		: {};
+	const corpus = await readCorpus(app);
 	const reports = [];
 	for (const name of names) {
 		const spec: AppReducer = inputs.reducers[name], artifact = artifacts[name];
@@ -39,7 +41,13 @@ export async function checkApp(
 				spec,
 				artifact,
 				(input) => executor(artifact.source, spec.fuel, input),
-				{ roots: roots[name], seed },
+				{
+					roots: roots[name],
+					seed,
+					corpus: corpus.filter((entry) =>
+						entry.machine === name && entry.initial.environment === undefined
+					),
+				},
 			),
 		);
 	}

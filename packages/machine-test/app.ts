@@ -3,6 +3,8 @@ import {
 	coverReducer,
 	type Reducer,
 	reducerGraph,
+	runMatchingCorpusCases,
+	type TestCase,
 	witnesses,
 } from "./cases.ts";
 import { type Execute, ReducerSession } from "./reducer-session.ts";
@@ -58,7 +60,12 @@ export async function coverAppReducer(
 	spec: AppReducer,
 	artifact: Artifact,
 	execute: Execute,
-	options: { roots?: RootWitness[]; budget?: number; seed?: string } = {},
+	options: {
+		roots?: RootWitness[];
+		budget?: number;
+		seed?: string;
+		corpus?: readonly TestCase[];
+	} = {},
 ): Promise<MachineCoverage> {
 	const declared = reducerGraph(spec).arrows.map((arrow) =>
 		JSON.stringify([arrow.state, arrow.key, arrow.index])
@@ -86,6 +93,7 @@ export async function coverAppReducer(
 			seats: seatsFor(spec),
 		}));
 	const covered = new Set<string>();
+	const pendingCorpus = [...(options.corpus ?? [])];
 	for (const witness of roots) {
 		let root: ReducerSession;
 		try {
@@ -114,12 +122,18 @@ export async function coverAppReducer(
 				budget: options.budget,
 				seed: options.seed,
 			});
+			await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, artifact.engine.sha256);
 			result.roots.push({ witness, coverage });
 			for (const id of coverage.covered) covered.add(id);
 		} finally {
 			await root.close();
 		}
-		if (covered.size === declared.length) break;
+		if (covered.size === declared.length && !pendingCorpus.length) break;
+	}
+	for (const _unmatched of pendingCorpus) {
+		result.errors.push(
+			`pinned corpus case for ${spec.name} did not match any root initial observation`,
+		);
 	}
 	if (!result.roots.length && !result.errors.length) {
 		result.errors.push(

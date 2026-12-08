@@ -28,7 +28,7 @@
 * [An authorized blob plane](decisions/2026-10-08-authorized-blob-plane.md) - decision, partially built: Closes the blob plane at the proxy, publishes images only through signed imgproxy URLs computed in SQL, and lets row policy own attachment, so an app needs no media service of its own.
 * [Content-addressed blobs](decisions/2026-11-05-content-addressed-blobs.md) - decision, provisional: A blob key may name its bytes by their SHA-256, and the airlock reads only such keys, checking the bytes against the key, so a handler's repeated run reads what the first one read or stops. Built for the print order's artwork alone; write-time checks and sharing a key across orders are left to improve.
 * [Bounded dead letters](decisions/2026-11-05-bounded-dead-letters.md) - decision, unbuilt: Caps Airlock's re-delivery of a failing move, parks the key as a dead letter the program can read, and resumes it only by an explicit redrive.
-* [[decisions/2026-11-30-seeded-exploration|Seeded exploration]] - decision, stages 0–1 built: one `BATTERY_SEED` per battery, streams derived per purpose, the seed in the report and the reproduction line; later stages seed witnesses, tours, exploration weights and schedules, and pin failures as corpus cases.
+* [[decisions/2026-11-30-seeded-exploration|Seeded exploration]] - decision, stages 0–3 built: one `BATTERY_SEED` per battery, streams derived per purpose, `fast-check` schema arbitraries, shrinking, stateful `fc.commands`, corpus pinning (`tests/mecha-corpus.json`), and seeded non-mandatory exploration weights; seeded schedules and coverage/change-impact weights remain unbuilt.
 * [Cloudflare operators import](decisions/2026-12-01-cloudflare-operator-imports.md) - decision, accepted: A deployed edge cluster admits /import/* and /poke for whoever administers its Cloudflare account, checked against the memberships API with their own token; the per-release IMPORT_TOKEN and its post-deploy race go, and local runtimes keep a static token.
 
 # Service and package contracts
@@ -53,7 +53,7 @@
 
 * [[decisions/2026-11-23-test-planner|Test-planner solver comparison]] - archived: historical solver comparison; the live execution contract is [[machine-testing#cortex-compositions|Cortex planning]].
 * [[decisions/2026-11-23-test-fuel|Fuel metering experiment]] - archived: limits of runtime work accounting; the live planner uses declared costs.
-* [[decisions/2026-11-23-ivm-oracles|IVM oracle spike]] - archived: committed violation-history experiment, not coverage infrastructure.
+* [[decisions/2026-11-23-ivm-oracles|IVM oracle spike]] - archived: committed violation-history experiment; live zero-size-collection invariants are in [[machine-testing#database-invariants|machine testing]].
 
 * [The bounded bus](archive/2026-11-18-bounded-bus.md) - decision, built: Keeps the Conduit → Dapr → Redis change bus and closes what native trimming left open — Redis that survives a restart, a poison record parked instead of retried forever, every derivation rebuilt from current rows, and a budget past which a stalled group or a slot is reset and rebuilt.
 * [One compute core](archive/2026-11-19-one-compute-core.md) - decision, built: Runs a computation's capture, step loop, publication and digest from one sans-IO core on the server, on Cloudflare and in the browser, each host supplying only its DuckDB connection, its storage and its transport.

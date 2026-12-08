@@ -20,7 +20,9 @@ scripts, executes commands as `app_user`, and delivers timers through
 `machine_timer_tick`.
 
 PGlite needs Mecha's `pgl_step` bridge to call reducers from PostgreSQL
-triggers; stock npm PGlite cannot do that. By default on `pglite-sql`, `check-sql.ts`
+triggers; stock npm PGlite cannot do that. `workerdFactory` also runs
+`loadIncrementalViews` so restored COW snapshots load `pg_ivm` before any write.
+By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no
 pre-seeded instances exist and records SQL-host observations (while still
 exploring row machines directly against SQL). With `--native --replay <report.json>`,
@@ -28,6 +30,29 @@ exploring row machines directly against SQL). With `--native --replay <report.js
 digest-checked emitted engine SQL, and replays the minimal arrow-covering and
 distinct rejection witnesses (`selectReplayCases`) against native PostgreSQL/PLV8.
 Retained-engine upgrade parity and multi-connection isolation are separate tests.
+
+## Database invariants
+
+Applications may declare cross-table relational invariants under
+`state.invariants` as `{ sql, note }` entries whose single `SELECT` query must
+return zero rows at every committed transaction boundary. Emitted only into
+`.pronto/check-inputs.json` (never production migrations or shells), they are
+enforced in `check-sql.ts` and Cortex batteries (`installInvariants` in
+`invariants.ts`) by creating `pg_ivm 1.13` incrementally maintained views in
+`machine_test.inv_<name>`, verifying an empty initial state, and attaching
+`DEFERRABLE INITIALLY DEFERRED` `SECURITY DEFINER` constraint triggers to the
+view's discovered base tables (since PostgreSQL forbids queuing deferred
+triggers directly on an IMMV maintained inside `SECURITY_RESTRICTED_OPERATION`).
+
+Transient intra-transaction violations repaired before `COMMIT` pass; rolled-back
+writes pass; committed violations fail immediately with the invariant name and a
+witness row. `openRollbackDatabase` executes
+`SET CONSTRAINTS ALL IMMEDIATE; SET CONSTRAINTS ALL DEFERRED` before
+`RELEASE SAVEPOINT` so deferred constraint triggers fire at every savepoint
+boundary. Because `@electric-sql/pglite-pg_ivm` fails on `ROLLBACK TO SAVEPOINT`
+in PGlite, `ForkableDatabase.rollbackFork` refuses to open while `pg_ivm` IMMVs
+are installed and `check-sql.ts` sets `ephemeralFork: false` when PGlite runs
+declared invariants so sessions branch via `CowFS` `fork()` instead.
 
 SQL execution uses UTC for reproducible timestamp observations. It does not
 virtualize native PostgreSQL, network services, browser scheduling, or another
@@ -83,8 +108,16 @@ caught.
 Every run has one seed (`seed.ts`): `--seed`, else `BATTERY_SEED`, else the
 commit on CI, else fresh. The report carries it and a failed battery prints the
 rerun line that sets it. Consumers draw from streams derived per purpose and
-identity, never from the seed itself, and the verdict never depends on it; what
-the seed may vary is the subject of [[decisions/2026-11-30-seeded-exploration|seeded exploration]].
+identity (`Stream.seed32()` bridges into `fast-check` in `arbitrary.ts`), never
+from the seed itself, and the verdict never depends on it. `shapeArbitrary` and
+`reducerCommands` drive schema-based draws and stateful `fc.commands`
+exploration, `shrinkFailure` minimizes failing step prefixes, `readCorpus` /
+`pinCorpus` / `runCorpusCase` persist concrete `TestCase[]` regressions in
+`tests/mecha-corpus.json`, and `planBudgetedExecution` / `planSolverExecution`
+sample budgeted cohorts under `budgetedPoolLimit` and jitter non-mandatory
+obligation weights under `seed` before solving; remaining schedule and
+coverage-weight stages are specified in
+[[decisions/2026-11-30-seeded-exploration|seeded exploration]].
 
 Declared planning cost is not elapsed time. The Deno adapter gives an
 indivisible authored case one unit by default, keeps Deno sanitizers on the
@@ -148,7 +181,13 @@ valid across arbitrary code, schema, engine, or oracle changes.
 
 `planBudgetedExecution` distinguishes mandatory cases from budgeted exploration.
 It first plans the mandatory-only baseline, then constrains the joint plan to
-that fuel plus the generated allowance. Mandatory assertions run even when
+that fuel plus the generated allowance. When `seed` (from `batterySeed()`) is
+supplied (forwarded through `planSolverExecution` for runners such as
+Snapcards' `cortex-fast` and host-machine suites), it shuffles optional
+non-required candidates when `budgetedPoolLimit` bounds solver cohort size and
+jitters non-mandatory obligation weights so consecutive runs explore different
+optional cases within the fixed exploration fuel budget without shifting
+mandatory baseline fuel. Mandatory assertions run even when
 another case covers the same arrow. Reports separate baseline, total, and
 generated fuel; all are declared operation units rather than time estimates.
 

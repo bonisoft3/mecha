@@ -126,6 +126,11 @@ export class Stream {
 		}
 		return copy;
 	}
+
+	/** Signed 32-bit integer seed for external generators (e.g. fast-check). */
+	seed32(): number {
+		return (this.next() * 4294967296) | 0;
+	}
 }
 
 /** The stream for one purpose over one identity. Every label is part of the

@@ -1,11 +1,19 @@
+import fc from "fast-check";
+import { shapeArbitrary } from "./arbitrary.ts";
 import { type Edge, postman } from "./postman.ts";
 import { deriveStream, type Stream } from "./seed.ts";
 
 export type Shape =
-	| { type: "string"; maxLength: number; values?: string[] }
+	| {
+		type: "string";
+		minLength?: number;
+		maxLength: number;
+		values?: string[];
+		pattern?: string;
+	}
 	| { type: "integer"; min: number; max: number }
 	| { type: "boolean" }
-	| { type: "array"; maxItems: number; items: Shape }
+	| { type: "array"; minItems?: number; maxItems: number; items: Shape }
 	| { type: "object"; fields: Record<string, Shape> };
 export type Transition = {
 	target?: string;
@@ -178,48 +186,19 @@ export function witnesses(shape: Shape, limit = 16, stream?: Stream): unknown[] 
 	if (!stream || fixed.length >= limit) return fixed;
 	const seen = new Set(fixed.map((value) => JSON.stringify(value)));
 	const values = [...fixed];
-	for (let attempt = 0; values.length < limit && attempt < limit * 4; attempt++) {
-		const value = draw(shape, limit, stream);
-		if (value === undefined) break;
+	for (
+		const value of fc.sample(shapeArbitrary(shape), {
+			seed: stream.seed32(),
+			numRuns: (limit - fixed.length) * 4,
+		})
+	) {
+		if (values.length >= limit) break;
 		const key = JSON.stringify(value);
 		if (seen.has(key)) continue;
 		seen.add(key);
 		values.push(value);
 	}
 	return values;
-}
-
-const ALPHABET = "abcxyz019 -_";
-
-/** One value inside the shape's bounds, or undefined when the boundary table
- * already is the whole domain. */
-function draw(shape: Shape, limit: number, stream: Stream): unknown {
-	switch (shape.type) {
-		case "boolean":
-			return undefined;
-		case "integer":
-			return stream.int(shape.min, shape.max);
-		case "string": {
-			if (shape.values) return shape.values.length > limit ? stream.pick(shape.values) : undefined;
-			const length = stream.int(0, Math.min(shape.maxLength, 64));
-			return Array.from({ length }, () => ALPHABET[stream.int(0, ALPHABET.length - 1)]).join("");
-		}
-		case "array": {
-			if (!shape.maxItems) return undefined;
-			const pool = witnesses(shape.items, limit, stream);
-			if (!pool.length) return undefined;
-			return Array.from({ length: stream.int(0, Math.min(shape.maxItems, 16)) }, () => stream.pick(pool));
-		}
-		case "object": {
-			const value: Record<string, unknown> = {};
-			for (const [name, field] of Object.entries(shape.fields)) {
-				const pool = witnesses(field, limit, stream);
-				if (!pool.length) return undefined;
-				value[name] = stream.pick(pool);
-			}
-			return value;
-		}
-	}
 }
 
 function boundaries(shape: Shape, limit: number): unknown[] {
@@ -234,27 +213,31 @@ function boundaries(shape: Shape, limit: number): unknown[] {
 					),
 				),
 			];
-		case "string":
-			return shape.values ? shape.values.slice(0, limit) : [
-				...new Set(
-					[
-						"",
-						"a",
-						"b",
-						"00000000-0000-0000-0000-000000000001",
-						"00000000-0000-0000-0000-000000000002",
-						"00000000-0000-0000-0000-000000000003",
-						"00000000-0000-0000-0000-000000000004",
-						"00000000-0000-0000-0000-000000000005",
-						"x".repeat(Math.min(shape.maxLength, 4096)),
-						"y".repeat(Math.min(shape.maxLength, 4096)),
-					].filter((s) => s.length <= shape.maxLength),
-				),
-			];
+		case "string": {
+			if (shape.values) return shape.values.slice(0, limit);
+			const minLength = shape.minLength ?? 0;
+			const candidates = [
+				"",
+				"a",
+				"b",
+				"00000000-0000-0000-0000-000000000001",
+				"00000000-0000-0000-0000-000000000002",
+				"00000000-0000-0000-0000-000000000003",
+				"00000000-0000-0000-0000-000000000004",
+				"00000000-0000-0000-0000-000000000005",
+				"x".repeat(Math.min(shape.maxLength, 4096)),
+				"y".repeat(Math.min(shape.maxLength, 4096)),
+			].filter((s) => {
+				if (s.length < minLength || s.length > shape.maxLength) return false;
+				return shape.pattern ? new RegExp(shape.pattern).test(s) : true;
+			});
+			return [...new Set(candidates)];
+		}
 		case "array": {
-			if (!shape.maxItems) return [[]];
+			const minItems = shape.minItems ?? 0;
+			if (!shape.maxItems) return minItems === 0 ? [[]] : [];
 			const values = boundaries(shape.items, limit);
-			if (!values.length) return [[]];
+			if (!values.length) return minItems === 0 ? [[]] : [];
 			const maxPrefix = Math.min(shape.maxItems, values.length);
 			const prefixes = Array.from(
 				{ length: Math.max(0, Math.min(maxPrefix, 6) - 2) },
@@ -270,7 +253,7 @@ function boundaries(shape: Shape, limit: number): unknown[] {
 					(_, i) => values[i % values.length],
 				),
 				...values.slice(1, Math.max(1, limit - 3)).map((value) => [value]),
-			];
+			].filter((a) => a.length >= minItems && a.length <= shape.maxItems);
 			return [
 				...new Map(candidates.map((value) => [JSON.stringify(value), value]))
 					.values(),
@@ -547,6 +530,21 @@ export async function coverReducer(
 	return report;
 }
 
+const canonicalValue = (value: unknown): unknown =>
+	Array.isArray(value)
+		? value.map(canonicalValue)
+		: value !== null && typeof value === "object"
+		? Object.fromEntries(
+			Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map((
+				[key, v],
+			) => [key, canonicalValue(v)]),
+		)
+		: value;
+
+export function canonicalEqual(left: unknown, right: unknown): boolean {
+	return JSON.stringify(canonicalValue(left)) === JSON.stringify(canonicalValue(right));
+}
+
 export async function replay(
 	test: TestCase,
 	session: MachineSession,
@@ -557,19 +555,7 @@ export async function replay(
 		test.version !== 1 || test.machine !== identity.machine ||
 		test.code !== identity.code
 	) throw new Error("replay code identity differs");
-	const canonical = (value: unknown): unknown =>
-		Array.isArray(value)
-			? value.map(canonical)
-			: value !== null && typeof value === "object"
-			? Object.fromEntries(
-				Object.entries(value).sort(([a], [b]) => a.localeCompare(b)).map((
-					[key, v],
-				) => [key, canonical(v)]),
-			)
-			: value;
-	const equal = (left: unknown, right: unknown) =>
-		JSON.stringify(canonical(left)) === JSON.stringify(canonical(right));
-	if (!equal(await session.observe(), test.initial)) {
+	if (!canonicalEqual(await session.observe(), test.initial)) {
 		throw new Error("replay initial observation differs");
 	}
 	for (const [index, step] of test.steps.entries()) {
@@ -577,7 +563,7 @@ export async function replay(
 		if (observed.kind === "rejected" && observed.trace.length) {
 			throw new Error("refused step reported committed arrows");
 		}
-		if (!equal(observed, step.outcome)) {
+		if (!canonicalEqual(observed, step.outcome)) {
 			throw new Error(
 				`replay diverged at step ${index}: ${JSON.stringify(observed)}`,
 			);
@@ -882,4 +868,179 @@ export async function coverFromCases(
 		cases: recordedCases,
 		attempts,
 	};
+}
+
+/** Shrinks a failing step history to the shortest subsequence that still fails with the same error. */
+export async function shrinkFailure(
+	root: MachineSession,
+	steps: readonly Recorded[],
+	failing: Stimulus,
+	invariant?: (observation: Observation, stimulus: Stimulus, outcome: Outcome) => void,
+): Promise<{ steps: Recorded[]; stimulus: Stimulus; error: string }> {
+	let bestSteps = [...steps];
+	let bestStimulus = failing;
+	let bestError = "failure did not reproduce";
+	let targetError: string | undefined;
+	const allIndices = steps.map((_, i) => i);
+	const prop = fc.asyncProperty(
+		fc.subarray(allIndices, { minLength: 0, maxLength: allIndices.length }),
+		async (indices) => {
+			const session = root.forkEphemeral ? await root.forkEphemeral() : await root.fork();
+			const executed: Recorded[] = [];
+			try {
+				try {
+					for (const index of indices) {
+						const stimulus = steps[index].stimulus;
+						const outcome = await session.step(stimulus);
+						executed.push({ stimulus, outcome });
+						invariant?.(outcome.observation, stimulus, outcome);
+					}
+				} catch {
+					// Discard candidates whose prefix fails before reaching `failing`.
+					return true;
+				}
+				try {
+					const outcome = await session.step(failing);
+					invariant?.(outcome.observation, failing, outcome);
+					return true;
+				} catch (err) {
+					const message = err instanceof Error ? err.message : String(err);
+					if (targetError === undefined && indices.length === steps.length) {
+						targetError = message;
+					} else if (message !== targetError) {
+						// Discard shorter prefixes that provoke a different error than the original failure.
+						return true;
+					}
+					if (executed.length <= bestSteps.length) {
+						bestSteps = executed;
+						bestStimulus = failing;
+						bestError = message;
+					}
+					throw err;
+				}
+			} finally {
+				await session.close();
+			}
+		},
+	);
+	await fc.check(prop, { numRuns: 1, examples: [[allIndices]] });
+	return { steps: bestSteps, stimulus: bestStimulus, error: bestError };
+}
+
+/** Reads mandatory concrete TestCases pinned in tests/mecha-corpus.json, or [] if absent. */
+export async function readCorpus(appDir: string): Promise<TestCase[]> {
+	const path = `${appDir}/tests/mecha-corpus.json`;
+	let text: string;
+	try {
+		text = await Deno.readTextFile(path);
+	} catch (error) {
+		if (error instanceof Deno.errors.NotFound) return [];
+		throw error;
+	}
+	const parsed = JSON.parse(text);
+	if (!Array.isArray(parsed)) throw new Error(`${path}: corpus must be a JSON array of TestCases`);
+	return parsed as TestCase[];
+}
+
+/** Replays a pinned corpus TestCase against current code (ignoring stale code digests). */
+export async function runCorpusCase(
+	root: MachineSession,
+	testCase: TestCase,
+	invariant?: (observation: Observation, stimulus: Stimulus, outcome: Outcome) => void,
+): Promise<void> {
+	if (testCase.version !== 1) throw new Error(`unsupported corpus version ${testCase.version}`);
+	const session = root.forkEphemeral ? await root.forkEphemeral() : await root.fork();
+	try {
+		if (!canonicalEqual(await session.observe(), testCase.initial)) {
+			throw new Error("corpus initial observation differs");
+		}
+		for (const [index, step] of testCase.steps.entries()) {
+			const outcome = await session.step(step.stimulus);
+			if (outcome.kind === "rejected" && outcome.trace.length) {
+				throw new Error("refused corpus step reported committed arrows");
+			}
+			if (!canonicalEqual(outcome, step.outcome)) {
+				throw new Error(`corpus diverged at step ${index}: ${JSON.stringify(outcome)}`);
+			}
+			invariant?.(outcome.observation, step.stimulus, outcome);
+		}
+	} finally {
+		await session.close();
+	}
+}
+
+/** Runs every pending corpus case matching `root`'s initial observation, updating coverage and removing matched entries. */
+export async function runMatchingCorpusCases(
+	spec: Reducer,
+	root: MachineSession,
+	pending: TestCase[],
+	covered: Set<string>,
+	coverage: Coverage,
+	code?: string,
+): Promise<void> {
+	if (!pending.length) return;
+	const rootInitial = await root.observe();
+	const matched: TestCase[] = [];
+	const remaining: TestCase[] = [];
+	for (const entry of pending) {
+		if (canonicalEqual(rootInitial, entry.initial)) matched.push(entry);
+		else remaining.push(entry);
+	}
+	if (!matched.length) return;
+	pending.splice(0, pending.length, ...remaining);
+	const declaredSet = new Set(coverage.declared);
+	const localCovered = new Set(coverage.covered);
+	const seenCases = new Set(coverage.cases.map(corpusKey));
+	for (const entry of matched) {
+		coverage.attempts++;
+		try {
+			await runCorpusCase(root, entry);
+			const recorded: TestCase = {
+				...entry,
+				machine: spec.name,
+				code: code ?? entry.code,
+			};
+			const key = corpusKey(recorded);
+			if (!seenCases.has(key)) {
+				seenCases.add(key);
+				coverage.cases.push(recorded);
+			}
+			for (const step of entry.steps) {
+				if (step.outcome.kind === "accepted") {
+					for (const trace of step.outcome.trace) {
+						const id = arrowId(trace);
+						if (declaredSet.has(id)) {
+							covered.add(id);
+							localCovered.add(id);
+						}
+					}
+				}
+			}
+		} catch (error) {
+			coverage.failures.push({
+				trace: [],
+				stimulus: entry.steps[0]?.stimulus ?? { kind: "event", event: "", payload: {} },
+				error: error instanceof Error ? error.message : String(error),
+			});
+		}
+	}
+	coverage.covered = [...localCovered].sort();
+	coverage.gaps = coverage.gaps.filter((gap) => !localCovered.has(gap.arrow));
+}
+
+const corpusKey = (testCase: TestCase) =>
+	JSON.stringify([
+		testCase.machine,
+		canonicalValue(testCase.initial),
+		testCase.steps.map((s) => canonicalValue(s.stimulus)),
+	]);
+
+/** Pins a concrete failing TestCase into tests/mecha-corpus.json, deduplicated and sorted. */
+export async function pinCorpus(appDir: string, testCase: TestCase): Promise<void> {
+	const existing = await readCorpus(appDir);
+	const byKey = new Map(existing.map((entry) => [corpusKey(entry), entry]));
+	byKey.set(corpusKey(testCase), testCase);
+	const sorted = [...byKey.entries()].sort(([a], [b]) => a < b ? -1 : a > b ? 1 : 0).map(([, v]) => v);
+	await Deno.mkdir(`${appDir}/tests`, { recursive: true });
+	await Deno.writeTextFile(`${appDir}/tests/mecha-corpus.json`, JSON.stringify(sorted, null, 2) + "\n");
 }

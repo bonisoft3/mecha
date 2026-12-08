@@ -301,6 +301,9 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 	// its Dockerfile names. Without one, the local stack starts no container
 	// for the bridge and its effects settle as not deployed on `local`.
 	simulator?: true | {dockerfile!: {...}, ...}
+	// App-relative Deno module exporting `createLocalSimulator` for in-process
+	// effect-battery checks without starting containers.
+	simulatorSrc?: string & !=""
 	// How the `docker` release target's single-container appliance runs the
 	// bridge: `srcs` copied from the real container's image (built as the
 	// target `<container>-appliance`, which nothing starts here) to the same paths

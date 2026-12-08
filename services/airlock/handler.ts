@@ -12,7 +12,8 @@ import { Admission } from "./admission.ts";
 import { compile } from "../compute/workers.ts";
 import { endowable } from "../compute/language.ts";
 import { type Deployment, tieredBody } from "./config.ts";
-import { type Answer, sinkCallTimeout, type Effect, encodedBody, parseManifest, sinkHeaders, sinkMethod } from "./reentry.ts";
+import { type Answer, sinkCallTimeout, type Effect, encodedBody, parseManifest, sinkHeaders, sinkMethod, sinkPath } from "./reentry.ts";
+export { sinkPath };
 import { type BlobStore, contentBlob } from "./blobs.ts";
 import { MULTIPART, multipartBody } from "./multipart.ts";
 
@@ -30,22 +31,6 @@ export type Transport = (
   key: string,
   headers: Record<string, string>,
 ) => Promise<Response>;
-
-// A path's characters, then optionally a query; no `%` in the path, no empty
-// segment and no dot segment, so what daprd appends to the endpoint's declared
-// base URL stays beneath it.
-const PATH = /^\/[A-Za-z0-9\-._~!$&'()*+,;=:@/]*(\?[A-Za-z0-9\-._~!$&'()*+,;=:@/?%]*)?$/;
-const DOT_SEGMENT = /(^|\/)\.\.?(\/|\?|$)/;
-
-/** `path` checked as one the sink may be asked: absolute, in the safe
- * characters, with no dot segment. */
-export function sinkPath(path: unknown): string {
-  const segments = typeof path === "string" ? path.split("?")[0] : "";
-  if (typeof path !== "string" || !PATH.test(path) || DOT_SEGMENT.test(segments) || segments.includes("//")) {
-    throw new TypeError(`sink path ${JSON.stringify(path)}: an absolute path in plain characters, with no empty or dot segment`);
-  }
-  return path;
-}
 
 /** Where a run happens: the blob plane, the door's origin, and the instant the
  * ledger recorded the run as begun (sink.at), RFC 3339. */

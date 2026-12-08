@@ -1,5 +1,6 @@
 import { startNative } from "./native.ts";
-import type { TestDatabase } from "./database.ts";
+import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
+import { readCorpus } from "./cases.ts";
 import { installEngines } from "../mecha-edge/src/machines.ts";
 import { readRootWitnesses } from "./app.ts";
 import { batterySeed } from "./seed.ts";
@@ -9,6 +10,7 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { browserTier } from "../mecha-browser/fence.ts";
 import { ForkableDatabase } from "./snapshot.ts";
+import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
 import { coverSqlReducer, type SqlMachineCoverage } from "./app-sql.ts";
 import type { AppReducer, Artifact, RootWitness } from "./app.ts";
@@ -188,10 +190,16 @@ export async function checkSqlApp(
 			if (!(error instanceof Deno.errors.NotFound)) throw error;
 		}
 		if (fixture !== undefined) await db.use((d) => d.exec(fixture));
+		const invariants: InvariantMap = inputs.invariants ?? {};
+		await db.use((d) => installInvariants(d, invariants));
 		const digest = await crypto.subtle.digest(
 			"SHA-256",
 			new TextEncoder().encode(
-				JSON.stringify({ scripts: release.scripts, fixture }),
+				JSON.stringify({
+					scripts: release.scripts,
+					fixture,
+					...(Object.keys(invariants).length ? { invariants } : {}),
+				}),
 			),
 		);
 		const databaseCode = Array.from(
@@ -215,7 +223,10 @@ export async function checkSqlApp(
 				);
 			}
 		}
+		const corpus = await readCorpus(app);
 		const reports = [];
+		const ephemeralFork = Boolean(options.native) ||
+			!(await db.use((d) => hasInstalledImmvs(d)));
 		const tables = Object.values(
 			inputs.entities as Record<
 				string,
@@ -240,6 +251,10 @@ export async function checkSqlApp(
 						databaseCode,
 						replay,
 						seed: options.seed,
+						ephemeralFork,
+						corpus: corpus.filter((entry) =>
+							entry.machine === name && entry.initial.environment !== undefined
+						),
 						execute: !options.native && !options.replay
 							? (input) => Promise.resolve(machines[name](input))
 							: undefined,
@@ -261,6 +276,10 @@ export async function checkSqlApp(
 					databaseCode,
 					replay,
 					options.seed,
+					ephemeralFork,
+					corpus.filter((entry) =>
+						entry.machine === name && entry.initial.environment !== undefined
+					),
 				),
 			);
 		}

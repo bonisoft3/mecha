@@ -28,6 +28,8 @@ Deno.test("one seed, purpose and identity draw one sequence; another label anoth
 	assertNotEquals(draws("s", "tour", "deal"), draws("t", "tour", "deal"));
 	assertNotEquals(draws("s", "tour", "deal"), draws("s", "witness", "deal"));
 	assertNotEquals(draws("s", "tour", "deal"), draws("s", "tour", "spin"));
+	assertEquals(deriveStream("s", "fc", "deal").seed32(), deriveStream("s", "fc", "deal").seed32());
+	assertNotEquals(deriveStream("s", "fc", "deal").seed32(), deriveStream("t", "fc", "deal").seed32());
 	assertThrows(() => deriveStream("s", ""), Error, "purpose");
 });
 

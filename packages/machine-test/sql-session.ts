@@ -19,7 +19,7 @@ import {
 // effect cannot leave behind evidence of a committed chart transition.
 export function traceSql(name: string): string {
 	const schema = ident(`hybrid_${name}`);
-	return `CREATE SCHEMA machine_test;
+	return `CREATE SCHEMA IF NOT EXISTS machine_test;
     CREATE TABLE machine_test.trace (id bigint GENERATED ALWAYS AS IDENTITY, answer jsonb NOT NULL);
     CREATE TABLE machine_test.clock (now bigint NOT NULL);
     INSERT INTO machine_test.clock VALUES (1000);
@@ -53,6 +53,7 @@ export class SqlSession implements MachineSession {
 			preRequest?: boolean;
 			entropy?: string;
 			timerRole?: string;
+			ephemeralFork?: boolean;
 		} = {},
 	) {
 		this.schema = ident(`hybrid_${spec.name}`);
@@ -74,7 +75,9 @@ export class SqlSession implements MachineSession {
 	}
 	/** Lightweight session branch backed by a rolled-back DB transaction when supported. */
 	async forkEphemeral(): Promise<SqlSession> {
-		if (!this.db.rollbackFork) return await this.fork();
+		if (this.options.ephemeralFork === false || !this.db.rollbackFork) {
+			return await this.fork();
+		}
 		const child = new SqlSession(
 			await this.db.rollbackFork(),
 			this.spec,

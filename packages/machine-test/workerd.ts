@@ -1,4 +1,5 @@
 import { hostStep } from "../mecha-edge/src/machines.ts";
+import { loadIncrementalViews } from "../incremental-views/runtime.ts";
 import type { DatabaseFactory } from "./snapshot.ts";
 
 // Use the production host import, including its SQL error unwinding. Stock
@@ -33,6 +34,7 @@ export async function workerdFactory(
 			),
 		);
 		await db.exec("SET TIME ZONE 'UTC'");
+		await loadIncrementalViews(db);
 		return db;
 	};
 }

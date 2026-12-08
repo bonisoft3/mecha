@@ -4,6 +4,8 @@ import {
 	coverReducer,
 	reducerGraph,
 	replayCoverage,
+	runMatchingCorpusCases,
+	type TestCase,
 } from "./cases.ts";
 import type { TestDatabase } from "./database.ts";
 import {
@@ -42,6 +44,8 @@ export async function coverRow(
 	code: string,
 	replay?: SqlRowCoverage,
 	seed?: string,
+	ephemeralFork = true,
+	corpus?: readonly TestCase[],
 ): Promise<SqlRowCoverage> {
 	const graph = rowGraph(machine);
 	const declared = machine.states
@@ -132,6 +136,7 @@ export async function coverRow(
 					"service",
 					tables,
 					Boolean(tables.length),
+					ephemeralFork,
 				);
 				const coverage = await replayCoverage(
 					graph.spec,
@@ -160,6 +165,7 @@ export async function coverRow(
 			}`,
 		)
 	);
+	const pendingCorpus = [...(corpus ?? [])];
 	for (const key of rows.rows.slice(0, 16)) {
 		const branch = await base.fork();
 		try {
@@ -176,14 +182,28 @@ export async function coverRow(
 				"service",
 				tables,
 				Boolean(tables.length),
+				ephemeralFork,
 			);
 			const coverage = await coverReducer(graph.spec, root, { code, seed });
+			await runMatchingCorpusCases(
+				graph.spec,
+				root,
+				pendingCorpus,
+				covered,
+				coverage,
+				code,
+			);
 			result.roots.push({ key, origin: "seed", coverage });
 			for (const arrow of coverage.covered) covered.add(arrow);
 		} finally {
 			await branch.close();
 		}
-		if (covered.size === declared.length) break;
+		if (covered.size === declared.length && !pendingCorpus.length) break;
+	}
+	for (const _unmatched of pendingCorpus) {
+		result.errors.push(
+			`pinned corpus case for ${machine.name} did not match any root initial observation`,
+		);
 	}
 	if (!rows.rows.length) result.unsupported.push("no seeded row to execute");
 	if (rows.rows.length > 16) {

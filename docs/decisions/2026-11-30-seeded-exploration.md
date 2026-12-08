@@ -1,7 +1,7 @@
 ---
 type: decision
 title: Seeded exploration
-status: accepted; stages 0–1 built, stages 2–6 unbuilt
+status: accepted; stages 0–3 and stateful fc.commands built, stages 4b–6 unbuilt
 ---
 
 # Seeded exploration
@@ -57,22 +57,31 @@ stays until a person removes it.
    inside each shape's bounds under the existing limit; `postman()` shuffles
    adjacency before Hierholzer's circuit, so the tour changes while its cost and
    arrow coverage do not. Guard: every seed covers the same required arrows at
-   the same cost, with the boundary witnesses always present.
-2. **Seeded exploration and the corpus.** The budgeted planner jitters the
-   weights of non-mandatory cases by a stream before the joint solve; the
-   baseline solve is untouched. The corpus file and its pin command. Guard:
-   mandatory fuel is identical across seeds; a pinned case survives a generator
-   change.
-3. **Shrinking.** The seed runner's step dropping becomes a reducer: drop steps
-   from the tour, then shrink payloads toward the boundary witnesses, keeping
-   the shortest history that still fails. Pins store the shrunk case. Guard: a
-   failure planted at step 40 of a 60-step tour pins shorter than 40.
-4. **Seeded schedules.** A scheduler draws the order in which queued effect
-   invocations settle and timers fire, bounded by declared fuel, with a few
-   priority changes per history as in probabilistic concurrency testing. Its
-   oracle is metamorphic: events a chart declares commutative, delivered in two
-   seeded orders from one snapshot, reach one canonical state. Guard: a planted
-   order-dependent rule is caught by two schedules of one history.
+   the same cost, with the boundary witnesses always present. (Extending payload
+   draws past flat shape bounds moves onto `fast-check` arbitraries below.)
+2. **Seeded exploration and the corpus.** The budgeted planner samples optional
+   candidates when `budgetedPoolLimit` is set and jitters the weights of
+   non-mandatory obligations by a stream before the joint solve (`planSolverExecution`
+   forwards `seed` and `budgetedPoolLimit`, wired into Snapcards' `cortex-fast` and
+   host-machine runners); the baseline solve is untouched. The corpus file and
+   its pin command. Guard: mandatory fuel is identical across seeds; a pinned case
+   survives a generator change.
+3. **Shrinking.** Adopts `fast-check`'s integrated shrinker (with deferred
+   shrink-context reconstruction) over both payloads and command/tour prefixes,
+   dropping steps and shrinking values toward boundary witnesses to keep the
+   shortest history that still fails. Pins store the shrunk case in
+   `tests/mecha-corpus.json`. Guard: a failure planted at step 40 of a 60-step
+   tour pins shorter than 40.
+4. **Seeded schedules and stateful command exploration.** Complements fixed
+   `postman` tours with stateful command-sequence exploration (`fc.commands` /
+   `fc.asyncModelRun`) using precondition-gated steps, per-step
+   invariant/postcondition checks, and automatic sequence shrinking. A scheduler
+   draws the order in which queued effect invocations settle and timers fire,
+   bounded by declared fuel, with a few priority changes per history as in
+   probabilistic concurrency testing. Its oracle is metamorphic: events a chart
+   declares commutative, delivered in two seeded orders from one snapshot, reach
+   one canonical state. Guard: a planted order-dependent rule is caught by two
+   schedules of one history.
 5. **Coverage-guided weights.** Retained Cortex traces turn hit counts into
    weights: rarely hit branches and arrows gain exploration weight. The stream
    still jitters on top so guidance never collapses to one favourite. Guard: an
@@ -83,7 +92,42 @@ stays until a person removes it.
 Stage 3 lands before stage 4: random schedules without shrinking produce
 unreadable failures. Stages 5 and 6 reuse stage 2's weight channel.
 
+## Adopting fast-check
+
+Built in [[../../packages/machine-test/arbitrary.ts|arbitrary.ts]],
+[[../../packages/machine-test/cases.ts|cases.ts]],
+[[../../packages/machine-test/seed.ts|seed.ts]], and
+[[../../packages/machine-test/budgeted-execution-planner.ts|budgeted-execution-planner.ts]]:
+
+- **Shared pinned dependency:** `npm:fast-check@4.11.0` pinned in
+  `packages/machine-test/deno.json` and `deno.lock`, matching the version used by
+  Omnishell's `check-battery.ts` and `arbitrary.ts`.
+- **Schema-driven arbitraries & explicit examples:** `shapeArbitrary` compiles
+  shape schemas (`type`, `values`, `pattern`, range/length bounds) into
+  `fc.Arbitrary` generators; `witnesses()` keeps the deterministic boundary
+  table first and fills remaining slots via `fc.sample`.
+- **Shrinking & corpus pinning:** `shrinkFailure()` shrinks failing step
+  histories with `fast-check`'s subarray shrinker; `readCorpus()`,
+  `pinCorpus()`, and `runCorpusCase()` store and replay concrete `TestCase[]`
+  regressions in `tests/mecha-corpus.json` across code digest changes.
+- **Stateful exploration (`fc.commands` / `fc.asyncModelRun`):**
+  `reducerCommands()` builds standard `fast-check` `AsyncCommand` arbitraries
+  over a `MachineSession` (checking rejected-step immutability, timers, and
+  caller invariants, with automatic sequence and payload shrinking).
+- **Single seed authority:** [[../../packages/machine-test/seed.ts|seed.ts]]
+  remains the battery's single `BATTERY_SEED` / per-purpose stream authority;
+  `Stream.seed32()` derives `fast-check`'s integer seed from the stream, and
+  `planBudgetedExecution` accepts `seed` to jitter only non-mandatory obligation
+  weights without affecting `mandatoryFuel`.
+
 ## Alternatives
+
+**Hand-rolled arbitraries and shrinkers.** Re-implementing schema arbitraries,
+integrated value shrinking, and command-sequence shrinking in `machine-test`
+would duplicate `fast-check`, which is already proven and pinned in Omnishell.
+Keeping `fast-check` behind [[../../packages/machine-test/seed.ts|seed.ts]]
+preserves one cross-tier seed protocol instead of splitting onto
+`fast-check`-only seeds.
 
 **Randomness in the solver.** Z3 takes `smt.random_seed`, but lexicographic
 objectives still return an optimum, and which of several optima comes back is

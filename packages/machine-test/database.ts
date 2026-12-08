@@ -19,6 +19,18 @@ export interface TestDatabase {
 	close(): Promise<void>;
 }
 
+/** Returns true if any pg_ivm incrementally maintained view is installed. */
+export async function hasInstalledImmvs(db: Connection): Promise<boolean> {
+	const reg = await db.query<{ exists: boolean }>(
+		"SELECT to_regclass('pgivm.pg_ivm_immv') IS NOT NULL AS exists",
+	);
+	if (!reg.rows[0]?.exists) return false;
+	const count = await db.query<{ n: number }>(
+		"SELECT count(*)::int AS n FROM pgivm.pg_ivm_immv",
+	);
+	return (count.rows[0]?.n ?? 0) > 0;
+}
+
 /** Begin an isolated transaction over an exclusive connection and restore session GUCs and sequences on close. */
 export async function openRollbackDatabase(
 	connection: Connection,
@@ -45,6 +57,23 @@ export async function openRollbackDatabase(
 			isCalled: state.is_called,
 		});
 	}
+	const deferredConstraints = (await connection.query<{ schema_name: string; name: string }>(
+		`SELECT DISTINCT schema_name, name FROM (
+			SELECT n.nspname AS schema_name, c.conname AS name
+			FROM pg_constraint c
+			JOIN pg_namespace n ON n.oid = c.connamespace
+			WHERE c.condeferrable AND c.condeferred
+			UNION ALL
+			SELECT n.nspname AS schema_name, t.tgname AS name
+			FROM pg_trigger t
+			JOIN pg_class cl ON cl.oid = t.tgrelid
+			JOIN pg_namespace n ON n.oid = cl.relnamespace
+			WHERE t.tgdeferrable AND t.tginitdeferred AND t.tgconstraint = 0
+		) deferred ORDER BY schema_name, name`,
+	)).rows;
+	const restoreDeferredSql = deferredConstraints.length
+		? ` SET CONSTRAINTS ${deferredConstraints.map(({ schema_name, name }) => `${ident(schema_name)}.${ident(name)}`).join(", ")} DEFERRED;`
+		: "";
 	await connection.exec("BEGIN");
 	// RESET ROLE restores CURRENT_USER (excluded from RESET ALL); re-apply TimeZone after RESET ALL.
 	const resetSql = `RESET ROLE; RESET ALL; SET TIME ZONE '${
@@ -70,7 +99,9 @@ export async function openRollbackDatabase(
 						await connection.exec(`SAVEPOINT ${sp}`);
 						try {
 							const value = await work(connection);
-							await connection.exec(`RELEASE SAVEPOINT ${sp}; ${resetSql}`);
+							await connection.exec(
+								`SET CONSTRAINTS ALL IMMEDIATE;${restoreDeferredSql} RELEASE SAVEPOINT ${sp}; ${resetSql}`,
+							);
 							return value;
 						} catch (error) {
 							await connection.exec(

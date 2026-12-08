@@ -1,5 +1,6 @@
 import {
 	type Connection,
+	hasInstalledImmvs,
 	openRollbackDatabase,
 	type TestDatabase,
 } from "./database.ts";
@@ -92,6 +93,11 @@ export class ForkableDatabase implements TestDatabase {
 			if (db.isInTransaction()) {
 				throw new Error(
 					"cannot open rollbackFork in an open PostgreSQL transaction",
+				);
+			}
+			if (await hasInstalledImmvs(db)) {
+				throw new Error(
+					"rollbackFork is unsupported on PGlite while pg_ivm IMMVs are installed; use fork()",
 				);
 			}
 			const connection: Connection = {

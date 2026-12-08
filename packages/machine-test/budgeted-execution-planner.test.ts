@@ -310,3 +310,73 @@ Deno.test("planSolverExecution rejects conflicting options and preserves unsat p
 	assert.equal(unsat.status, "unsat");
 	assert.equal(unsat.phase, "joint");
 });
+
+Deno.test("seeded exploration jitters non-mandatory weights deterministically without shifting mandatory fuel", async () => {
+	const cases = [
+		testCase("m", "mandatory", [["root", 5]]),
+		testCase("e1", "budgeted", [["root", 5], ["tail1", 2]]),
+		testCase("e2", "budgeted", [["root", 5], ["tail2", 2]]),
+		testCase("e3", "budgeted", [["root", 5], ["tail3", 2]]),
+		testCase("e4", "budgeted", [["root", 5], ["tail4", 2]]),
+	];
+	const baseProblem = input(cases, 3);
+	const picked = new Set<string>();
+	for (const seed of ["alpha", "beta", "gamma", "delta", "epsilon", "zeta"]) {
+		const first = await planBudgetedExecution({ ...baseProblem, seed }, solve);
+		const second = await planBudgetedExecution({ ...baseProblem, seed }, solve);
+		assert.deepEqual(first, second);
+		assert.equal(first.status, "sat");
+		if (first.status !== "sat") continue;
+		assert.equal(first.budget.mandatoryFuel, 9);
+		const chosen = first.cases.find((id) => id !== "m");
+		assert.ok(chosen);
+		picked.add(chosen);
+	}
+	assert.ok(picked.size >= 2, `expected distinct seeds to rotate budgeted picks, got ${[...picked]}`);
+});
+
+Deno.test("planSolverExecution forwards seed and budgetedPoolLimit while preserving required obligations", async () => {
+	const executable = { path: path!, version: version! };
+	const mandatory = testCase("m", "mandatory", [["root", 5]]);
+	const reqTarget = { ...testCase("req_opt", "budgeted", [["root", 5], ["req", 2]]), covers: ["req_opt", "needed"] };
+	const pool = Array.from({ length: 10 }, (_, i) => testCase(`e${i}`, "budgeted", [["root", 5], [`tail${i}`, 2]]));
+	const baseInput = {
+		cases: [mandatory, reqTarget, ...pool].map(({ selection: _, ...rest }) => rest),
+		obligations: [
+			{ id: "m", weight: 1, required: true },
+			{ id: "needed", weight: 1, required: true },
+			{ id: "req_opt", weight: 1, required: false },
+			...pool.map((c) => ({ id: c.id, weight: 1, required: false })),
+		],
+		resources: { openFuel: 3, checkpointFuel: 1, checkpointSize: 1, storageBudget: 1 },
+		workers: 2,
+		requiredCases: ["m"],
+	};
+
+	const seen = new Set<string>();
+	for (const seed of ["s1", "s2", "s3", "s4", "s5", "s6"]) {
+		const opts = { executable, generatedFuelBudget: 10, budgetedPoolLimit: 2, seed };
+		const first = await planSolverExecution(baseInput, opts);
+		const second = await planSolverExecution(baseInput, opts);
+		assert.deepEqual(first, second);
+		assert.equal(first.status, "sat");
+		if (first.status !== "sat") continue;
+		assert.equal(first.budget?.mandatoryFuel, 9);
+		assert.ok(first.cases.includes("req_opt"));
+		for (const id of first.cases) {
+			if (id !== "m" && id !== "req_opt") seen.add(id);
+		}
+	}
+	assert.ok(seen.size >= 3, `expected sampled pool to rotate across seeds, got ${[...seen]}`);
+
+	for (const budgetedPoolLimit of [0, -1, 1.5]) {
+		await assert.rejects(
+			() => planSolverExecution(baseInput, { executable, generatedFuelBudget: 3, budgetedPoolLimit }),
+			/invalid budgeted pool limit/,
+		);
+	}
+	await assert.rejects(
+		() => planSolverExecution({ ...baseInput, fuelBudget: 20 }, { executable, budgetedPoolLimit: 2 }),
+		/budgetedPoolLimit requires generatedFuelBudget/,
+	);
+});

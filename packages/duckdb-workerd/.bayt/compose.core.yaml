@@ -15,16 +15,6 @@ services:
     image: >-
       bayt-libraries_mecha_packages_duckdb-workerd-core:${BAYT_IMAGE_TAG:-${COMPOSE_PROJECT_NAME}}
     scale: 0
-  libraries_mecha_packages_duckdb-workerd-core_bayt:
-    build:
-      context: ".."
-      dockerfile: .bayt/Dockerfile.core
-      target: core_bayt
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha_packages_duckdb-workerd-core_bayt:latest
-    scale: 0
   libraries_mecha_packages_duckdb-workerd-core_srcs:
     build:
       context: ".."
@@ -46,4 +36,14 @@ services:
       additional_contexts:
         libraries_mecha_packages_duckdb-workerd-core: service:libraries_mecha_packages_duckdb-workerd-core
     image: bayt-libraries_mecha_packages_duckdb-workerd-core_outs:latest
+    scale: 0
+  libraries_mecha_packages_duckdb-workerd-core_bayt:
+    build:
+      context: ".."
+      dockerfile: .bayt/Dockerfile.core
+      target: core_bayt
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha_packages_duckdb-workerd-core_bayt:latest
     scale: 0

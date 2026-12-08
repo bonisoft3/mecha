@@ -29,6 +29,18 @@ services:
         aliases:
         - clock
     restart: on-failure
+  libraries_mecha-clock_srcs:
+    build:
+      additional_contexts:
+        libraries_mecha-clock-image_srcs: service:libraries_mecha-clock-image_srcs
+      context: ".."
+      dockerfile: .bayt/Dockerfile.clock
+      target: clock_srcs
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha-clock_srcs:latest
+    scale: 0
   libraries_mecha-clock_bayt:
     build:
       additional_contexts:
@@ -41,16 +53,4 @@ services:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
     image: bayt-libraries_mecha-clock_bayt:latest
-    scale: 0
-  libraries_mecha-clock_srcs:
-    build:
-      additional_contexts:
-        libraries_mecha-clock-image_srcs: service:libraries_mecha-clock-image_srcs
-      context: ".."
-      dockerfile: .bayt/Dockerfile.clock
-      target: clock_srcs
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha-clock_srcs:latest
     scale: 0

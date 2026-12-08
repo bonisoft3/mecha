@@ -30,16 +30,6 @@ services:
         restart: true
     image: bayt-libraries_mecha-smoke:${BAYT_IMAGE_TAG:-${COMPOSE_PROJECT_NAME}}
     scale: 0
-  libraries_mecha-smoke_bayt:
-    build:
-      context: ".."
-      dockerfile: .bayt/Dockerfile.smoke
-      target: smoke_bayt
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha-smoke_bayt:latest
-    scale: 0
   libraries_mecha-smoke_srcs:
     build:
       context: ".."
@@ -49,4 +39,14 @@ services:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
     image: bayt-libraries_mecha-smoke_srcs:latest
+    scale: 0
+  libraries_mecha-smoke_bayt:
+    build:
+      context: ".."
+      dockerfile: .bayt/Dockerfile.smoke
+      target: smoke_bayt
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha-smoke_bayt:latest
     scale: 0

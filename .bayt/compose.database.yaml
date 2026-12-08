@@ -77,18 +77,6 @@ services:
         - database
     ports:
     - 127.0.0.1::5432
-  libraries_mecha-database_bayt:
-    build:
-      additional_contexts:
-        libraries_mecha-database-image_bayt: service:libraries_mecha-database-image_bayt
-      context: ".."
-      dockerfile: .bayt/Dockerfile.database
-      target: database_bayt
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha-database_bayt:latest
-    scale: 0
   libraries_mecha-database_srcs:
     build:
       additional_contexts:
@@ -100,4 +88,16 @@ services:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
     image: bayt-libraries_mecha-database_srcs:latest
+    scale: 0
+  libraries_mecha-database_bayt:
+    build:
+      additional_contexts:
+        libraries_mecha-database-image_bayt: service:libraries_mecha-database-image_bayt
+      context: ".."
+      dockerfile: .bayt/Dockerfile.database
+      target: database_bayt
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha-database_bayt:latest
     scale: 0

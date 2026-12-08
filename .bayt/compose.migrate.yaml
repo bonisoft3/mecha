@@ -27,6 +27,18 @@ services:
       default:
         aliases:
         - migrate
+  libraries_mecha-migrate_srcs:
+    build:
+      additional_contexts:
+        libraries_mecha-database-image_srcs: service:libraries_mecha-database-image_srcs
+      context: ".."
+      dockerfile: .bayt/Dockerfile.migrate
+      target: migrate_srcs
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha-migrate_srcs:latest
+    scale: 0
   libraries_mecha-migrate_bayt:
     build:
       additional_contexts:
@@ -39,16 +51,4 @@ services:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
     image: bayt-libraries_mecha-migrate_bayt:latest
-    scale: 0
-  libraries_mecha-migrate_srcs:
-    build:
-      additional_contexts:
-        libraries_mecha-database-image_srcs: service:libraries_mecha-database-image_srcs
-      context: ".."
-      dockerfile: .bayt/Dockerfile.migrate
-      target: migrate_srcs
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha-migrate_srcs:latest
     scale: 0

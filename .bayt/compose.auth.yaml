@@ -41,6 +41,18 @@ services:
       default:
         aliases:
         - auth
+  libraries_mecha-auth_srcs:
+    build:
+      additional_contexts:
+        libraries_mecha-auth-image_srcs: service:libraries_mecha-auth-image_srcs
+      context: ".."
+      dockerfile: .bayt/Dockerfile.auth
+      target: auth_srcs
+      args:
+        BUILDKIT_SYNTAX: >-
+          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+    image: bayt-libraries_mecha-auth_srcs:latest
+    scale: 0
   libraries_mecha-auth_bayt:
     build:
       additional_contexts:
@@ -54,16 +66,4 @@ services:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
     image: bayt-libraries_mecha-auth_bayt:latest
-    scale: 0
-  libraries_mecha-auth_srcs:
-    build:
-      additional_contexts:
-        libraries_mecha-auth-image_srcs: service:libraries_mecha-auth-image_srcs
-      context: ".."
-      dockerfile: .bayt/Dockerfile.auth
-      target: auth_srcs
-      args:
-        BUILDKIT_SYNTAX: >-
-          docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
-    image: bayt-libraries_mecha-auth_srcs:latest
     scale: 0

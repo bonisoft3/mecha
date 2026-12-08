@@ -90,7 +90,8 @@ Every route here is `core.ts`, written once over a two-method database
 PGlite ([mecha-edge](../../packages/mecha-edge/README.md)), so the two answer
 alike by construction.
 
-Native Android passkey ceremonies verify against `WEBAUTHN_ORIGIN` plus any
+Native Android passkey ceremonies verify against `WEBAUTHN_ORIGIN` (or the
+listed site's, [below](#a-door-serving-several-sites)) plus any
 `android:apk-key-hash:<sha256-b64url>` entries from `ANDROID_APK_KEY_HASHES`.
 
 ## Refresh tokens and account deletion
@@ -233,6 +234,30 @@ Each is refused (403) from another origin than the door's: `WEBAUTHN_ORIGIN`
 when configured; behind the dev door, the forwarded Host's when it is
 localhost or a one-label container name such as `caddy`. Passkey ceremonies
 there stay on localhost.
+
+### A door serving several sites
+
+A door that serves more than one site by Host (one app with two fronts, say
+`https://app.example` and `https://ops.app.example`) lists the further ones in
+`WEBAUTHN_ORIGINS`, comma-separated, beside `WEBAUTHN_ORIGIN`. Per request, the
+door's origin is the listed one whose host the request's Host names exactly
+(a default port spelled or not); any other Host leaves `WEBAUTHN_ORIGIN`. That
+origin is what the same-origin checks above compare with, what the cookies
+are set for, and what a passkey ceremony there must have been made on, so a
+guest minted on the second site is adopted there. A page of one listed site is
+still another origin at the other's Host, and an Origin outside the list is
+refused as before. Unset or empty, `WEBAUTHN_ORIGIN` is the only origin.
+
+The relying party stays one: every entry is held to what `WEBAUTHN_ORIGIN` is
+(a bare https origin on `WEBAUTHN_RP_ID` or a host under it), and the service
+refuses to start on one that is not, so `WEBAUTHN_RP_ID` is the parent domain
+the sites share and a passkey made on one signs in on the others. No entry may
+be the dev door's `https://localhost:*`. The cookies stay each host's own
+(`__Host-`, below), so each site keeps its own device session. A provider's
+sign-in started on a listed site comes back to that site's callback, which the
+provider's client must list among its redirect URIs. The edge cluster
+([mecha-edge](../../packages/mecha-edge/README.md)) takes its door from its own
+configuration and does not read `WEBAUTHN_ORIGINS`.
 
 ### Cookie isolation
 

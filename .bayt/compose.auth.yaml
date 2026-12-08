@@ -32,6 +32,7 @@ services:
       PGRST_JWT_SECRET: ${PGRST_JWT_SECRET:-mecha-dev-secret-please-override-32ch}
       WEBAUTHN_RP_ID: ${WEBAUTHN_RP_ID:-localhost}
       WEBAUTHN_ORIGIN: ${WEBAUTHN_ORIGIN:-https://localhost:*}
+      WEBAUTHN_ORIGINS: ${WEBAUTHN_ORIGINS:-}
       ANDROID_APK_KEY_HASHES: ${ANDROID_APK_KEY_HASHES:-}
       NATIVE_SCHEMES: ${NATIVE_SCHEMES:-}
       PRONTO_DEPLOYMENT: dev

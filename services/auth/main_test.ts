@@ -32,7 +32,7 @@ import {
   sql,
   verifyJwt,
 } from "./main.ts";
-import { encodeBase64Url, randomToken, sha256url } from "./jwt.ts";
+import { encodeBase64Url, randomToken, sha256url, STACK_ISSUER } from "./jwt.ts";
 import { PUBLIC_WHERE } from "./where.ts";
 import { HELD_COOKIE, HINT_COOKIE, SESSION_COOKIE } from "./session.ts";
 import { nameHandle } from "./handles.ts";
@@ -461,6 +461,11 @@ Deno.test({
       const expired = await signJwt({ ...await verifyJwt(token), exp: 1 });
       for (const invalid of [undefined, "invalid", expired]) assertEquals((await account(invalid)).status, 401);
       assertEquals((await account(token)).status, 204);
+      const inAMinute = Math.floor(Date.now() / 1000) + 60;
+      const service = await signJwt({ iss: STACK_ISSUER, role: "service", sub: crypto.randomUUID(), exp: inAMinute });
+      assertEquals((await account(service)).status, 204);
+      const outsider = await signJwt({ iss: "https://broker.test", role: "service", sub: crypto.randomUUID(), exp: inAMinute });
+      assertEquals((await account(outsider)).status, 401);
       assertEquals((await direct(token)).status, 200);
       const minted = await mint(token);
       assertEquals(minted.status, 200);
@@ -477,6 +482,7 @@ Deno.test({
       }
       await sql`CREATE OR REPLACE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql RETURN NULL::boolean`;
       assertEquals((await account(token)).status, 403);
+      assertEquals((await account(service)).status, 204);
       assertEquals((await poll()).status, 403);
       assertEquals((await exchange()).status, 401);
       assertEquals((await refresh(refresh_token)).status, 403);

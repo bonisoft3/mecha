@@ -17,6 +17,7 @@ import {
 import {
   androidOrigins,
   isSession,
+  isStackService,
   nativeSchemesFrom,
   STACK_ISSUER,
   signJwt as sign,
@@ -635,7 +636,11 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
       if (answered !== null) return await answered;
       if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req, account);
       if (req.method === "GET" && path === "/auth/account/verify") {
-        const status = await auth.accountStatus(await bearerClaims(req));
+        const claims = await bearerClaims(req);
+        // The accounts-only gate admits people; the cluster's own service token
+        // (its workers and clocks writing through CRUD) passes as the stack.
+        if (isStackService(claims)) return new Response(null, { status: 204 });
+        const status = await auth.accountStatus(claims);
         if (status !== 204) return jsonError(status, status === 401 ? "sign-in required" : "account required");
         return new Response(null, { status: 204 });
       }

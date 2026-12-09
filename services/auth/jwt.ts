@@ -107,6 +107,13 @@ export async function verifyJwt(secret: string, token: string): Promise<Record<s
   }
 }
 
+/** The cluster's own service token: signed by this stack and naming its
+ * service role. It is the stack acting as itself, not a person, so a gate that
+ * asks for a person's admitted account does not apply to it. */
+export function isStackService(claims: Record<string, unknown> | null): boolean {
+  return claims !== null && claims.role === "service" && claims.iss === STACK_ISSUER;
+}
+
 /** Whether claims are a session's: a shape token is none. */
 export function isSession<C extends Record<string, unknown>>(claims: C | null): claims is C & { sub: string } {
   return claims !== null && claims.role === "app_user" && typeof claims.sub === "string";

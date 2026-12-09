@@ -28,6 +28,7 @@ import {
   migrate,
   REFRESH_TOKEN_TTL_S,
   signJwt,
+  tickets,
   sql,
   verifyJwt,
 } from "./main.ts";
@@ -410,6 +411,80 @@ function shapeReq(token: string, uri: string, method = "GET"): Request {
     },
   });
 }
+
+Deno.test({
+  name: "session admission follows the sign-in method through CRUD and Electric authorization",
+  ...opts,
+  async fn() {
+    const serve = createHandler({ admission: true, providers: providersFrom(k => k === "OIDC_GOOGLE_CLIENT_ID" ? "app" : undefined, { providers: ["google"] }) });
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN e->>'method' = 'provider' AND e->>'issuer' = 'https://accounts.google.com'
+        AND e->>'provider' = 'google' AND e->>'hd' = 'example.test'
+        AND split_part(e->>'email', '@', 2) = 'example.test'`;
+    try {
+      const key = await passkey();
+      const start = await (await serve(atDoor("/auth/register/start", {}, door))).json();
+      const refused = await serve(atDoor("/auth/register/verify", {
+        state: start.state, response: key.register(start.challenge, `https://${door}`), refresh: true,
+      }, door));
+      assertEquals(refused.status, 403);
+      assertEquals(refused.headers.getSetCookie(), []);
+      assertEquals((await sql`SELECT 1 FROM mecha_auth.webauthn_credential WHERE id = ${key.id}`).length, 0);
+
+      const user = await signInAs({ ...alice, sub: "admission-test" });
+      const proof = { method: "provider" as const, issuer: alice.issuer, sub: "admission-test",
+        provider: "google", email: "reader@example.test", hd: "example.test" };
+      const verifier = randomToken(32);
+      const ticket = randomToken(32);
+      const provider = { provider: proof.provider, issuer: proof.issuer, sub: proof.sub };
+      await tickets.issue({ ...provider, userId: user.id, id: ticket, codeChallenge: await sha256url(verifier),
+        proof: { signin: proof }, held: false, ttlSeconds: 60 });
+      const redeemed = await serve(post("/auth/oidc/session", { ticket, code_verifier: verifier }));
+      assertEquals(redeemed.status, 200);
+      const native = await redeemed.json();
+      const refresh = (value: string) => serve(post("/auth/refresh", { refresh_token: value }));
+      const renewed = await refresh(native.refresh_token);
+      assertEquals(renewed.status, 200);
+      const { token, refresh_token } = await renewed.json();
+      const cookie = await signJwt({ purpose: "device-session", sub: user.id, signin: proof,
+        way: { kind: "provider", ...provider }, exp: Math.floor(Date.now() / 1000) + 60 });
+      const exchange = () => serve(atDoor("/auth/session", {}, door, undefined, { [SESSION_COOKIE]: cookie }));
+      assertEquals((await exchange()).status, 200);
+      const account = (token?: string) => serve(new Request("http://auth/auth/account/verify", {
+        headers: token ? { authorization: `Bearer ${token}` } : {},
+      }));
+      await sql`GRANT SELECT ON article TO app_user`;
+      const uri = "/v1/shape?table=article&where=" + encodeURIComponent(PUBLIC_WHERE);
+      const direct = (token: string) => serve(shapeReq(token, uri));
+      const mint = (token: string) => serve(post("/auth/shape", { table: "article" }, token));
+      assertEquals((await serve(post("/auth/guest", {}))).status, 403);
+      const expired = await signJwt({ ...await verifyJwt(token), exp: 1 });
+      for (const invalid of [undefined, "invalid", expired]) assertEquals((await account(invalid)).status, 401);
+      assertEquals((await account(token)).status, 204);
+      assertEquals((await direct(token)).status, 200);
+      const minted = await mint(token);
+      assertEquals(minted.status, 200);
+      const shape = await minted.json();
+      assertEquals((await account(shape.token)).status, 401);
+      const poll = () => serve(shapeReq(shape.token, "/v1/shape?table=article&where=" + encodeURIComponent(shape.where)));
+      assertEquals((await poll()).status, 200);
+      for (const signin of [undefined, { method: "passkey" as const }, { ...proof, hd: undefined },
+        { ...proof, email: undefined }, { ...proof, hd: "elsewhere.test" }, { ...proof, issuer: "https://broker.test" }]) {
+        const denied = await issueUserToken(user, { signin });
+        assertEquals((await account(denied)).status, 403);
+        assertEquals((await direct(denied)).status, 403);
+        assertEquals((await mint(denied)).status, 403);
+      }
+      await sql`CREATE OR REPLACE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql RETURN NULL::boolean`;
+      assertEquals((await account(token)).status, 403);
+      assertEquals((await poll()).status, 403);
+      assertEquals((await exchange()).status, 401);
+      assertEquals((await refresh(refresh_token)).status, 403);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+    }
+  },
+});
 
 async function mint(table: string) {
   const user = await sql`INSERT INTO app_user (id, handle)

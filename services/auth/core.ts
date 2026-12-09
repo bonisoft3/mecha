@@ -12,7 +12,7 @@ import {
 } from "@simplewebauthn/server";
 import { GUEST_ACR, guestProof, isGuest, passkeyProof, type Person, type Proof, proofOf, recoveryCodeProof, sessionClaims } from "./claims.ts";
 import { guestHandle, nameHandle, nameOf } from "./handles.ts";
-import { encodeBase64Url, randomToken, sha256url, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
+import { encodeBase64Url, isSession, randomToken, sha256url, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
 import {
   buildSecurityEventToken,
   CAEP_CREDENTIAL_CHANGE,
@@ -113,7 +113,11 @@ export function resolveRecoveryConfig(opts: {
   };
 }
 
+class AdmissionDenied extends Error {}
+
 export type AuthCoreConfig = {
+  admission?: boolean;
+  accountsOnly?: boolean;
   db: AuthDb;
   secret: string;
   /** The relying party a ceremony through this request is made for. */
@@ -234,6 +238,7 @@ async function spend(q: Query, challenge: string, exp: number): Promise<boolean>
 
 export function authCore(cfg: AuthCoreConfig) {
   const { db, secret } = cfg;
+  const accountsOnly = cfg.accountsOnly || cfg.admission;
   const sign = (claims: Row) => signJwt(secret, claims);
   const recoveryEnabled = cfg.recovery !== undefined;
   const recoveryCodesEnabled = recoveryEnabled && cfg.recovery!.codes !== false;
@@ -449,10 +454,35 @@ export function authCore(cfg: AuthCoreConfig) {
     return allNotified;
   }
 
+  async function admitted(proof: Proof, query: Query = db.query): Promise<boolean> {
+    if (accountsOnly && proof.acr === GUEST_ACR) return false;
+    if (!cfg.admission) return true;
+    if (!proof.signin) return false;
+    const [row] = await query("SELECT mecha_auth.admit_session($1::text::jsonb) AS admitted", [JSON.stringify(proof.signin)]);
+    return row.admitted === true;
+  }
+
+  async function accountStatus(claims: Row | null): Promise<401 | 403 | 204> {
+    if (!isSession(claims) || claims.iss !== STACK_ISSUER) return 401;
+    if (claims.acr === GUEST_ACR || claims.guest === true || !(await admitted(proofOf(claims)))) return 403;
+    const [row] = await db.query(
+      `SELECT EXISTS (SELECT 1 FROM mecha_auth.webauthn_credential WHERE user_id = $1::uuid)
+           OR EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE user_id = $1::uuid) AS registered`, [claims.sub]);
+    return row.registered === true ? 204 : 403;
+  }
+
+  const account = async (claims: Row | null) => (await accountStatus(claims)) === 204;
+
+  async function admit(proof: Proof) {
+    if (!(await admitted(proof))) throw new AdmissionDenied();
+  }
+
   /** A session for `user`, signed in as `proof` says, until `exp`, issued as
    * the stack (the database floor acts only on the stack's tokens). */
-  const issueUserToken = (user: Person, proof: Proof, exp = now() + USER_TOKEN_TTL_S) =>
-    sign(sessionClaims(STACK_ISSUER, user, proof, exp));
+  async function issueUserToken(user: Person, proof: Proof, exp = now() + USER_TOKEN_TTL_S) {
+    await admit(proof);
+    return sign(sessionClaims(STACK_ISSUER, user, proof, exp));
+  }
 
   // A request's subject: a session's claims, no claims when no token was sent,
   // and refused when a token was sent and is not a session.
@@ -462,6 +492,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (!auth) return { claims: null };
     const claims = auth.startsWith("Bearer ") ? await verifyJwt(secret, auth.slice("Bearer ".length)) : null;
     if (!claims || claims.role !== "app_user") return "refused";
+    if (accountsOnly && !(await account(claims))) return "refused";
     return { claims };
   }
 
@@ -642,6 +673,7 @@ export function authCore(cfg: AuthCoreConfig) {
   /** The account a way still signs in: its passkey still the account's, its
    * provider's link still there, its used recovery code unrevoked, its guest still a guest. */
   async function still(way: Way, sub: string): Promise<User | null> {
+    if (accountsOnly && way.kind === "guest") return null;
     if (way.kind === "provider") return await providerStands(way, sub);
     return await db.tx(async (q) => {
       if (way.kind === "passkey") {
@@ -667,7 +699,7 @@ export function authCore(cfg: AuthCoreConfig) {
     });
   }
 
-  const device = deviceSession({ secret, origin: cfg.origin, still, issue: (user, proof) => issueUserToken(user, proof) });
+  const device = deviceSession({ secret, origin: cfg.origin, still, admitted, issue: (user, proof) => issueUserToken(user, proof) });
 
   // --- Ways in: an account's, added and removed while signed in -----------
   //
@@ -982,6 +1014,8 @@ export function authCore(cfg: AuthCoreConfig) {
     const hinted = subject.claims !== null && isGuest(subject.claims) ? subject.claims.sub as string : null;
     const body = await readBody(req);
     if (!body || typeof body.code !== "string") return jsonError(400, "recovery code required");
+    const proof = recoveryCodeProof(now());
+    await admit(proof);
     const normalized = normalizeRecoveryCode(body.code);
     if (normalized.length < 8) return jsonError(401, "invalid recovery code");
     const codeHash = await hashRecoveryCode(normalized);
@@ -1009,7 +1043,6 @@ export function authCore(cfg: AuthCoreConfig) {
     });
     if (!redeemed) return jsonError(401, "invalid recovery code");
     await dispatchNotifications(events);
-    const proof = recoveryCodeProof(now());
     if (hinted !== null && hinted !== redeemed.user.id) {
       const { cookies, offer } = await device.held(req, redeemed.user.id, redeemed.way, proof);
       return json(409, { error: "login_required", user: { handle: redeemed.user.handle }, offer }, cookies);
@@ -1376,6 +1409,7 @@ export function authCore(cfg: AuthCoreConfig) {
         return null;
       }
       if (row.revoked_at !== null || row.expired || row.proof === null || row.way === null) return null;
+      if (!(await admitted(row.proof as Proof, q))) throw new AdmissionDenied();
       await q("update mecha_auth.auth_refresh_token set replaced_by = $1 where token_hash = $2", [nextHash, hash]);
       await q(
         `insert into mecha_auth.auth_refresh_token (token_hash, user_id, family_id, proof, way, expires_at)
@@ -1476,6 +1510,7 @@ export function authCore(cfg: AuthCoreConfig) {
     const userId = st.userId as string;
     const handle = st.handle as string;
     const proof = passkeyProof(userVerified, now());
+    await admit(proof);
     // The challenge is spent with the account it makes, and outlives a
     // deletion of it: one answer makes one account, once.
     let made: "made" | "replayed" | "promoted";
@@ -1774,6 +1809,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (!spent) return jsonError(401, "authentication verification failed");
     const user = { id: cred.user_id as string, handle: cred.handle as string };
     const proof = passkeyProof(userVerified, now());
+    await admit(proof);
     const way: Way = { kind: "passkey", credential: cred.id as string };
     // The account is held with the refusal: the passkey is proven, and
     // switching to it at /auth/session/switch needs no second ceremony.
@@ -1787,6 +1823,8 @@ export function authCore(cfg: AuthCoreConfig) {
   // --- Guests, names, and the account itself ------------------------------
 
   async function guest(req: Request): Promise<Response> {
+    const proof = guestProof(now());
+    await admit(proof);
     // Any origin may mint a guest for its own token; only the door's own is
     // given this browser's cookie (session.ts), and only when it asks: a page
     // minting ahead of the reader (`cookie: false`) adopts the guest once it
@@ -1800,7 +1838,6 @@ export function authCore(cfg: AuthCoreConfig) {
       try {
         const [row] = await db.query("insert into app_user (id, handle) values ($1::uuid, $2) returning handle", [id, guestHandle(id)]);
         const user = { id, handle: row.handle as string };
-        const proof = guestProof(now());
         const way: Way = { kind: "guest" };
         // A guest is told so: it is the one session a passkey or provider can still promote.
         const cookies = body.cookie === false ? [] : await device.signedIn(req, id, way, proof);
@@ -1943,6 +1980,7 @@ export function authCore(cfg: AuthCoreConfig) {
     providers: cfg.providers,
     links,
     device,
+    admit: cfg.admission ? admit : undefined,
     issue: nativeSession,
     tickets,
     nativeSchemes: cfg.nativeSchemes,
@@ -1994,6 +2032,9 @@ export function authCore(cfg: AuthCoreConfig) {
   return {
     links,
     tickets,
+    accountsOnly,
+    accountStatus,
+    account,
     issueUserToken,
     drainFlagEvents,
     hasFlagAudit: !!admin?.flags,
@@ -2001,9 +2042,12 @@ export function authCore(cfg: AuthCoreConfig) {
     /** An auth route's answer, or null for a path that is none of them. */
     route(req: Request): Promise<Response> | null {
       const signedIn = providerSignIn(req) ?? device.route(req);
-      if (signedIn !== null) return signedIn;
       const key = `${req.method} ${new URL(req.url).pathname}`;
-      return Object.hasOwn(routes, key) ? routes[key](req) : null;
+      const result = signedIn ?? (Object.hasOwn(routes, key) ? routes[key](req) : null);
+      return result?.catch(error => {
+        if (error instanceof AdmissionDenied) return jsonError(403, "sign-in refused");
+        throw error;
+      }) ?? null;
     },
   };
 }

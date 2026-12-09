@@ -150,3 +150,36 @@ Deno.test('account-only shape snapshots and subscriptions enforce the database r
     await db.close()
   }
 })
+
+Deno.test('session admission applies to a registered account on direct CRUD and Electric reads', async () => {
+  const db = await PGlite.create()
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    await db.exec(`
+      CREATE SCHEMA mecha_auth;
+      CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql RETURN e->>'method' = 'provider';
+    `)
+    const secret = 'admission-test'
+    const cluster = await createEdgeCluster({ db, tables: ['board'], secret, admission: true, log: msg => { throw Error(msg) }, fail: err => { throw err } })
+    const sub = crypto.randomUUID()
+    await db.query("INSERT INTO app_user VALUES ($1, 'reader')", [sub])
+    await db.query("INSERT INTO mecha_auth.identity_link(provider,issuer,sub,user_id) VALUES ('example','https://provider','reader',$1)", [sub])
+    const read = async (method: string, path: string) => {
+      const token = await signJwt(secret, { iss: STACK_ISSUER, role: 'app_user', sub, signin: { method }, exp: Math.floor(Date.now()/1000) + 60 })
+      return cluster.handle(new Request('https://test' + path, { headers: { authorization: 'Bearer ' + token } }))
+    }
+    const shape = '/electric/v1/shape?' + new URLSearchParams({ table: 'board', where: PUBLIC_WHERE, offset: '-1' })
+    const expired = await signJwt(secret, { iss: STACK_ISSUER, role: 'app_user', sub, exp: 1 })
+    for (const token of [undefined, 'invalid', expired]) {
+      const response = await cluster.handle(new Request('https://test/crud/board', {
+        headers: token ? { authorization: 'Bearer ' + token } : {},
+      }))
+      assert.equal(response.status, 401)
+    }
+    assert.equal((await read('passkey', '/crud/board')).status, 403)
+    assert.equal((await read('passkey', shape)).status, 403)
+    assert.equal((await read('provider', '/crud/board')).status, 200)
+    assert.equal((await read('provider', shape)).status, 200)
+  } finally { await db.close() }
+})

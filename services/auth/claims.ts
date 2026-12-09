@@ -3,26 +3,30 @@
 // `auth_time`. One builder for the auth service and the edge cluster, so the
 // two never disagree on what a session says.
 
+type SignIn =
+  | { method: "passkey" | "guest" | "recovery_code" }
+  | { method: "provider"; provider: string; issuer: string; sub: string; email?: string; hd?: string };
+
 /** How a session was signed in. Renewing a session keeps it. `auth_time` is
  * there only when the sign-in is known to have happened then. */
-export type Proof = { acr?: string; amr?: string[]; auth_time?: number };
+export type Proof = { signin?: SignIn; acr?: string; amr?: string[]; auth_time?: number };
 
 /** OpenID Connect Core's level 0, "no confidence that the same person is
  * actually there": a guest, a token on one device and nothing behind it. */
 export const GUEST_ACR = "0";
 
-export const guestProof = (now: number): Proof => ({ acr: GUEST_ACR, auth_time: now });
+export const guestProof = (now: number): Proof => ({ signin: { method: "guest" }, acr: GUEST_ACR, auth_time: now });
 
 /** A passkey is phishing-resistant (OpenID EAP ACR Values `phr`) and a proof
  * of possession of its key (`pop`); where the person unlocked it (its
  * user-verified flag), the passkey and that unlock are two factors, `mfa`.
  * Where its key lives is unattested, so neither `hwk` nor `swk` is claimed. */
 export const passkeyProof = (userVerified: boolean, now: number): Proof =>
-  ({ acr: "phr", amr: ["pop", ...(userVerified ? ["mfa"] : [])], auth_time: now });
+  ({ signin: { method: "passkey" }, acr: "phr", amr: ["pop", ...(userVerified ? ["mfa"] : [])], auth_time: now });
 
 /** A single-use recovery code satisfies ordinary assurance only (`otp`), never
  * phishing-resistant (`phr`) or multi-factor (`mfa`). */
-export const recoveryCodeProof = (now: number): Proof => ({ acr: "1", amr: ["otp"], auth_time: now });
+export const recoveryCodeProof = (now: number): Proof => ({ signin: { method: "recovery_code" }, acr: "1", amr: ["otp"], auth_time: now });
 
 /** A provider's sign-in, as strong as the provider says it was and no
  * stronger: its `acr` and `amr` passed through, its `auth_time` only when it
@@ -43,6 +47,7 @@ export type Person = { id: string; handle: string; name?: string | null; email?:
 
 /** A proof as the claims that carry it. */
 export const proofClaims = (proof: Proof): Record<string, unknown> => ({
+  ...(proof.signin ? { signin: proof.signin } : {}),
   ...(proof.acr ? { acr: proof.acr } : {}),
   ...(proof.amr ? { amr: proof.amr } : {}),
   ...(proof.auth_time !== undefined ? { auth_time: proof.auth_time } : {}),
@@ -65,6 +70,7 @@ export function sessionClaims(iss: string, user: Person, proof: Proof, exp: numb
 /** The proof claims carry, to renew a session or a cookie with. */
 export function proofOf(claims: Record<string, unknown>): Proof {
   return {
+    ...(claims.signin ? { signin: claims.signin as SignIn } : {}),
     ...(typeof claims.acr === "string" ? { acr: claims.acr } : {}),
     ...(Array.isArray(claims.amr) ? { amr: claims.amr as string[] } : {}),
     ...(typeof claims.auth_time === "number" ? { auth_time: claims.auth_time } : {}),

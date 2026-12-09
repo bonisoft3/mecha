@@ -190,7 +190,7 @@ const deviceFor = (providers: Record<string, Provider>, links: Links, origin = O
 
 const ON: Identity = { providers: ["google"] };
 
-async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"], identity = ON, sessionOwner?: Config["sessionOwner"]) {
+async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: Config["adding"], identity = ON, sessionOwner?: Config["sessionOwner"], admit?: Config["admit"]) {
   const providers = providersFrom((name) => env[name], identity);
   const issuer = env.OIDC_GOOGLE_ISSUER ?? "https://accounts.google.com";
   const brokered = issuer !== "https://accounts.google.com";
@@ -200,7 +200,7 @@ async function setup(env = GOOGLE, links = memory(), origin = ORIGIN, adding?: C
       : { issuer: "https://accounts.google.com", iss: "accounts.google.com", alg: "RS256", secret: "shh" },
   );
   const device = deviceFor(providers, links, origin);
-  const routes = oidc({ secret: SECRET, origin: () => origin, providers, links, device, fetcher: idp.fetcher as typeof fetch, adding, sessionOwner });
+  const routes = oidc({ secret: SECRET, origin: () => origin, providers, links, device, fetcher: idp.fetcher as typeof fetch, adding, sessionOwner, admit });
   const serve = async (req: Request) => {
     const res = routes(req) ?? device.route(req);
     assert(res !== null, `${req.method} ${req.url} is not a route`);
@@ -237,7 +237,10 @@ const exchange = (session: string, origin: string | null = ORIGIN) =>
   });
 
 Deno.test("Google signs a person in by code and PKCE, and the cookie becomes a non-guest session", async () => {
-  const s = await setup();
+  const s = await setup(GOOGLE, memory(), ORIGIN, undefined, ON, undefined, async proof => {
+    assertEquals(proof.signin?.method, "provider");
+  });
+  s.idp.bend({ hd: "example.test" });
   const { to, state, verifier, cookie } = await begin(s.serve);
   assertEquals(to.searchParams.get("client_id"), "client-123");
   assertEquals(to.searchParams.get("redirect_uri"), `${ORIGIN}/auth/oidc/google/callback`);
@@ -264,7 +267,9 @@ Deno.test("Google signs a person in by code and PKCE, and the cookie becomes a n
   assertEquals(session.status, 200);
   // The session the terminal adopts names the person as the provider vouched: the chrome
   // shows the name over the handle, and a checkout starts from the email.
-  assertEquals((await session.json()).user, { id: s.links.users.get("google:https://accounts.google.com:alice-sub")!.id, handle: "h-0", name: "Alice", email: "alice@example.test" });
+  const body = await session.json();
+  assertEquals(claimsOf(body.token).signin, { method: "provider", provider: "google", issuer: "https://accounts.google.com", sub: "alice-sub", email: "alice@example.test", hd: "example.test" });
+  assertEquals(body.user, { id: s.links.users.get("google:https://accounts.google.com:alice-sub")!.id, handle: "h-0", name: "Alice", email: "alice@example.test" });
 });
 
 Deno.test("an issuer in Google's place is a public client named by the door, reached inside the cluster", async () => {
@@ -1002,6 +1007,19 @@ async function credentialSignIn(s: Awaited<ReturnType<typeof setup>>, bend: { cl
     body: form,
   }));
 }
+
+Deno.test("credential admission sees only verified email and the hosted domain from the signed token", async () => {
+  const s = await setup(CREDENTIAL, memory(), ORIGIN, undefined, ON, undefined, async ({ signin }) => {
+    if (signin?.method !== "provider" || signin.hd !== "example.test" || signin.email !== "alice@example.test") {
+      throw new Error("admission refused");
+    }
+  });
+  for (const claims of [{}, { hd: "elsewhere.test" }, { hd: "example.test", email_verified: false }, { hd: "example.test", email: "alice@elsewhere.test" }]) {
+    await assertRejects(() => credentialSignIn(s, { claims }), Error, "admission refused");
+    assertEquals(s.links.users.size, 0);
+  }
+  assertEquals((await credentialSignIn(s, { claims: { hd: "example.test" } })).status, 200);
+});
 
 Deno.test("a provider's button signs a person in by the ID token it hands the page, bound to the nonce this browser asked", async () => {
   const s = await setup(CREDENTIAL);

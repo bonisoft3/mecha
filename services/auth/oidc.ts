@@ -316,6 +316,7 @@ export type Config = {
   origin: (req: Request) => string;
   providers: Record<string, Provider>;
   links: Links;
+  admit?: (proof: Proof) => Promise<void>;
   device: Device;
   /** A native host's session, with the refresh token it renews by while `way` stands. */
   issue?: (user: User, proof: Proof, way: Way) => Promise<{ token: string; refresh_token: string }>;
@@ -384,6 +385,7 @@ export async function verifyIdToken(
   token: string,
   keys: JWTVerifyGetKey,
   p: { issuer: string; issuers: string[]; client: string; nonce: (claimed: string) => Promise<boolean> },
+  admission = false,
 ): Promise<Profile | null> {
   let c: Record<string, unknown>;
   try {
@@ -401,6 +403,12 @@ export async function verifyIdToken(
   const picture = typeof c.picture === "string" && c.picture.startsWith("https://") ? c.picture : null;
   // An address the provider has not verified is nobody's to prefill.
   const email = typeof c.email === "string" && c.email_verified === true && c.email.includes("@") ? c.email.trim().toLowerCase().slice(0, 254) : null;
+  const proof = providerProof(c, Math.floor(Date.now() / 1000));
+  if (admission) {
+    const verifiedEmail = email && typeof c.email === "string" && c.email.toLowerCase() === email && /^[^\s@]+@[^\s@]+$/.test(email);
+    proof.signin = { method: "provider", provider, issuer: p.issuer, sub: c.sub,
+      ...(verifiedEmail ? { email } : {}), ...(typeof c.hd === "string" ? { hd: c.hd } : {}) };
+  }
   const settingsHint = typeof c.settings_hint === "string" && c.settings_hint !== "" ? c.settings_hint : undefined;
   return {
     provider,
@@ -410,7 +418,7 @@ export async function verifyIdToken(
     name,
     picture,
     email,
-    proof: providerProof(c, Math.floor(Date.now() / 1000)),
+    proof,
     ...(settingsHint ? { settingsHint } : {}),
   };
 }
@@ -558,6 +566,7 @@ export function oidc(cfg: Config): (req: Request) => Promise<Response> | null {
     if (still instanceof Response) return still;
     if (still !== owner) return refuse(409, "this device signed in to another account since");
     if (state.requireFresh === true) {
+      await cfg.admit?.(profile.proof);
       const maxAge = typeof state.maxAge === "number" ? Math.min(Math.max(0, state.maxAge), MAX_REAUTH_AGE_S) : 0;
       const reauthFloor = (typeof state.reauthAt === "number" ? state.reauthAt : now()) - REAUTH_CLOCK_SKEW_S;
       const maxAgeFloor = now() - maxAge - REAUTH_CLOCK_SKEW_S;
@@ -585,6 +594,7 @@ export function oidc(cfg: Config): (req: Request) => Promise<Response> | null {
   /** The device signed in as the person a provider vouched for, or held for
    * them where another account holds the subject and a guest was hinted. */
   async function enter(req: Request, name: string, p: Provider, profile: Profile, guest: string | null): Promise<string[]> {
+    await cfg.admit?.(profile.proof);
     const found = await cfg.links.userFor(profile, guest);
     const way: Way = { kind: "provider", provider: name, issuer: p.issuer, sub: profile.sub };
     // Held, not signed in: the guest stays this device's until the reader
@@ -787,7 +797,7 @@ go.addEventListener("click", async () => {
     const ends = await endpoints(p);
     const profile = await verifyIdToken(name, token, keys(ends.jwks), {
       issuer: p.issuer, issuers: p.issuers, client: p.client, nonce: (claimed) => Promise.resolve(claimed === nonce),
-    });
+    }, !!cfg.admit);
     if (profile === null) return refuse(401, "credential refused");
     if (own !== null) {
       const outcome = await cfg.links.addTo(profile, own.owner, own);
@@ -990,7 +1000,8 @@ go.addEventListener("click", async () => {
     if (state === null || state.purpose !== "oidc" || state.provider !== name || state.issuer !== p.issuer) return refuse(400, "invalid state");
     const did = done.session.did;
     const shown = await blueskyProfile(p.atproto!, did, fetcher);
-    const profile: Profile = { provider: name, issuer: p.issuer, sub: did, given: null, name: shown.name, picture: shown.picture, email: null, proof: {} };
+    const profile: Profile = { provider: name, issuer: p.issuer, sub: did, given: null, name: shown.name, picture: shown.picture, email: null,
+      proof: cfg.admit ? { signin: { method: "provider", provider: name, issuer: p.issuer, sub: did } } : {} };
     const ret = safeReturn(typeof state.ret === "string" ? state.ret : null);
     if (typeof state.manage === "string") {
       const still = await sessioning(req);
@@ -1106,9 +1117,10 @@ go.addEventListener("click", async () => {
     if (!exchanged.ok) return refuse(401, "the provider refused the code");
     const idToken = ((await exchanged.json()) as { id_token?: unknown }).id_token;
     if (typeof idToken !== "string") return refuse(401, "no id token");
-    const profile = await verifyIdToken(name, idToken, keys(ends.jwks), { issuer: p.issuer, issuers: p.issuers, client, nonce: (claimed) => Promise.resolve(claimed === state.nonce) });
+    const profile = await verifyIdToken(name, idToken, keys(ends.jwks), { issuer: p.issuer, issuers: p.issuers, client, nonce: (claimed) => Promise.resolve(claimed === state.nonce) }, !!cfg.admit);
     if (profile === null) return refuse(401, "id token refused");
     if (native !== null) {
+      await cfg.admit?.(profile.proof);
       const found = await cfg.links.userFor(profile, typeof state.promote === "string" ? state.promote : null);
       const ticket = random(32);
       await cfg.tickets!.issue({

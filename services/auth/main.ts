@@ -322,9 +322,16 @@ async function restrictedShape(table: string, claims: unknown): Promise<string |
   return key && validTable(key.column) && typeof key.value === "string" ? rowWhere(key.column, key.value) : null;
 }
 
+type AccountGate = (claims: Row | null) => Promise<boolean>;
+
+async function selectable(table: string): Promise<boolean> {
+  const [row] = await sql`SELECT has_table_privilege('app_user', to_regclass(format('public.%I', ${table}::text)), 'SELECT') AS allowed`;
+  return row.allowed === true;
+}
+
 // Mints one token per shape, so a token names the table it was issued for and
 // carries no reach beyond it.
-async function shapeToken(req: Request): Promise<Response> {
+async function shapeToken(req: Request, account?: AccountGate): Promise<Response> {
   const subject = await subjectOf(req);
   if (subject === "refused" || subject.claims === null) return jsonError(401, "invalid token");
   const sub = subject.claims.sub as string;
@@ -333,6 +340,8 @@ async function shapeToken(req: Request): Promise<Response> {
   if (!live) return jsonError(401, "no such account");
   const body = await readBody(req);
   if (!body || !validTable(body.table)) return jsonError(400, "table required");
+
+  if (account && (!(await account(subject.claims)) || !(await selectable(body.table)))) return jsonError(403, "table not authorized");
 
   // A shape is asked for by its table alone: an older page's request for one
   // row of it is refused, not answered with the table.
@@ -361,6 +370,7 @@ async function shapeToken(req: Request): Promise<Response> {
     table: body.table,
     where,
     sub,
+    ...(account ? { session: subject.claims } : {}),
     ...(restricted !== undefined ? { authority: {
       iss: subject.claims.iss, sub, role: subject.claims.role, acr: subject.claims.acr, amr: subject.claims.amr,
     } } : {}),
@@ -425,13 +435,13 @@ const subsetError = (param: string, message: string) =>
 // Caddy actually received, not about one the client describes: the method and
 // URI arrive in X-Forwarded-Method and X-Forwarded-Uri, and every parameter
 // that decides reach is compared.
-function shapeVerify(req: Request): Promise<Response> {
-  return judgeShape(req.headers.get("x-forwarded-method"), req.headers.get("x-forwarded-uri"), req.headers.get("authorization"));
+function shapeVerify(req: Request, account?: AccountGate): Promise<Response> {
+  return judgeShape(req.headers.get("x-forwarded-method"), req.headers.get("x-forwarded-uri"), req.headers.get("authorization"), account);
 }
 
 // The gate's answer for one shape request, however it arrived: Caddy's
 // forward_auth, or one poll of a batch (live.ts).
-async function judgeShape(method: string | null, forwarded: string | null, authHeader: string | null): Promise<Response> {
+async function judgeShape(method: string | null, forwarded: string | null, authHeader: string | null, account?: AccountGate): Promise<Response> {
   const claims = authHeader?.startsWith("Bearer ") ? await verifyJwt(authHeader.slice("Bearer ".length)) : null;
   // Invalid or expired tokens are always refused 401; absent Authorization may
   // still read public `anon`-selectable shapes with `PUBLIC_WHERE`.
@@ -477,6 +487,11 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
   // read as authorized against a claim that named a predicate.
   const target = get("table");
   if (!validTable(target)) return jsonError(403, "table not authorized");
+  if (account) {
+    if (!claims) return jsonError(401, "sign-in required");
+    const session = claims.typ === "shape" ? claims.session as Row | undefined : claims;
+    if (!session || session.sub !== claims.sub || !(await account(session)) || !(await selectable(target))) return jsonError(403, "table not authorized");
+  }
   const restricted = await restrictedShape(target, claims?.authority);
   if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
     return jsonError(403, "table not authorized");
@@ -540,16 +555,9 @@ const authDb: AuthDb = { query: pg(sql), tx: (fn) => sql.begin((tx) => fn(pg(tx)
 // exists to lift, moved one hop in.
 const ELECTRIC_URL = Deno.env.get("ELECTRIC_URL");
 const electric = Deno.createHttpClient({ http1: false, http2: true });
-const live = ELECTRIC_URL
-  ? liveHandler({
-    verify: judgeShape,
-    electricUrl: ELECTRIC_URL,
-    secret: required("ELECTRIC_SECRET"),
-    fetcher: (input, init) => fetch(input, { ...init, client: electric }),
-  })
-  : null;
-
 export type AuthHandlerOptions = {
+  accountsOnly?: boolean;
+  admission?: boolean;
   eventsUrl?: string;
   admin?: AdminPolicy;
   rpId?: string;
@@ -581,6 +589,8 @@ export function coreFor(opts: AuthHandlerOptions) {
     })
     : ENV_RECOVERY;
   return authCore({
+    accountsOnly: opts.accountsOnly ?? ACCOUNTS_ONLY,
+    admission: opts.admission ?? ADMISSION,
     db: authDb,
     publishFlagEvent: async (event) => {
       const response = await (opts.fetcher ?? fetch)(new URL("/audit", opts.eventsUrl ?? required("AUTH_EVENTS_URL")), {
@@ -602,23 +612,40 @@ export function coreFor(opts: AuthHandlerOptions) {
   });
 }
 
+const ADMISSION = Deno.env.get("AUTH_ADMISSION") === "true";
+const ACCOUNTS_ONLY = Deno.env.get("AUTH_ACCOUNTS_ONLY") === "true";
 const core = coreFor({});
 export const { links, tickets, issueUserToken } = core;
 
 export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => Promise<Response> {
   const auth = Object.keys(opts).length === 0 ? core : coreFor(opts);
+  const account = auth.accountsOnly ? auth.account : undefined;
+  const live = ELECTRIC_URL
+    ? liveHandler({
+      verify: (method, uri, authorization) => judgeShape(method, uri, authorization, account),
+      electricUrl: ELECTRIC_URL,
+      secret: required("ELECTRIC_SECRET"),
+      fetcher: (input, init) => fetch(input, { ...init, client: electric }),
+    })
+    : null;
   return async function handle(req: Request): Promise<Response> {
     const path = new URL(req.url).pathname;
     try {
       const answered = auth.route(req);
       if (answered !== null) return await answered;
-      if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req);
+      if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req, account);
+      if (req.method === "GET" && path === "/auth/account/verify") {
+        const status = await auth.accountStatus(await bearerClaims(req));
+        if (status !== 204) return jsonError(status, status === 401 ? "sign-in required" : "account required");
+        return new Response(null, { status: 204 });
+      }
       if (req.method === "GET" && path === "/auth/blob/verify") {
         const path = req.headers.get("x-forwarded-uri") ?? "";
         const status = await authorizeStoredDocument(req, path, request => auth.route(request)!, async (authorization, objectPath) => {
           if (!authorization.startsWith("Bearer ")) return false;
           const claims = await verifyJwt(authorization.slice("Bearer ".length));
           if (!isSession(claims) || claims.iss !== STACK_ISSUER || claims.guest === true || claims.acr === "0") return false;
+          if (account && !(await account(claims))) return false;
           return await sql.begin(async tx => {
             const [policy] = await tx`SELECT to_regprocedure('public.blob_read_allowed(text)') IS NOT NULL AS present`;
             if (!policy.present) return false;
@@ -631,7 +658,7 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
         });
         return new Response(null, { status, headers: { "cache-control": "private, no-store" } });
       }
-      if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req);
+      if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req, account);
       if (req.method === "POST" && path === "/auth/shape/live" && live !== null) return await live(req);
       return jsonError(404, "not found");
     } catch (e) {

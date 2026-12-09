@@ -43,6 +43,7 @@ export type DeviceConfig = {
   origin: (req: Request) => string;
   /** The account `sub` while `way` still signs it in, or null. */
   still: (way: Way, sub: string) => Promise<User | null>;
+  admitted?: (proof: Proof) => Promise<boolean>;
   issue: (user: User, proof: Proof) => Promise<string>;
 };
 
@@ -120,6 +121,7 @@ export function deviceSession(cfg: DeviceConfig): Device {
     if (c === null || c.purpose !== purpose || typeof c.sub !== "string") return null;
     const way = c.way as Way;
     if (typeof way !== "object" || way === null) return null;
+    if (cfg.admitted && !(await cfg.admitted(proofOf(c)))) return null;
     const user = await cfg.still(way, c.sub);
     if (user === null) return null;
     return {

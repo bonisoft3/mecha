@@ -750,6 +750,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// where mecha writes it, turns on these. A provider signs a person in,
 		// so it presupposes `auth`.
 		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool, flags?: bool}
+		accountsOnly?: true
+		admission?: true
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
@@ -1337,6 +1339,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 									AUTH_EVENTS_URL: {peer: "lake", port: "http", prefix: "http://"}
 								}
 							}
+							if X.capabilities.accountsOnly != _|_ {AUTH_ACCOUNTS_ONLY: "true"}
+							if X.capabilities.admission != _|_ {AUTH_ADMISSION: "true"}
 							if X.capabilities.recovery != _|_ {
 								AUTH_RECOVERY_DELAY_S:  "\(X.capabilities.recovery.delaySeconds)"
 								AUTH_RECOVERY_CODES:    "\(X.capabilities.recovery.codes)"

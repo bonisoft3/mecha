@@ -1,4 +1,6 @@
 import { startNative } from "./native.ts";
+import { NativePgroll, type PgrollMigration } from "./native-pgroll.ts";
+import { pgrollSql } from "../pglite-workerd/scripts.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { readCorpus } from "./cases.ts";
 import { installEngines } from "../mecha-edge/src/machines.ts";
@@ -85,12 +87,13 @@ export async function checkSqlApp(
 
 	let db: TestDatabase,
 		pglite: ForkableDatabase | undefined,
+		native: Awaited<ReturnType<typeof startNative>> | undefined,
 		close: () => Promise<void>;
 	if (options.native) {
 		const cluster = JSON.parse(
 			await Deno.readTextFile(`${app}/.pronto/cluster.json`),
 		);
-		const host = await startNative(cluster.database);
+		const host = native = await startNative(cluster.database);
 		db = host.database;
 		close = host.close;
 	} else {
@@ -103,9 +106,26 @@ export async function checkSqlApp(
 		close = () => db.close();
 	}
 	try {
+		// Natively the pgroll set runs through pgroll, as migrate.sh runs it after
+		// the raw files: every migration of it, so pgroll's ledger stays whole.
+		const viaPgroll = new Set<unknown>(options.native ? release.pgroll : []);
+		let pgrollRun: NativePgroll | undefined;
 		for (const script of release.scripts) {
+			if (viaPgroll.has(script)) {
+				pgrollRun ??= await NativePgroll.start(native!.container, native!.database);
+				await pgrollRun.apply(script.name, pgroll[script.name] as PgrollMigration);
+				continue;
+			}
 			if (script.sql === null) {
-				throw new Error(`migration ${script.name} cannot run on PGlite`);
+				let reason = "";
+				try {
+					pgrollSql(script.name, pgroll[script.name] as PgrollMigration);
+				} catch (error) {
+					reason = `: ${(error as Error).message}`;
+				}
+				throw new Error(
+					`migration ${script.name} cannot run on PGlite${reason}; replay with --native`,
+				);
 			}
 			await db.use((d) =>
 				d.exec(options.native ? script.sql : browserTier(script.sql))

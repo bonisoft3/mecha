@@ -16,6 +16,11 @@ export class NativeDatabase implements TestDatabase {
 		private readonly config: pg.ClientConfig,
 		private readonly name: string,
 	) {}
+	/** This database's URL as the container's own processes reach it (pgroll runs there). */
+	containerUrl(): string {
+		const { user, password } = this.config;
+		return `postgres://${user}:${password}@127.0.0.1:5432/${this.name}?sslmode=disable`;
+	}
 	async #releaseRollbackClient() {
 		if (this.#rollbackClient) {
 			const client = this.#rollbackClient;
@@ -148,7 +153,9 @@ export class NativeDatabase implements TestDatabase {
 export async function startNative(
 	image: string,
 	options: { logicalReplication?: boolean } = {},
-): Promise<{ database: NativeDatabase; close(): Promise<void> }> {
+): Promise<
+	{ database: NativeDatabase; container: string; close(): Promise<void> }
+> {
 	if (!/^[a-zA-Z0-9][\w./:-]+@sha256:[a-f0-9]{64}$/.test(image)) {
 		throw new Error("native database image must be digest-pinned");
 	}
@@ -216,6 +223,7 @@ export async function startNative(
 	}
 	return {
 		database,
+		container: name,
 		close: async () => {
 			try {
 				await database.close();

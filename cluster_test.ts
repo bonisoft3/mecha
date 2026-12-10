@@ -734,11 +734,28 @@ Deno.test("a pin under a key that names no image is refused", async () => {
   assert.equal(out.success, false);
 });
 
+// The lake writer is published for an app that keeps events. It stays out of
+// #Images, which the next-but-one test holds to #Cluster.meta.images, so no
+// cluster requires it.
+Deno.test("the lake image may be pinned, under its own name only", async () => {
+  const out = await new Deno.Command("cue", {
+    args: ["export", ".:cluster", "-e", `(#Published & {lake: "bonitao/mecha-lake:0.54.0@${digest}"})`],
+    cwd: MECHA, stdout: "piped", stderr: "piped",
+  }).output();
+  assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+  const wrong = await new Deno.Command("cue", {
+    args: ["export", ".:cluster", "-e", `(#Published & {lake: "bonitao/mecha-compute:0.54.0@${digest}"})`],
+    cwd: MECHA, stdout: "piped", stderr: "piped",
+  }).output();
+  assert.equal(wrong.success, false);
+});
+
 // The release builds what the pins name: one list, read twice.
 Deno.test("the release builds exactly the published images", async () => {
-  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "#Images"], cwd: MECHA, stdout: "piped" }).output();
+  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "{core: #Images, events: #EventsImages}"], cwd: MECHA, stdout: "piped" }).output();
   assert.equal(out.success, true);
-  const images: string[] = JSON.parse(new TextDecoder().decode(out.stdout));
+  const { core, events } = JSON.parse(new TextDecoder().decode(out.stdout));
+  const images: string[] = [...core, ...events];
   const cd = await Deno.readTextFile(`${MECHA}.github/workflows/cd.yml`);
   const matrix = cd.match(/^\s+service: (\[.*\])$/m);
   assert.ok(matrix, "cd.yml lists its services as one inline matrix");

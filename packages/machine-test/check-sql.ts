@@ -1,4 +1,5 @@
 import { startNative } from "./native.ts";
+import type { Connection } from "./database.ts";
 import { NativePgroll, type PgrollMigration } from "./native-pgroll.ts";
 import { pgrollSql } from "../pglite-workerd/scripts.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
@@ -110,11 +111,27 @@ export async function checkSqlApp(
 		// the raw files: every migration of it, so pgroll's ledger stays whole.
 		const viaPgroll = new Set<unknown>(options.native ? release.pgroll : []);
 		let pgrollRun: NativePgroll | undefined;
+		// What runs after pgroll has carried the database must not be inferred by it
+		// as a migration of its own, as migrate.sh's own steps say.
+		const afterPgroll = <T>(work: (c: Connection) => Promise<T>) =>
+			pgrollRun
+				? db.use((d) =>
+					d.transaction(async (tx) => {
+						await tx.exec("SET LOCAL pgroll.no_inferred_migrations = 'TRUE'");
+						return await work(tx);
+					})
+				)
+				: db.use(work);
 		for (const script of release.scripts) {
 			if (viaPgroll.has(script)) {
 				pgrollRun ??= await NativePgroll.start(native!.container, native!.database);
 				await pgrollRun.apply(script.name, pgroll[script.name] as PgrollMigration);
 				continue;
+			}
+			if (script.sql === null && options.native) {
+				throw new Error(
+					`migration ${script.name} has no SQL and this pronto's releaseScripts gives no pgroll set to run it through`,
+				);
 			}
 			if (script.sql === null) {
 				let reason = "";
@@ -161,7 +178,7 @@ export async function checkSqlApp(
 				}
 			}
 			if (emittedSql !== undefined) {
-				await db.use((d) => d.exec(emittedSql));
+				await afterPgroll((d) => d.exec(emittedSql));
 			}
 			for (const name of names) {
 				const engine = artifacts[name].engine;
@@ -209,9 +226,9 @@ export async function checkSqlApp(
 		} catch (error) {
 			if (!(error instanceof Deno.errors.NotFound)) throw error;
 		}
-		if (fixture !== undefined) await db.use((d) => d.exec(fixture));
+		if (fixture !== undefined) await afterPgroll((d) => d.exec(fixture));
 		const invariants: InvariantMap = inputs.invariants ?? {};
-		await db.use((d) => installInvariants(d, invariants));
+		await afterPgroll((d) => installInvariants(d, invariants));
 		const digest = await crypto.subtle.digest(
 			"SHA-256",
 			new TextEncoder().encode(

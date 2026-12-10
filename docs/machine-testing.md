@@ -250,7 +250,9 @@ the pgroll set runs through pgroll as `migrate.sh` runs it: the raw files first,
 then `pgroll init`, the history patch, `pgroll baseline`, and each migration
 `pgroll start --complete` in name order. The binary is the image `bayt.cue` pins
 (`_pgroll`), copied into the database container, so the replay needs Docker and
-no other download. A failure names the migration and carries pgroll's error.
+no other download. The database image needs `psql` and `pg_dump` on its PATH.
+A failure names the migration and carries pgroll's error. Raw-SQL pgroll sets go
+through pgroll in native mode too, so its ledger is whole.
 
 `framework.json` is this package's own roster: `sayt integrate` here runs it
 under the package's config and lock with the pinned native Z3, one test module

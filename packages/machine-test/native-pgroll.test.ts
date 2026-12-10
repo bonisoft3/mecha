@@ -2,6 +2,8 @@
 //
 //   deno test --config deno.json --allow-read --allow-env --allow-net=127.0.0.1 --allow-run=docker native-pgroll.test.ts
 //
+// Writes nothing: the binary goes between containers as a tar stream.
+//
 // Needs docker: a database container and the pinned pgroll image's binary.
 import { assert, assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
 import { startNative } from "./native.ts";
@@ -47,6 +49,17 @@ Deno.test("a native replay applies raw and native pgroll operations through pgro
 			)
 		);
 		assertEquals(ledger.rows.map((r) => r.name), ["01_item", "02_rank"]);
+		// The schema the raw migrations built is the baseline, and survives.
+		const baseline = await host.database.use((d) =>
+			d.query<{ name: string }>(
+				"SELECT name FROM pgroll.migrations WHERE migration_type = 'baseline'",
+			)
+		);
+		assertEquals(baseline.rows.map((r) => r.name), ["00_initdb"]);
+		const kept = await host.database.use((d) =>
+			d.query("SELECT to_regclass('public.before_pgroll') IS NOT NULL AS ok")
+		);
+		assertEquals(kept.rows, [{ ok: true }]);
 	} finally {
 		await host.close();
 	}

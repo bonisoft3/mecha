@@ -1,5 +1,5 @@
 import { coalescedLoad, type AcquisitionEvent } from './acquisition.js'
-import { collectionCovers } from './receipt-coverage.js'
+import { collectionCovers, receiptCovers, type Receipt } from './receipt-coverage.js'
 export type { AcquisitionEvent } from './acquisition.js'
 import { subsetScheduler } from './subset-scheduler.js'
 import { createCollection, getLoadSubsetDemandKey } from "@tanstack/db"
@@ -65,6 +65,7 @@ export interface MechaTable {
    * local tier has no shape.
    */
   sync?: "eager" | "on-demand"
+  checkpoint?: boolean
 }
 
 /**
@@ -105,8 +106,17 @@ export type TableAccess =
   | { scope: "internal" }
   | { scope: "group"; group: string; user: string }
 
+export interface CollectionCheckpoint {
+  rows: Record<string, unknown>[]
+  generation: number
+  receipts: (Receipt & { demand: string })[]
+}
+
 export interface MechaClientConfig {
   tables: MechaTable[]
+  /** Public collections last acquired by this release, for a disconnected boot. */
+  publicCheckpoint?: Record<string, CollectionCheckpoint>
+  onPublicChange?: () => void
   /** Owns standalone shape collections; grant-family members retain their scoped lifecycle. */
   createShapeCollection?: typeof createCollection
   /**
@@ -290,6 +300,7 @@ export interface MechaClient {
    * rows from `fromSubject` (or `null`) to `toSubject` once `/auth/guest` resolves.
    */
   adoptProvisionalSubject(fromSubject: string | null, toSubject?: string): Promise<number>
+  publicCheckpoint(): Record<string, CollectionCheckpoint>
   dispose(): void
 }
 
@@ -536,6 +547,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       durability,
       access: t.access,
       sync,
+      checkpoint: t.checkpoint === true,
     })
   }
 
@@ -583,6 +595,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   const sqlBridge = config.sql ?? (globalThis as { __mechaSql?: SqlBridge }).__mechaSql
   const snapshotStore = config.snapshots ?? (sqlBridge ? new SqliteShapeSnapshotStore(sqlBridge) : undefined)
   const outboxStorage = createStorageAdapter({ storage: config.storage, sql: sqlBridge })
+  const publicSources = new Map<string, () => CollectionCheckpoint | undefined>()
   let disposed = false
   const isTransientError = (e: any): boolean => {
     const status = e?.status
@@ -664,7 +677,59 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const epoch = ++syncEpoch
       const controller = new AbortController()
       shapeOptions.fetchClient = (input, init) => fetchShape(input, init, controller.signal)
-      const sink = idempotentSink(params, getKey)
+      const publicShape = t.checkpoint && t.access?.scope === "public"
+      const checkpointing = publicShape && config.onPublicChange
+      const sink = idempotentSink(checkpointing ? {
+        ...params,
+        markReady() {
+          params.markReady()
+          checkpointing()
+        },
+        commit() {
+          const applied = params.commit()
+          if (applied !== true) return applied.then(checkpointing)
+          checkpointing()
+          return applied
+        },
+      } : params, getKey)
+      if (publicShape) {
+        const saved = config.publicCheckpoint?.[t.id]
+        if (config.publicCheckpoint) {
+          if (!saved && !onDemand) throw new Error(`offline checkpoint has no rows for ${t.id}`)
+          sink.begin()
+          for (const value of saved?.rows ?? []) sink.write({ type: "insert", value })
+          const applied = sink.commit()
+          const ready = applied === true ? true : applied.then(() => {
+            if (!controller.signal.aborted) sink.markReady()
+          })
+          if (ready === true) sink.markReady()
+          return {
+            cleanup: () => controller.abort(),
+            loadSubset(opts: LoadSubsetOptions) {
+              opts.signal?.throwIfAborted()
+              if (!onDemand || (saved && receiptCovers(opts, saved.receipts, saved.generation))) return ready
+              const demand = getLoadSubsetDemandKey(opts)
+              if (saved && demand !== undefined && !opts.refetch && saved.receipts.some(r =>
+                r.generation === saved.generation && r.part === "single" && r.demand === demand &&
+                r.query && r.query.limit === undefined && !r.query.offset
+              )) return ready
+              const error = new Error(`offline checkpoint does not cover ${t.id}: ${demand}`)
+              for (const fn of failureListeners) fn(error)
+              return Promise.reject(error)
+            },
+          }
+        }
+        if (checkpointing) publicSources.set(t.id, () => {
+          const c = params.collection
+          if (controller.signal.aborted || !c.isReady()) return undefined
+          return {
+            rows: Array.from(c._state.syncedData.values()),
+            generation: (params.metadata?.collection.getApplied("electric:subset-generation") ?? 0) as number,
+            receipts: (params.metadata?.collection.getApplied("electric:subset-receipts") ?? []) as CollectionCheckpoint["receipts"],
+          }
+        })
+      }
+
       if (snapshotStore === undefined || onDemand) {
         let resetCoverage = () => {}
         // Electric's parsers run per SQL type, while a carrier belongs to a
@@ -1349,6 +1414,14 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
 
   return {
     collections,
+    publicCheckpoint() {
+      const result: Record<string, CollectionCheckpoint> = {}
+      for (const [id, snapshot] of publicSources) {
+        const saved = snapshot()
+        if (saved) result[id] = saved
+      }
+      return result
+    },
     subscribeInvalidation,
     adoptProvisionalSubject,
     dispose() {

@@ -7,11 +7,15 @@
 // open with this module; omnishell's data-sync.js seals with the same
 // constants, and seal_test.ts holds the two to one envelope.
 //
-// RSA-OAEP with SHA-256 over a 3072-bit key: the one WebCrypto encryption
-// every browser, Deno and workerd hold without a line of key schedule of our
-// own, and the value fits one block (318 bytes), so no hybrid scheme, HPKE's
-// included, buys anything for it. The OAEP label binds a sealed value to the
-// table, field and row it was typed for, so it opens nowhere else.
+// RSA-OAEP with SHA-256 over a 3072-bit key: the one WebCrypto public-key
+// encryption every browser, Deno and workerd hold without a line of key
+// schedule of our own. Its one block holds 318 bytes, less than a bearer
+// token, so `seal2` is the standard hybrid: a fresh AES-256-GCM key encrypts
+// the value and the RSA block wraps that key. The label binds a sealed value
+// to the table, field and row it was typed for, as the OAEP label of the block
+// and the additional data of the GCM tag, so it opens nowhere else. `seal1`,
+// the value alone in the RSA block under a label of its own, still opens: a
+// page loaded before an upgrade seals with it.
 //
 // The private key is a deployment secret, AIRLOCK_SEAL_KEY: base64 PKCS#8, never
 // in the program or the database. AIRLOCK_SEAL_KEY_PREVIOUS keeps the key a
@@ -22,9 +26,16 @@ export const SEAL_ALGORITHM = { name: "RSA-OAEP", hash: "SHA-256" } as const;
 export const SEAL_BITS = 3072;
 /** How long a sealed value waits for its effect: what typing a PIN is for. */
 export const SEAL_TTL_SECONDS = 300;
-/** `seal1.<kid>.<ciphertext>`, base64url without padding: the shape the
- * database's stash admits (pronto's #secretStashSql) and nothing else. */
-export const SEALED = /^seal1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{512})$/;
+/** The most a sealed value holds, in UTF-8 bytes. */
+export const SEAL_MAX_BYTES = 16 * 1024;
+const SEAL1 = /^seal1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{512})$/;
+/** The ciphertext ends in its 16-byte GCM tag, as WebCrypto returns it: 22
+ * characters for an empty value, 21867 for one of SEAL_MAX_BYTES. */
+const SEAL2 = /^seal2\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{512})\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{22,21867})$/;
+/** `seal2.<kid>.<wrapped key>.<iv>.<ciphertext>` or `seal1.<kid>.<ciphertext>`,
+ * base64url without padding: the shapes the database's stash admits (pronto's
+ * #secretStashSql) and nothing else. */
+export const SEALED = new RegExp(`${SEAL1.source}|${SEAL2.source}`);
 
 export type SealKey = { kid: string; private: CryptoKey; public: JsonWebKey };
 export type SealKeys = { current: SealKey; previous?: SealKey };
@@ -94,9 +105,35 @@ export function sealLabel(table: string, field: string, pk: string): Uint8Array<
   return new TextEncoder().encode(`pronto-secret\n${table}\n${field}\n${pk}`);
 }
 
+/** The label under which `seal2` wraps its key and tags its value. `seal1`
+ * seals the value itself under the bare label, so neither RSA block opens as
+ * the other. */
+function seal2Label(label: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
+  const prefix = new TextEncoder().encode("seal2\n");
+  const out = new Uint8Array(prefix.length + label.length);
+  out.set(prefix);
+  out.set(label, prefix.length);
+  return out;
+}
+
 /** The value sealed to a public key: what the screen sends, here for tests
  * and tools. */
 export async function seal(publicJwk: JsonWebKey, value: string, label: Uint8Array<ArrayBuffer>): Promise<string> {
+  const bytes = new TextEncoder().encode(value);
+  if (bytes.length > SEAL_MAX_BYTES) throw new SealError(`a sealed value holds at most ${SEAL_MAX_BYTES} bytes`);
+  const key = await crypto.subtle.importKey("jwk", publicJwk, SEAL_ALGORITHM, false, ["encrypt"]);
+  const content = crypto.getRandomValues(new Uint8Array(32));
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const aes = await crypto.subtle.importKey("raw", content, "AES-GCM", false, ["encrypt"]);
+  const bound = seal2Label(label);
+  const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-GCM", iv, additionalData: bound }, aes, bytes));
+  const wrapped = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP", label: bound }, key, content));
+  return `seal2.${await sealKid(publicJwk)}.${b64url(wrapped)}.${b64url(iv)}.${b64url(ciphertext)}`;
+}
+
+/** The value as a page loaded before `seal2` seals it, for the tests that hold
+ * the airlock to opening it. */
+export async function seal1(publicJwk: JsonWebKey, value: string, label: Uint8Array<ArrayBuffer>): Promise<string> {
   const key = await crypto.subtle.importKey("jwk", publicJwk, SEAL_ALGORITHM, false, ["encrypt"]);
   const ciphertext = new Uint8Array(await crypto.subtle.encrypt({ name: "RSA-OAEP", label }, key, new TextEncoder().encode(value)));
   return `seal1.${await sealKid(publicJwk)}.${b64url(ciphertext)}`;
@@ -106,12 +143,17 @@ export async function seal(publicJwk: JsonWebKey, value: string, label: Uint8Arr
  * value sealed to a key this airlock does not hold, to another row, or
  * tampered with, does not open. */
 export async function openSealed(keys: SealKeys, envelope: string, label: Uint8Array<ArrayBuffer>): Promise<string> {
-  const m = SEALED.exec(envelope);
+  const m = SEAL2.exec(envelope) ?? SEAL1.exec(envelope);
   if (!m) throw new SealError("not a sealed value");
   const key = [keys.current, keys.previous].find((k) => k?.kid === m[1]);
   if (!key) throw new SealError(`sealed to key ${m[1]}, which this airlock does not hold`);
   try {
-    return new TextDecoder("utf-8", { fatal: true }).decode(await crypto.subtle.decrypt({ name: "RSA-OAEP", label }, key.private, unb64(m[2])));
+    if (m.length === 3) return new TextDecoder("utf-8", { fatal: true }).decode(await crypto.subtle.decrypt({ name: "RSA-OAEP", label }, key.private, unb64(m[2])));
+    const bound = seal2Label(label);
+    const block = await crypto.subtle.decrypt({ name: "RSA-OAEP", label: bound }, key.private, unb64(m[2]));
+    if (block.byteLength !== 32) throw new SealError("the wrapped key is not an AES-256 key");
+    const aes = await crypto.subtle.importKey("raw", block, "AES-GCM", false, ["decrypt"]);
+    return new TextDecoder("utf-8", { fatal: true }).decode(await crypto.subtle.decrypt({ name: "AES-GCM", iv: unb64(m[3]), additionalData: bound }, aes, unb64(m[4])));
   } catch {
     throw new SealError("the sealed value does not open for this row");
   }

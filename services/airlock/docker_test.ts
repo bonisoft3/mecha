@@ -129,7 +129,7 @@ const STASH = (table: string) => `
 CREATE OR REPLACE FUNCTION stash() RETURNS trigger LANGUAGE plpgsql AS $$
 BEGIN
   IF NEW.pin IS NOT NULL THEN
-    IF NEW.pin !~ '^seal1\\.[A-Za-z0-9_-]{16}\\.(?:[A-Za-z0-9_-]{128}){4}$' THEN
+    IF NEW.pin !~ '^(?:seal1\\.[A-Za-z0-9_-]{16}\\.(?:[A-Za-z0-9_-]{128}){4}|seal2\\.[A-Za-z0-9_-]{16}\\.(?:[A-Za-z0-9_-]{128}){4}\\.[A-Za-z0-9_-]{16}\\.[A-Za-z0-9_-]{22,})$' OR length(NEW.pin) > 22420 THEN
       RAISE EXCEPTION 'pin takes a sealed value' USING ERRCODE = 'invalid_parameter_value';
     END IF;
     PERFORM set_config('pronto_secret.k' || md5(TG_TABLE_NAME || NEW.id), NEW.pin, true);

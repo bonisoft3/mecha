@@ -126,7 +126,7 @@ Deno.test({ name: 'edge effects run in the dispatcher Worker and settle in the o
     assert.equal(pins.get('s1'), '4321')
     const held = await (await fetch(at('/effect/held'))).json() as { held: string; pins: number }
     assert.equal(held.pins, 0)
-    assert.equal(held.held.includes('4321') || held.held.includes('seal1.'), false, held.held)
+    assert.equal(held.held.includes('4321') || /seal[12]\./.test(held.held), false, held.held)
     // A value in the clear is refused at the door, and not repeated.
     const clear = await crud('PATCH', '/crud/effect_row?id=eq.s1', { pin: '4321' })
     assert.equal(clear.status, 400)

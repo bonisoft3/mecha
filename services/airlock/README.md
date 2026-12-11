@@ -325,8 +325,10 @@ by writing the row whose state invokes it, and sees the answer land in that row.
 ## Sealed values
 
 A secret field (pronto's `#Field.secret`) is sealed by the page to the airlock's public key
-([seal.ts](seal.ts)): RSA-OAEP with SHA-256 over a 3072-bit key, labelled with the table,
-field and row it was typed for, as `seal1.<kid>.<ciphertext>`. Only that crosses the door,
+([seal.ts](seal.ts)): a fresh AES-256-GCM key encrypts the value, at most 16 KiB, and
+RSA-OAEP with SHA-256 over a 3072-bit key wraps that key, both labelled with the table,
+field and row it was typed for, as `seal2.<kid>.<wrapped key>.<iv>.<ciphertext>`; the
+airlock also opens `seal1.<kid>.<ciphertext>`, the value alone in the RSA block. Only that crosses the door,
 crud and the database. The write's first trigger refuses anything else and leaves the
 column NULL, and a trigger after the write keeps the sealed value in `airlock.secret`
 under the row's key for five minutes. The airlock brings that table and `airlock_seal` at

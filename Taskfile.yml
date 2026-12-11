@@ -74,7 +74,13 @@ tasks:
     desc: "Machine routes and committed database forks"
     dir: packages/machine-test
     cmds:
-      - mise x -- deno test --config deno.json --allow-read --allow-env --allow-write cow-fs.test.ts snapshot.test.ts postman.test.ts history.test.ts battery.test.ts database-fixture.test.ts journey.test.ts virtual-clock.test.ts prepared-image.test.ts cel-oracle.test.ts worker-pool.test.ts input-read-index.test.ts cortex-session.test.ts test-machine.test.ts schedule-executor.test.ts planned-worker-pool.test.ts authored-worker.test.ts
+      - mise x -- deno test --config deno.json --allow-read --allow-env --allow-write cow-fs.test.ts snapshot.test.ts postman.test.ts history.test.ts battery.test.ts database-fixture.test.ts journey.test.ts virtual-clock.test.ts prepared-image.test.ts cel-oracle.test.ts worker-pool.test.ts native-pgroll-pin.test.ts input-read-index.test.ts cortex-session.test.ts test-machine.test.ts schedule-executor.test.ts planned-worker-pool.test.ts authored-worker.test.ts
+
+  test:native-pgroll:
+    desc: "The native SQL replay runs the pgroll set through pgroll (needs Docker, so not part of `test`)"
+    dir: packages/machine-test
+    cmds:
+      - mise x -- deno test --config deno.json --allow-read --allow-env --allow-net=127.0.0.1 --allow-run=docker native-pgroll.test.ts
 
   test:browser:
     desc: "browser PostgREST reads under their request scopes"

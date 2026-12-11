@@ -4,24 +4,8 @@ say:
   lint:
     do: "buf lint proto"
 
-  build:
-    rulemap:
-      browser:
-        platform: browser
-        priority: -1
-        stop: true
-        cmds:
-          - do: "pnpm --dir packages run build"
-
   test:
     rulemap:
-      browser:
-        platform: browser
-        priority: -1
-        stop: true
-        cmds:
-          - do: "pnpm --dir packages run test"
-          - do: "mise x -- task test:browser"
       # The single-file page's cluster under the pins a bundler takes from it.
       cluster:
         priority: -1
@@ -30,12 +14,6 @@ say:
 
   launch:
     rulemap:
-      browser:
-        platform: browser
-        priority: -1
-        stop: true
-        cmds:
-          - do: "pnpm --dir packages/mecha-browser run dev"
       dapr:
         platform: host
         priority: -1
@@ -52,12 +30,6 @@ say:
         priority: -2
         cmds:
           - do: "let z3 = (^mise which z3 --tool github:Z3Prover/z3@z3-4.15.4 | str trim); let roster = (open packages/machine-test/framework.json | each {|test| ['packages' 'machine-test' $test] | path join }); let tmp = ([($env.TMPDIR? | default '' | str trim -r -c '/') ($nu.temp-dir | str trim -r -c '/') ($nu.temp-dir | path expand)] | where {|p| $p != ''} | uniq | str join ','); with-env {NATIVE_Z3_EXECUTABLE: $z3, NATIVE_Z3_VERSION: '4.15.4'} { mise x -- deno test --config packages/machine-test/deno.json --lock packages/machine-test/deno.lock --frozen --allow-read --allow-env --allow-sys=homedir $'--allow-write=($tmp)' $'--allow-run=($z3),/missing/z3' ...$roster }"
-      browser:
-        platform: browser
-        priority: -1
-        stop: true
-        cmds:
-          - do: "pnpm --dir packages/mecha-browser run test"
       # The stack booted as a compose project of its own per run, removed with
       # the images it tagged: the migrate target against volumes of every age
       # and what the database carries per plane.

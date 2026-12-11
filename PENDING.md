@@ -138,8 +138,8 @@ position a subset answers, and how a stream already past it takes that
 position, follow what @electric-sql/client 1.5.27 does with them rather than a
 statement of Electric's.
 
-**The page routes from the Caddyfile**, through `caddy-js`, so a route the
-Caddyfile gains reaches the page
+**The page routes from the Caddyfile**, so a route the Caddyfile gains reaches
+the page
 ([what stands in for what](docs/browser.md#what-stands-in-for-what)).
 
 ## Capabilities

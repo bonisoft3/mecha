@@ -10,7 +10,6 @@
     "@tanstack/db": "npm:@tanstack/db@1.0.0-rc.1.4",
     "@tanstack/electric-db-collection": "npm:@tanstack/electric-db-collection@1.0.0-rc.1.4",
     "@tanstack/offline-transactions": "npm:@tanstack/offline-transactions@1.2.0",
-    "@electric-sql/client": "npm:@electric-sql/client@1.5.27",
-    "@mecha/collections": "../collections/src/index.ts"
+    "@electric-sql/client": "npm:@electric-sql/client@1.5.27"
   }
 }

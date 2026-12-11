@@ -12,27 +12,15 @@ client code a page runs against a server cluster runs unchanged against this
 one. CRUD is immediately consistent, because there is one database. Everything
 the change path does is best-effort.
 
-## Three entry points
+## The entry point
 
-`packages/mecha-browser` boots the platform in one of three ways:
-
-- **`createCluster`** ([`cluster.ts`](../packages/mecha-browser/cluster.ts)) is
-  the whole cluster behind one fetch handler, a `Request` in and a `Response`
-  out. It answers `/auth/guest`, `/auth/shape`, `/auth/whoami`, `/crud/*` and
-  `/electric/v1/shape`, the routes a server cluster's auth service, PostgREST
-  and Electric answer. The embedder routes those paths of its fetch to `handle`
-  and supplies the PGlite instance. The bare imports are pinned in
-  `cluster.deno.json`.
-- **`bootPlatform`** ([`src/factory.ts`](../packages/mecha-browser/src/factory.ts))
-  opens PGlite on IndexedDB (`idb://mecha-icu-full-0.0.2`). The storage
-  namespace belongs to its ICU data version: a different namespace starts from
-  the application's schema and seed, without reusing incompatible collation
-  indexes. An MSW service worker answers
-  `/crud/*` and the app's own `routes`. It returns the same `PlatformContext`
-  as `@mecha/client`'s `bootPlatform`, which reads Electric shapes and fetches
-  `/crud` on a server, so an app chooses its platform at boot.
-- **`src/dev-server.ts`** runs PGlite in memory with a demo table and serves
-  postgrest-js on `:8080` through `node:http` (`sayt launch@browser`).
+**`createCluster`** ([`cluster.ts`](../packages/mecha-browser/cluster.ts)) is
+the whole cluster behind one fetch handler, a `Request` in and a `Response`
+out. It answers `/auth/guest`, `/auth/shape`, `/auth/whoami`, `/crud/*` and
+`/electric/v1/shape`, the routes a server cluster's auth service, PostgREST
+and Electric answer. The embedder routes those paths of its fetch to `handle`
+and supplies the PGlite instance. The bare imports are pinned in
+`cluster.deno.json`.
 
 ## What stands in for what
 
@@ -47,19 +35,9 @@ ICU data is required for declared collations to honor case and accent equivalenc
 | PostgREST | `postgrest-js` | A subset: GET, POST, PATCH and DELETE on a table; `POST /rpc/<fn>` on a function whose inputs are all named and that the request's role may execute, with named arguments (an empty body is none; a call that leaves out a required one is 404, as an unknown function), answered with the value, the rows of a set-returning function, or 204 for void, a raised `PTxyz` as status xyz from 200 to 599, a body that is no JSON as 400, and no `x-txid`; a not-null or check violation or a malformed value is 400 on any write, as PostgREST answers; `eq neq gt gte lt lte like ilike is in`, and `or=(…)`/`and=(…)` one level deep; `select`, `order`, `limit`/`offset`; `Prefer` return, count and resolution. To-one embeds use foreign keys or invoker computed relationships; no to-many embeds; `ignore-duplicates` is a bare `ON CONFLICT DO NOTHING`, and `merge-duplicates` conflicts on `id` only. A value written to a column whose type has a domain representation (a cast from json by a function) goes through that function, a JSON null as SQL NULL, and one written to a json or jsonb column is the JSON it was sent (a string stays a JSON string, a null is SQL NULL), as PostgREST's does. A handler given `scopes` does what `db-pre-request` does: it sets `app.scopes` and switches role inside the request's transaction |
 | Electric | `shapes.ts` | Electric's HTTP shape protocol over a per-table log, fed by triggers; the [edge cluster](../packages/mecha-edge/README.md) serves it too |
 | auth | `cluster.ts` | Subjectless `anon` for public reads; lazy guest sessions with unsigned tokens |
-| conduit, mesh, bus, transform | `pipeline` | rpk-format YAML: `pipeline.processors` and `output.http_client`. The `input` is ignored, because `pg_notify('cdc')` is the input. It handles `jq` (jq-wasm), `bloblang`, `http`, `branch`, `switch`, `try`/`catch`, `unarchive` and `log`, and refuses any other processor when the YAML is loaded. A `switch` check is `meta("k")`, `env("k")` or a string, with `${VAR}` filled from the environment, compared with `==` or `!=`; any other check is refused at load. The row arrives as `{data: "<row json>"}`, the envelope daprd delivers |
-| conduit, mesh, bus, transform | `conduit-js` | One bloblang mapping per table, its result `UPDATE`d back by key. `bootPlatform` uses it only when it is given `pipelines` and a `wasmUrl` but no `pipelineConfigs` |
-| bloblang | `bloblang-js` | Benthos's bloblang built for Go WASM. `blobl.wasm` is 38 MB (this tree), so it loads only when a `wasmUrl` is configured. `wasm_exec.js` runs through `new Function`, so the page's CSP must allow `unsafe-eval` |
-| rclone-s3 | `rclone-js` | S3's object PUT, GET, HEAD and DELETE, plus ListObjectsV2 without pagination, over a `BlobStorage`: IndexedDB in a page, the filesystem under node. An app mounts it as one of `bootPlatform`'s `routes` |
-| caddy | `caddy-js` | Parses `caddy adapt` JSON into route descriptors. Nothing imports it outside its tests: both platforms route by hand |
-| an AI model endpoint | the embedder's | `bootPlatform`'s model handler answers a pipeline's call to `TEXT_MODEL_URL` or `IMAGE_MODEL_URL` in the page, with the `textModel` and `imageModel` it is given. mecha ships neither |
 | ticker, clock | none | |
 
-Two packages stand in for no service. [`collections`](../packages/collections/src/create-collections.ts)
-turns any platform's adapter into TanStack DB collections.
-[`tanstackdb-pglite`](../packages/tanstackdb-pglite/src/pglite-collection.ts)
-is the browser's adapter: PGlite `live.changes()` feeds a collection, and
-writes go through the REST handler. The analytical reader is
+The analytical reader is
 [`@mecha/lake`](../packages/lake/README.md).
 
 Computed relationships use PostgreSQL's existing function contract: a public
@@ -219,25 +197,16 @@ and boot fails. `container` is the only tier name the grammar knows.
 - **At-least-once.** A notification is an in-process event. One raised while
   no listener is attached is never replayed. A pipeline step or sink write
   that fails fails the event: PGlite drops the listener's promise, so the
-  failure lands as an unhandled rejection, unless a `catch` recovers it. As in
-  rpk, `try` flags the failed message and skips its remaining steps, and
-  `catch` runs on the flag and clears it. There is no bus, no retry and no dead
+  failure lands as an unhandled rejection. There is no bus, no retry and no dead
   letter. Duplicates are still absorbed
   ([`postgrest-js`](#what-stands-in-for-what)).
-- **A service writer in `bootPlatform`.** A pipeline sink writes on the
-  reader's session, confined to the reader's scopes. On a server, and for
-  `createCluster`'s drains and clock, the `service` role holds `BYPASSRLS`.
 - **Sharing.** There is one user, minted at every boot. A table that states
   its reach (`mecha.reach`) is served by its edges, and reach withdrawn,
   a membership changed or a row moved under another starts the table over
   where Electric would move the rows out. A database
   that outlives the page holds rows the next boot's subject cannot see.
 - **Durability, beyond what the embedder chose.** `createCluster` keeps
-  whatever PGlite it is handed. `bootPlatform`'s IndexedDB can be evicted by
-  the browser.
-- **Row size in `bootPlatform`.** Its `cdc` trigger is the app's own and sends
-  the whole row. Postgres refuses a notify payload over 8,000 bytes, which
-  fails the write.
+  whatever PGlite it is handed.
 - **Identity.** A token is its claims, unsigned, and nothing checks a
   signature.
 - **Server sync.** A page runs this platform or the client, never both. The

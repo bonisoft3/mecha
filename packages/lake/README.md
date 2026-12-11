@@ -19,11 +19,6 @@ offline preload. Publishing is the app's job, done from its own stack.
 
 ## Offline serving
 
-Apps on the browser platform should NOT ship a second service worker for lake
-caching: MSW owns the scope (one worker per scope; a second registration
-steals control). Serve or cache lake files through `bootPlatform`'s `routes`
-extension instead.
-
 `preloadPublishedLake` is the no-service-worker path — it pulls the lake into
 duckdb-wasm's virtual filesystem and attaches from there.
 

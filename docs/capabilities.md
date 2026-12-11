@@ -69,9 +69,6 @@ What bites:
   against rclone-s3 cannot fail the suite, and it drives neither route through
   the proxy.
 
-At browser tier, `rclone-js` answers the same S3 subset over IndexedDB
-([the browser platform](browser.md#what-stands-in-for-what)).
-
 ## The AI gateway
 
 An AI effect or capability turns on **tsbifrost**

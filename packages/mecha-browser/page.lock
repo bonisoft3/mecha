@@ -543,19 +543,11 @@
           "npm:@rollup/rollup-darwin-arm64@^4.18.1"
         ]
       },
-      "npm:@mecha/bloblang-js@0.1.0": {},
       "npm:@mecha/browser@0.1.0": {
         "dependencies": [
           "npm:@electric-sql/pglite-icu-full@0.0.2",
           "npm:@electric-sql/pglite-pg_ivm@0.0.9",
-          "npm:@electric-sql/pglite@0.5.17",
-          "npm:@tanstack/db@1.0.0-rc.1.4",
-          "npm:msw@^2.7.0"
-        ]
-      },
-      "npm:@mecha/caddy-js@0.1.0": {
-        "dependencies": [
-          "npm:msw@^2.7.0"
+          "npm:@electric-sql/pglite@0.5.17"
         ]
       },
       "npm:@mecha/client@0.1.0": {
@@ -566,35 +558,11 @@
           "npm:@tanstack/offline-transactions@1.2.0"
         ]
       },
-      "npm:@mecha/collections@0.1.0": {
-        "dependencies": [
-          "npm:@tanstack/db@1.0.0-rc.1.4"
-        ]
-      },
-      "npm:@mecha/conduit-js@0.1.0": {
-        "dependencies": [
-          "npm:@electric-sql/pglite@~0.5.17"
-        ]
-      },
       "npm:@mecha/incremental-views@0.1.0": {},
       "npm:@mecha/packages": {},
-      "npm:@mecha/pipeline@0.1.0": {
-        "dependencies": [
-          "npm:@electric-sql/pglite@~0.5.17",
-          "npm:jq-wasm@1.1.0-jq-1.8.1",
-          "npm:js-yaml@^4.1.0"
-        ]
-      },
       "npm:@mecha/postgrest-js@0.1.0": {
         "dependencies": [
           "npm:@electric-sql/pglite@~0.5.17"
-        ]
-      },
-      "npm:@mecha/rclone-js@0.1.0": {},
-      "npm:@mecha/tanstackdb-pglite@0.1.0": {
-        "dependencies": [
-          "npm:@electric-sql/pglite@~0.5.17",
-          "npm:@tanstack/db@1.0.0-rc.1.4"
         ]
       },
       "npm:@tanstack/db@1.0.0-rc.1.4": {

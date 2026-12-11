@@ -3,15 +3,8 @@
   "name": "@mecha/packages",
   "workspaces": [
     "postgrest-js",
-    "tanstackdb-pglite",
-    "caddy-js",
-    "conduit-js",
-    "bloblang-js",
-    "rclone-js",
     "mecha-browser",
-    "collections",
     "client",
-    "pipeline",
     "incremental-views"
   ],
   "scripts": {

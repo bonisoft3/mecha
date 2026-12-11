@@ -111,16 +111,16 @@ export async function checkSqlApp(
 		);
 		pglite = await ForkableDatabase.create({}, factory);
 		db = pglite;
-		// pgroll records a release's migrations and never runs here; a migration
-		// that reads its history finds a database with none.
+		close = () => db.close();
+	}
+	try {
+		// pgroll records a release's migrations and runs on neither host; a
+		// migration that reads its history finds a database with none.
 		await db.use((d) =>
 			d.exec(
 				"CREATE SCHEMA pgroll; CREATE TABLE pgroll.migrations (schema name NOT NULL, name text NOT NULL)",
 			)
 		);
-		close = () => db.close();
-	}
-	try {
 		for (const script of release.scripts) {
 			if (script.sql === null) {
 				throw new Error(`migration ${script.name} cannot run on PGlite`);

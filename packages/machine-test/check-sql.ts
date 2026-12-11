@@ -26,6 +26,16 @@ export type SqlAppReport = {
 	unsupported: { machine: string; reason: string }[];
 };
 
+// A migration released before the emitter fenced its plv8 definitions keeps
+// the bytes a live database ran. PGlite has no plv8, and the proof installs its
+// own engines over the migrated schemas, so it replays without them.
+const PLV8_FUNCTION =
+	/^CREATE (?:OR REPLACE )?FUNCTION [^;]*?\bLANGUAGE plv8 AS (\$\w*\$)[\s\S]*?\1;[ \t]*(?:\r?\n|$)/gm;
+
+/** The SQL the PGlite proof replays: the browser tier without plv8 functions. */
+export const pgliteReplay = (sql: string) =>
+	browserTier(sql).replace(PLV8_FUNCTION, "");
+
 export async function checkSqlApp(
 	app: string,
 	pronto: string,
@@ -101,6 +111,13 @@ export async function checkSqlApp(
 		);
 		pglite = await ForkableDatabase.create({}, factory);
 		db = pglite;
+		// pgroll records a release's migrations and never runs here; a migration
+		// that reads its history finds a database with none.
+		await db.use((d) =>
+			d.exec(
+				"CREATE SCHEMA pgroll; CREATE TABLE pgroll.migrations (schema name NOT NULL, name text NOT NULL)",
+			)
+		);
 		close = () => db.close();
 	}
 	try {
@@ -109,7 +126,7 @@ export async function checkSqlApp(
 				throw new Error(`migration ${script.name} cannot run on PGlite`);
 			}
 			await db.use((d) =>
-				d.exec(options.native ? script.sql : browserTier(script.sql))
+				d.exec(options.native ? script.sql : pgliteReplay(script.sql))
 			);
 			// Some later migrations invoke the reducer; install its bridge as soon
 			// as that migration has created its schema.

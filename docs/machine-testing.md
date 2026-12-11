@@ -22,6 +22,8 @@ scripts, executes commands as `app_user`, and delivers timers through
 PGlite needs Mecha's `pgl_step` bridge to call reducers from PostgreSQL
 triggers; stock npm PGlite cannot do that. `workerdFactory` also runs
 `loadIncrementalViews` so restored COW snapshots load `pg_ivm` before any write.
+PGlite has no plv8 and pgroll never runs there, so its replay drops plv8
+functions, fenced or not, and starts from an empty `pgroll.migrations`.
 By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no
 pre-seeded instances exist and records SQL-host observations (while still

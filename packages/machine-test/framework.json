@@ -12,6 +12,7 @@
   "battery.test.ts",
   "planned-worker-pool.test.ts",
   "seed.test.ts",
+  "check-sql.test.ts",
   "witnesses.test.ts",
   "composed-row.test.ts",
   "arbitrary.test.ts",

@@ -2389,6 +2389,11 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						from: (_from & {in: X.meta.images.airlock}).out
 						copy: [
 							{from: (_from & {in: X.meta.images.mesh}).out, srcs: ["/daprd"], dst: "/daprd"},
+							// daprd is a Go binary with no built-in roots and the airlock's
+							// image has no CA bundle: without daprd's own, every HTTPS
+							// HTTPEndpoint fails its handshake (x509 unknown authority,
+							// reported as ERR_DIRECT_INVOKE).
+							{from: (_from & {in: X.meta.images.mesh}).out, srcs: ["/etc/ssl/certs/ca-certificates.crt"], dst: "/etc/ssl/certs/ca-certificates.crt"},
 							{from: (_from & {in: X.meta.images.airlock}).out, srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml"},
 							{srcs: [X.meta.config], dst: "/airlock/config.json"},
 						]

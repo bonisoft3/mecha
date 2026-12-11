@@ -265,9 +265,11 @@ Deno.test("an effect places the airlock and its daprd, and the ticker and clock 
   ]);
   // The daprd holds mecha's bindings-only allowlist and runs under it, on the
   // airlock's image, which renders the running deployment's endpoints from
-  // the configuration it was built with before daprd starts.
+  // the configuration it was built with before daprd starts. daprd brings its
+  // own CA bundle, since the airlock's image has none and daprd embeds no roots.
   assert.deepEqual(t["airlock-mesh"].dockerfile.copy?.map(({ srcs, dst, from }) => ({ srcs, dst, from: from !== undefined })), [
     { srcs: ["/daprd"], dst: "/daprd", from: true },
+    { srcs: ["/etc/ssl/certs/ca-certificates.crt"], dst: "/etc/ssl/certs/ca-certificates.crt", from: true },
     { srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml", from: true },
     { srcs: ["config.json"], dst: "/airlock/config.json", from: false },
   ]);

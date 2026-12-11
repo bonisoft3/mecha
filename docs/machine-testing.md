@@ -225,7 +225,9 @@ remote result cache. Planning and timing remain evidence, not a verdict input.
 
 ## Running
 
-From the repository root, after building `pglite-workerd/dist` for PGlite SQL:
+From the repository root. The SQL check fetches the pinned
+[[../packages/mecha-pglite/README|mecha-pglite]] build into
+`<app>/.pronto/development` on first use, which needs Docker:
 
 ```sh
 deno run --config libraries/mecha/packages/machine-test/deno.json \
@@ -234,7 +236,8 @@ deno run --config libraries/mecha/packages/machine-test/deno.json \
   <app> plugins/omnishell .pronto/development/mecha-coverage.json
 
 deno run --config libraries/mecha/packages/machine-test/deno.json \
-  --allow-read --allow-env --allow-write=.pronto/development \
+  --allow-read --allow-env --allow-run=docker \
+  --allow-write=.pronto/development,<app>/.pronto/development \
   libraries/mecha/packages/machine-test/check-sql.ts \
   <app> plugins/pronto plugins/omnishell .pronto/development/mecha-sql-coverage.json
 ```

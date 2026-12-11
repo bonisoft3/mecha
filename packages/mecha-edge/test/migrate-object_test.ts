@@ -90,10 +90,10 @@ Deno.test({ name: 'migration waits outside the host concurrency guard for serial
 import { edgeObject } from '${packages}mecha-edge/src/object.ts'
 import { edgeWorker } from '${packages}mecha-edge/src/worker.ts'
 import { config } from '${packages}mecha-edge/test/deployment.ts'
-import pgliteWasm from '${packages}pglite-workerd/dist/pglite.wasm'
-import initdbWasm from '${packages}pglite-workerd/dist/initdb.wasm'
-import pgliteData from '${packages}pglite-workerd/dist/pglite.data'
-import icu from '${packages}pglite-workerd/dist/icu-root.tgz'
+import pgliteWasm from '${packages}mecha-pglite/dist/pglite.wasm'
+import initdbWasm from '${packages}mecha-pglite/dist/initdb.wasm'
+import pgliteData from '${packages}mecha-pglite/dist/pglite.data'
+import icu from '${packages}mecha-pglite/dist/icu-root.tgz'
 const Base=edgeObject({config,assets:{pgliteWasm,initdbWasm,pgliteData,icu},tables:['note','board'],clock:'disabled'})
 export class Cluster extends Base {
   blocks=0; holding=false; migrating=false; resetting=false; release;

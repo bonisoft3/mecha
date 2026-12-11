@@ -4,7 +4,7 @@
     "preamble": [],
     "preambleCopyContexts": [],
     "from": {
-      "name": "bonitao/mecha-pglite-workerd:0.54.0@sha256:427c0de60f6d76ff2b06d387c689467b7697b35dcbc84e978b4dbf9af9e2a249"
+      "name": "bonitao/mecha-pglite:0.55.0-rc.1@sha256:f5ec8fcc883549b9eda952e790491a7e49381dffc93247d55a59a77e057de6d7"
     },
     "workdir": "/",
     "add": [],
@@ -20,8 +20,8 @@
     "cmd": null
   },
   "name": "pull",
-  "project": "libraries_mecha_packages_pglite-workerd",
-  "dir": "libraries/mecha/packages/pglite-workerd",
+  "project": "libraries_mecha_packages_mecha-pglite",
+  "dir": "libraries/mecha/packages/mecha-pglite",
   "activate": "",
   "srcs": {
     "globs": [],
@@ -38,8 +38,8 @@
   "synthetics": {
     "bayt": {
       "name": "pull_bayt",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -67,13 +67,13 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.pull.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.pull.yaml"
       ]
     },
     "outs": {
       "name": "pull_outs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -95,7 +95,7 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.pull.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.pull.yaml"
       ]
     }
   },
@@ -106,7 +106,7 @@
   "transitiveDeps": [],
   "transitiveCrossDeps": [],
   "upClosure": [
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.pull.yaml"
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.pull.yaml"
   ],
   "chainedDeps": [],
   "cmds": [],

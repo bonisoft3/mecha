@@ -13,6 +13,7 @@
 #     trampolines compiled in for Emscripten's addFunction;
 #   - no timer between queries: host/pgl_host.c's wrapped timeouts;
 #   - -sENVIRONMENT=web: no node or worker branches in the glue;
+#   - -lidbfs.js: a page keeps its data directory in IndexedDB;
 #   - INITIAL_MEMORY=16MB, growing on demand.
 # The tree is built at a fixed path, /work/postgres-pglite, whatever directory
 # the sources unpack to, and removed with the install once the outputs are
@@ -31,7 +32,7 @@ const EXPORTS = [
   _PostgresSendReadyForQueryIfNecessary _IsTransactionBlock _emscripten_force_exit
   _pgl_set_rw_cbs _pgl_set_system_fn _pgl_set_popen_fn _pgl_set_pclose_fn _pgl_trampoline
 ]
-const RUNTIME = [FS MEMFS PROXYFS setValue getValue UTF8ToString stringToNewUTF8 stringToUTF8OnStack callMain ENV stackSave stackRestore HEAPU8]
+const RUNTIME = [FS MEMFS IDBFS PROXYFS setValue getValue UTF8ToString stringToNewUTF8 stringToUTF8OnStack callMain ENV stackSave stackRestore HEAPU8]
 const WRAPPED = [dlopen dlsym dlclose enable_timeout_after enable_timeout_every]
 
 def words []: string -> list<string> { split row --regex '\s+' | where $it != '' }
@@ -126,7 +127,7 @@ export def link [modules: table, cflags: list<string>, prefix: string, host: pat
     $'($TREE)/pglite/src/pglitec/pglitec.o' ($STATIC | path join pgl_static_modules.o) ($STATIC | path join pgl_host.o)
     ...($modules | sort-by name | get objs | flatten)
     ('-Wl,' + ($WRAPPED | each {|s| '--wrap=' + $s } | str join ','))
-    -lproxyfs.js --post-js $'($TREE)/pglite/scripts/doNotSetExitCode.js' --pre-js ($host | path join add-function.js)
+    -lidbfs.js -lproxyfs.js --post-js $'($TREE)/pglite/scripts/doNotSetExitCode.js' --pre-js ($host | path join add-function.js)
   ]
   let preload = [
     [$'($TREE)/pglite/static/PGPASSFILE' /home/postgres/.pgpass]

@@ -91,7 +91,7 @@ An app's machines (pronto's mecha machines,
 emitted by pronto's `mecha-reducer.ts`) step in the object. Their migration
 declares each `hybrid_<name>.step` over a `hybrid_<name>.engine` it leaves to
 the tier: PostgreSQL's is plv8, inside the migration's `-- tier: container`
-fence; the object's is `pgl_step`, [PGlite for workerd](../pglite-workerd/README.md)'s
+fence; the object's is `pgl_step`, [mecha's PGlite build](../mecha-pglite/README.md)'s
 host import, which calls the step installed under `globalThis.__pgliteStep`
 ([`machines.ts`](src/machines.ts)). `edgeObject` takes the machines by name,
 each an `execute` over the same rules and runtime PostgreSQL would run, which
@@ -343,7 +343,7 @@ held-open request answering with a write confirmed by its `x-txid`, no pending
 timer, the Worker's cache (a public table's chunks shared, live never kept,
 a guest's read giving way to its own write, a new object's chunks replacing
 the old one's), the object resumed after `ctx.abort()` and after an
-eviction, and a reset of live data (503 while the new directory loads). It needs `../pglite-workerd/dist` (`just build` there); the harness installs
+eviction, and a reset of live data (503 while the new directory loads). It needs `../mecha-pglite/dist` (`just build` there); the harness installs
 the ticker's `node_modules`, where wrangler's bundler finds the cron reader. [`test/clock_test.ts`](test/clock_test.ts) runs the
 clock over real PGlite: deadlines, a cron schedule's occurrences and late
 span, watermarks, retries; [`test/clock-object_test.ts`](test/clock-object_test.ts)

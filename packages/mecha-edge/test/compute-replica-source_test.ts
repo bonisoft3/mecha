@@ -11,7 +11,7 @@ Deno.test({ name: 'production source retains and advances reader bases across pu
   try {
     await db.exec('CREATE ROLE service; CREATE TABLE replica_source(id text PRIMARY KEY,value integer); INSERT INTO replica_source VALUES(\'one\',1); CREATE TABLE replica_result(id text PRIMARY KEY,value integer); GRANT ALL ON replica_result TO service; CHECKPOINT')
   } finally { await db.close() }
-  const dist = new URL('../../pglite-workerd/dist/', import.meta.url).pathname
+  const dist = new URL('../../mecha-pglite/dist/', import.meta.url).pathname
   await Deno.writeTextFile(`${tmp}/wrangler.json`, JSON.stringify({ name: 'compute-source-test', main: new URL('./compute-replica-source-fixture.ts', import.meta.url).pathname, compatibility_date: '2026-09-01', compatibility_flags: ['nodejs_compat'],
     durable_objects: { bindings: [{ name: 'CLUSTER', class_name: 'Cluster' }, { name: 'COMPUTE_READER', class_name: 'Reader', script_name: 'compute-source-reader-test' }, { name: 'COMPUTE_COORDINATOR', class_name: 'Coordinator' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['Cluster', 'Coordinator'] }], vars: { JWT_SECRET: 'test', IMPORT_TOKEN: 'test', PRONTO_DEPLOYMENT: 'test' },
     rules: [{ type: 'CompiledWasm', globs: ['**/*.wasm'], fallthrough: false }, { type: 'Data', globs: ['**/*.data', '**/*.tgz'], fallthrough: false }], alias: { typescript: new URL('../src/typescript-absent.js', import.meta.url).pathname, '@mecha/postgrest-js': new URL('../../postgrest-js/src/index.ts', import.meta.url).pathname, '@electric-sql/pglite': `${dist}index.js`, '@electric-sql/pglite/basefs': `${dist}fs/base.js` } }))

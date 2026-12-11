@@ -1,0 +1,27 @@
+say:
+  # The package in dist/, which pglite-workerd's and mecha-edge's wrangler
+  # configs alias @electric-sql/pglite to: the pin (fetch.ts), or the source
+  # build. Bake runs from .bayt/: it resolves the root compose file's include
+  # against the working directory, not the file. A local export adds to its
+  # destination rather than replacing it, and bayt injects .bayt/ scaffolding
+  # that consumers do not read.
+  build:
+    rulemap:
+      builtin:
+        stop: true
+        cmds:
+          - do: mise exec -- deno run -A --no-config --no-lock fetch.ts dist
+      source:
+        platform: source
+        stop: true
+        cmds:
+          - do: |
+              cd .bayt; rm -rf ../dist
+              mut flags = [--allow=fs.read=.. --allow=fs.write=../dist -f compose.yaml --set 'package.output=type=local,dest=../dist']
+              for spec in ($env.CACHE_FROM? | default '' | lines | where ($it | is-not-empty)) { $flags = ($flags | append [--set $'*.cache-from=($spec)']) }
+              for spec in ($env.CACHE_TO? | default '' | lines | where ($it | is-not-empty)) { $flags = ($flags | append [--set $'*.cache-to=($spec)']) }
+              let bake_flags = $flags
+              with-env {BUILDX_BAKE_ENTITLEMENTS_FS: "0"} { ^docker buildx bake ...$bake_flags package }
+              rm -rf ../dist/.bayt
+  test:
+    do: mise exec -- deno test -A --no-config --no-lock test/

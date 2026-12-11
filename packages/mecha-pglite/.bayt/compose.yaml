@@ -6,30 +6,30 @@ services:
   wasm:
     extends:
       file: ./compose.wasm.yaml
-      service: libraries_mecha_packages_pglite-workerd-wasm
+      service: libraries_mecha_packages_mecha-pglite-wasm
     profiles:
     - wasm
   dist:
     extends:
       file: ./compose.dist.yaml
-      service: libraries_mecha_packages_pglite-workerd-dist
+      service: libraries_mecha_packages_mecha-pglite-dist
     profiles:
     - dist
   icu:
     extends:
       file: ./compose.icu.yaml
-      service: libraries_mecha_packages_pglite-workerd-icu
+      service: libraries_mecha_packages_mecha-pglite-icu
     profiles:
     - icu
   package:
     extends:
       file: ./compose.package.yaml
-      service: libraries_mecha_packages_pglite-workerd-package
+      service: libraries_mecha_packages_mecha-pglite-package
     profiles:
     - package
   pull:
     extends:
       file: ./compose.pull.yaml
-      service: libraries_mecha_packages_pglite-workerd-pull
+      service: libraries_mecha_packages_mecha-pglite-pull
     profiles:
     - pull

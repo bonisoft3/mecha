@@ -1,7 +1,7 @@
 ---
 type: reference
 title: PGlite for workerd
-description: "@electric-sql/pglite 0.5.17 built so a Durable Object loads it as built, its data directory kept page by page in the object's SQLite, and the resumable, verified load that puts a directory there."
+description: "A Durable Object's PGlite: its data directory kept page by page in the object's SQLite, and the resumable, verified load that puts a directory there."
 ---
 
 # PGlite for workerd
@@ -10,72 +10,8 @@ The database of mecha's [edge tier](../../docs/deployment.md#the-tiers): one
 Durable Object runs PGlite over a data directory kept in the object's own
 SQLite.
 
-## The build
-
-Stock PGlite does not load in workerd. It misdetects its environment, asks for
-128 MiB at instantiation, compiles WebAssembly at runtime for plpgsql and its
-callbacks (workerd: "Wasm code generation disallowed by embedder"), and re-arms
-an idle timer every 10 s that keeps an object awake. This build has none of
-those: plpgsql, dict_snowball and unaccent (with its rules, for search that
-ignores accents, as the cluster's PostgreSQL offers) linked in, host callbacks
-through trampolines compiled in, `-sENVIRONMENT=web`, a 16 MiB memory minimum,
-1 MiB linear heap growth, and no timer left pending between queries. Linear
-growth limits unused WASM allocation at the cost of more frequent growth
-operations; it does not cap the heap.
-
-Upstream's sources build as published. [`host/`](host) is linked around them
-instead of patched into them, so an upgrade changes pins, not hunks:
-[`pgl_host.c`](host/pgl_host.c) holds the trampolines, the wrapped `dlopen`,
-`dlsym` and `dlclose` that find the linked modules, and the wrapped
-`enable_timeout_after` and `enable_timeout_every` that never arm the idle
-stats and startup-progress timeouts (`-Wl,--wrap`);
-[`add-function.js`](host/add-function.js), a pre-js, hands PGlite's
-`addFunction` a trampoline in place of a module compiled at runtime.
-[`bayt.cue`](bayt.cue) pins every input, [`wasm.nu`](wasm.nu) the relink.
-
-| Target | Image | Product |
-|---|---|---|
-| `wasm` | pglite-builder 6.0.13-1 | `release/`: `pglite.{js,wasm,data}`, `initdb.{js,wasm}` |
-| `dist` | node 22.23.3, pnpm 9.7.0 | `dist/`: pglite's package over `wasm`'s release |
-| `icu` | node 22.23.3 | `icu-root.tgz`: the five ICU 76 files a collation over the root locale (`und-u-…`) opens, out of 4,136 |
-| `package` | scratch | both at the image root, for a local export and the published `bonitao/mecha-pglite-workerd` release image |
-| `pull` | `bonitao/mecha-pglite-workerd` (`#PgliteWorkerd`) | the digest-pinned package image, pulled for export to `dist/` |
-
-`just build` (`sayt build`, [`.say.yaml`](.say.yaml)) pulls the digest-pinned
-`bonitao/mecha-pglite-workerd` image (`#PgliteWorkerd` in
-[`published.cue`](../../published.cue), also pinned in pronto's `clusters/mecha.cue`)
-via `pull`, exports it to `dist/` — which a Worker imports and its wrangler config
-aliases `@electric-sql/pglite` and `@electric-sql/pglite/basefs` to
-([`test/wrangler.jsonc`](test/wrangler.jsonc)) — and removes `.bayt/`.
-`sayt build@source` runs the four-stage source bake (`wasm` → `dist` + `icu` →
-`package`), which the mirror release workflow runs after checking two clean
-`wasm` builds match and which CI runs whenever `packages/pglite-workerd/` or
-`published.cue` changes to fail on pin drift. `package` exists because a
-target's `:outs` view keeps the `/monorepo/<dir>/` prefix, which a local export
-would write under the destination.
-
-The ICU archive is the root locale's because an isolate holds its data
-modules in its 128 MB, and the full set is 12.8 MB. A collation over another
-locale opens that locale's `coll/*.res` too, and fails without it.
-
-`wasm.nu` builds at a fixed path, `/work/postgres-pglite`. Two clean builds
-(`--no-cache`) give byte-identical `wasm` outputs (`pglite.{js,wasm,data}`,
-`initdb.{js,wasm}`) and `icu-root.tgz`; upstream `@electric-sql/pglite`'s
-`tsup` bundler can reorder leading chunk `import` statements in `index.js` while
-leaving all chunk modules and exports identical.
-
-[`modules/`](modules) holds this package's own PostgreSQL modules, placed
-beside contrib's and linked into the backend by `wasm.nu`'s module table, never
-loaded at runtime (workerd compiles no WebAssembly then). `pgl_step` is a
-machine's step as a host import: `pgl_step(name text, input jsonb)` hands the
-host the machine's name and the step's input as JSON text and returns what it
-answers, or raises the message the host answers after `!`, since a throw across
-the import would unwind PostgreSQL's frames without their cleanup. The host
-sets the step as `Module.pglStep` or `globalThis.__pgliteStep`
-([mecha-edge](../mecha-edge/README.md#machines) does); a function over it is
-`CREATE FUNCTION … LANGUAGE c AS '$libdir/pgl_step', 'pgl_step'`, resolved
-through the static module table. 1,000 SQL→host→SQL round trips take 13 ms
-([`test/host-step_test.ts`](test/host-step_test.ts)).
+The PGlite it runs is [mecha's build](../mecha-pglite/README.md), exported to
+`../mecha-pglite/dist`.
 
 ## The data directory
 
@@ -245,9 +181,7 @@ Free runtime quotas or its per-object size limit.
 
 ## Test
 
-`just test` runs codec corruption checks, [`test/dist-parity_test.ts`](test/dist-parity_test.ts)
-(checking `dist/`'s layout without `.bayt/`, and comparing against
-`PGLITE_WORKERD_SOURCE_DIST` when `build@source` has also run), and
+`just test` runs codec corruption checks and
 [`test/validate_test.ts`](test/validate_test.ts) against
 [`test/worker.ts`](test/worker.ts) under `wrangler dev` at the `mise.toml` pin
 ([`wrangler-dev.ts`](wrangler-dev.ts), which mecha-edge's test runs too), for both

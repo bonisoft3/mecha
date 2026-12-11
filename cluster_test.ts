@@ -817,17 +817,17 @@ Deno.test("a cluster requires the core published images; Activepieces, pglite-wo
   }).output();
   assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
   const { images, published } = JSON.parse(new TextDecoder().decode(out.stdout));
-  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "activepieces" && s !== "pglite-workerd" && s !== "duckdb-workerd").sort());
-  assert.deepEqual([...published].sort(), ["activepieces", "airlock", "auth", "clock", "compute", "conduit", "database", "duckdb-workerd", "extensions", "mesh", "pglite-workerd", "ticker"]);
+  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "activepieces" && s !== "pglite" && s !== "duckdb-workerd").sort());
+  assert.deepEqual([...published].sort(), ["activepieces", "airlock", "auth", "clock", "compute", "conduit", "database", "duckdb-workerd", "extensions", "mesh", "pglite", "ticker"]);
 });
 
-Deno.test("#PgliteWorkerd is a valid pinned release image", async () => {
+Deno.test("#MechaPglite is a valid pinned release image", async () => {
   const out = await new Deno.Command("cue", {
-    args: ["export", ".:cluster", "-e", "#PgliteWorkerd", "--out", "text"],
+    args: ["export", ".:cluster", "-e", "#MechaPglite", "--out", "text"],
     cwd: MECHA, stdout: "piped", stderr: "piped",
   }).output();
   assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
-  assert.match(new TextDecoder().decode(out.stdout).trim(), /^bonitao\/mecha-pglite-workerd:[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?@sha256:[0-9a-f]{64}$/);
+  assert.match(new TextDecoder().decode(out.stdout).trim(), /^bonitao\/mecha-pglite:[0-9]+\.[0-9]+\.[0-9]+(-[0-9A-Za-z.]+)?@sha256:[0-9a-f]{64}$/);
 });
 
 Deno.test("#DuckdbWorkerd is a valid pinned release image", async () => {

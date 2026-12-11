@@ -9,7 +9,7 @@
     { "type": "Data", "globs": ["**/*.data", "**/*.tgz"], "fallthrough": false }
   ],
   "alias": {
-    "@electric-sql/pglite": "../dist/index.js",
-    "@electric-sql/pglite/basefs": "../dist/fs/base.js"
+    "@electric-sql/pglite": "../../mecha-pglite/dist/index.js",
+    "@electric-sql/pglite/basefs": "../../mecha-pglite/dist/fs/base.js"
   }
 }

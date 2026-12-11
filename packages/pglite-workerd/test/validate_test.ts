@@ -12,13 +12,13 @@ import { load } from '../load.ts'
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 Deno.test('workerd backend uses one MiB linear heap growth', async () => {
-  const backend = await Deno.readTextFile(new URL('../dist/pglite.js', import.meta.url))
+  const backend = await Deno.readTextFile(new URL('../../mecha-pglite/dist/pglite.js', import.meta.url))
   assert.match(backend, /overGrownHeapSize=oldSize\+1048576\/cutDown/)
 })
 
 // wrangler's output streams outlive each restart's step.
 for (const codec of ['raw', 'deflate']) Deno.test({ name: `PGlite serves a ${codec} data directory in a Durable Object`, sanitizeResources: false, sanitizeOps: false }, async (t) => {
-  Deno.statSync(new URL('../dist/pglite.wasm', import.meta.url))
+  Deno.statSync(new URL('../../mecha-pglite/dist/pglite.wasm', import.meta.url))
   const tmp = await Deno.makeTempDir({ prefix: 'pglite-workerd-' })
   await seed(`${tmp}/seeded`, true)
   await seed(`${tmp}/empty`, false)

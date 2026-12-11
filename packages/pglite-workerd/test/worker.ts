@@ -17,10 +17,10 @@ import { filesystemCases } from './filesystem-cases.ts'
 import { recompressionCases, recompressionCrash } from './recompression-cases.ts'
 import { physicalSnapshotCases } from './physical-snapshot-cases.ts'
 import { compressionCases, compressionCrash, compressionTarget } from './compression-cases.ts'
-import pgliteWasm from '../dist/pglite.wasm'
-import initdbWasm from '../dist/initdb.wasm'
-import pgliteData from '../dist/pglite.data'
-import icu from '../dist/icu-root.tgz'
+import pgliteWasm from '../../mecha-pglite/dist/pglite.wasm'
+import initdbWasm from '../../mecha-pglite/dist/initdb.wasm'
+import pgliteData from '../../mecha-pglite/dist/pglite.data'
+import icu from '../../mecha-pglite/dist/icu-root.tgz'
 
 // The host step pgl_step calls (modules/pgl_step): here, an echo that says it
 // ran, and a failure for the machine named `failing`, for host-step_test.ts.

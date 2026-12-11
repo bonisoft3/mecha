@@ -2,10 +2,10 @@ import { DurableObject } from 'cloudflare:workers'
 import { DataDirectory } from '../../pglite-workerd/src/data-directory.ts'
 import { computeReader, physicalSnapshotId, readerName } from '../src/compute-reader.ts'
 import type { ComputeCapture } from '../src/compute.ts'
-import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
-import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
-import pgliteData from '../../pglite-workerd/dist/pglite.data'
-import icu from '../../pglite-workerd/dist/icu-root.tgz'
+import pgliteWasm from '../../mecha-pglite/dist/pglite.wasm'
+import initdbWasm from '../../mecha-pglite/dist/initdb.wasm'
+import pgliteData from '../../mecha-pglite/dist/pglite.data'
+import icu from '../../mecha-pglite/dist/icu-root.tgz'
 
 const assets = { pgliteWasm, initdbWasm, pgliteData, icu }
 export const computations = [{ name: 'probe', version: 'v1', reads: ['left_input', 'right_input'], to: ['result'] }]

@@ -1,7 +1,7 @@
-// @electric-sql/pglite 0.5.17 built so a Durable Object loads it as built
-// (README.md): every stage runs in a pinned image from pinned sources, and
+// @electric-sql/pglite 0.5.17 built so a Durable Object loads it as built and a
+// page keeps it in IndexedDB (README.md): every stage runs in a pinned image from pinned sources, and
 // `package` is the directory `just build` exports to dist/.
-package pglite_workerd
+package mecha_pglite
 
 import (
 	"strings"
@@ -12,7 +12,8 @@ import (
 	ivm "github.com/bonisoft3/mecha/packages/incremental-views:incremental_views"
 )
 
-_published: cluster.#PgliteWorkerd
+
+_published: cluster.#MechaPglite
 
 // @electric-sql/pglite@0.5.17 and the postgres-pglite commit it pins, as
 // GitHub's archives of those commits.
@@ -54,7 +55,7 @@ _archive: {
 }
 
 _build: bayt.#project & {
-	dir:      "libraries/mecha/packages/pglite-workerd"
+	dir:      "libraries/mecha/packages/mecha-pglite"
 	activate: ""
 
 	targets: {
@@ -141,7 +142,7 @@ _build: bayt.#project & {
 			}
 		}
 
-		// The published package image, pulled by digest for local export to dist/.
+		// The published package image, pulled by digest for local export (fetch.ts).
 		"pull": {
 			cmd: "builtin": null
 			dockerfile: {

@@ -26,8 +26,8 @@
     "cmd": null
   },
   "name": "dist",
-  "project": "libraries_mecha_packages_pglite-workerd",
-  "dir": "libraries/mecha/packages/pglite-workerd",
+  "project": "libraries_mecha_packages_mecha-pglite",
+  "dir": "libraries/mecha/packages/mecha-pglite",
   "activate": "",
   "srcs": {
     "globs": [],
@@ -46,8 +46,8 @@
   "synthetics": {
     "bayt": {
       "name": "dist_bayt",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -75,14 +75,14 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     },
     "outs": {
       "name": "dist_outs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -106,8 +106,8 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     }
   },
@@ -124,14 +124,14 @@
   ],
   "transitiveCrossDeps": [],
   "upClosure": [
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
   ],
   "chainedDeps": [
     {
       "name": "wasm_outs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "outs": {
         "globs": [
           "release/**"

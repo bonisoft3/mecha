@@ -9,10 +9,10 @@
       {
         "from": {
           "ref": ":dist",
-          "name": "libraries_mecha_packages_pglite-workerd-dist"
+          "name": "libraries_mecha_packages_mecha-pglite-dist"
         },
         "srcs": [
-          "/monorepo/libraries/mecha/packages/pglite-workerd/dist/"
+          "/monorepo/libraries/mecha/packages/mecha-pglite/dist/"
         ],
         "dst": "/",
         "link": true,
@@ -22,10 +22,10 @@
       {
         "from": {
           "ref": ":icu",
-          "name": "libraries_mecha_packages_pglite-workerd-icu"
+          "name": "libraries_mecha_packages_mecha-pglite-icu"
         },
         "srcs": [
-          "/monorepo/libraries/mecha/packages/pglite-workerd/icu/icu-root.tgz"
+          "/monorepo/libraries/mecha/packages/mecha-pglite/icu/icu-root.tgz"
         ],
         "dst": "/",
         "link": true,
@@ -45,8 +45,8 @@
     "cmd": null
   },
   "name": "package",
-  "project": "libraries_mecha_packages_pglite-workerd",
-  "dir": "libraries/mecha/packages/pglite-workerd",
+  "project": "libraries_mecha_packages_mecha-pglite",
+  "dir": "libraries/mecha/packages/mecha-pglite",
   "activate": "",
   "srcs": {
     "globs": [],
@@ -63,8 +63,8 @@
   "synthetics": {
     "bayt": {
       "name": "package_bayt",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -92,16 +92,16 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.package.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.icu.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.package.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.icu.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     },
     "outs": {
       "name": "package_outs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -123,10 +123,10 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.package.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.icu.yaml",
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.package.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.icu.yaml",
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     }
   },
@@ -137,10 +137,10 @@
   "transitiveDeps": [],
   "transitiveCrossDeps": [],
   "upClosure": [
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.package.yaml",
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.dist.yaml",
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.icu.yaml",
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.package.yaml",
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.dist.yaml",
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.icu.yaml",
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
   ],
   "chainedDeps": [],
   "cmds": [],

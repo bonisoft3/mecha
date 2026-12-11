@@ -90,7 +90,7 @@ jobs:
     strategy:
       fail-fast: true
       matrix:
-        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite-workerd, duckdb-workerd]
+        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite, duckdb-workerd]
     steps:
       - name: Checkout
         uses: actions/checkout@v4
@@ -98,7 +98,7 @@ jobs:
       # The images run commands while they build (apt, deno cache, wget,
       # chown), so the arm64 half runs under emulation on this amd64 runner.
       - name: Set up QEMU
-        if: matrix.service != 'pglite-workerd' && matrix.service != 'duckdb-workerd'
+        if: matrix.service != 'pglite' && matrix.service != 'duckdb-workerd'
         uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
@@ -128,7 +128,7 @@ jobs:
       # As bayt's runtime image: no provenance, SBOM or labels, and clamped
       # timestamps, so build metadata never moves the digest a pin names.
       - name: Build and push
-        if: matrix.service != 'extensions' && matrix.service != 'pglite-workerd' && matrix.service != 'duckdb-workerd'
+        if: matrix.service != 'extensions' && matrix.service != 'pglite' && matrix.service != 'duckdb-workerd'
         id: build
         uses: docker/build-push-action@v6
         env:
@@ -185,9 +185,9 @@ jobs:
             libraries_mecha-extensions-build.cache-from=type=gha,version=2,scope=extensions-build
             libraries_mecha-extensions-build.cache-to=type=gha,version=2,mode=max,scope=extensions-build
 
-      - name: Verify pglite-workerd reproducibility
-        if: matrix.service == 'pglite-workerd'
-        working-directory: packages/pglite-workerd/.bayt
+      - name: Verify mecha-pglite reproducibility
+        if: matrix.service == 'pglite'
+        working-directory: packages/mecha-pglite/.bayt
         env:
           SOURCE_DATE_EPOCH: "0"
           BUILDX_BAKE_ENTITLEMENTS_FS: "0"
@@ -198,49 +198,49 @@ jobs:
           docker buildx bake \
             --allow=fs.read=.. --allow="fs.write=$RUNNER_TEMP/pglite-wasm-a" \
             -f compose.wasm.yaml \
-            --set "libraries_mecha_packages_pglite-workerd-wasm.cache-from=type=gha,version=2,scope=pglite-workerd-wasm" \
-            --set "libraries_mecha_packages_pglite-workerd-wasm.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-wasm" \
-            --set "libraries_mecha_packages_pglite-workerd-wasm_outs.output=type=local,dest=$RUNNER_TEMP/pglite-wasm-a" \
-            libraries_mecha_packages_pglite-workerd-wasm_outs
+            --set "libraries_mecha_packages_mecha-pglite-wasm.cache-from=type=gha,version=2,scope=mecha-pglite-wasm" \
+            --set "libraries_mecha_packages_mecha-pglite-wasm.cache-to=type=gha,version=2,mode=max,scope=mecha-pglite-wasm" \
+            --set "libraries_mecha_packages_mecha-pglite-wasm_outs.output=type=local,dest=$RUNNER_TEMP/pglite-wasm-a" \
+            libraries_mecha_packages_mecha-pglite-wasm_outs
           docker buildx bake --no-cache \
             --allow=fs.read=.. --allow="fs.write=$RUNNER_TEMP/pglite-wasm-b" \
             -f compose.wasm.yaml \
-            --set "libraries_mecha_packages_pglite-workerd-wasm_outs.output=type=local,dest=$RUNNER_TEMP/pglite-wasm-b" \
-            libraries_mecha_packages_pglite-workerd-wasm_outs
+            --set "libraries_mecha_packages_mecha-pglite-wasm_outs.output=type=local,dest=$RUNNER_TEMP/pglite-wasm-b" \
+            libraries_mecha_packages_mecha-pglite-wasm_outs
           diff -rq \
-            "$RUNNER_TEMP/pglite-wasm-a/monorepo/libraries/mecha/packages/pglite-workerd/release" \
-            "$RUNNER_TEMP/pglite-wasm-b/monorepo/libraries/mecha/packages/pglite-workerd/release"
+            "$RUNNER_TEMP/pglite-wasm-a/monorepo/libraries/mecha/packages/mecha-pglite/release" \
+            "$RUNNER_TEMP/pglite-wasm-b/monorepo/libraries/mecha/packages/mecha-pglite/release"
 
-      - name: Bake and push pglite-workerd
-        if: matrix.service == 'pglite-workerd'
+      - name: Bake and push mecha-pglite
+        if: matrix.service == 'pglite'
         id: bake-pglite
         uses: docker/bake-action@v7
         env:
           SOURCE_DATE_EPOCH: "0"
           COMPOSE_PROJECT_NAME: mecha
         with:
-          source: packages/pglite-workerd/.bayt
+          source: packages/mecha-pglite/.bayt
           files: |
             compose.wasm.yaml
             compose.dist.yaml
             compose.icu.yaml
             compose.package.yaml
-          targets: libraries_mecha_packages_pglite-workerd-package
-          allow: fs.read=${{ github.workspace }}/packages/pglite-workerd
+          targets: libraries_mecha_packages_mecha-pglite-package
+          allow: fs.read=${{ github.workspace }}/packages/mecha-pglite
           provenance: false
           sbom: false
           set: |
-            libraries_mecha_packages_pglite-workerd-package.output=${{ startsWith(github.ref, 'refs/tags/') && 'type=registry,rewrite-timestamp=true' || 'type=cacheonly' }}
-            libraries_mecha_packages_pglite-workerd-package.tags=bonitao/mecha-pglite-workerd:${{ steps.meta.outputs.version }}
-            ${{ startsWith(github.ref, 'refs/tags/') && 'libraries_mecha_packages_pglite-workerd-package.tags=bonitao/mecha-pglite-workerd:latest' || '' }}
-            libraries_mecha_packages_pglite-workerd-package.cache-from=type=gha,version=2,scope=pglite-workerd-package
-            libraries_mecha_packages_pglite-workerd-package.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-package
-            libraries_mecha_packages_pglite-workerd-dist.cache-from=type=gha,version=2,scope=pglite-workerd-dist
-            libraries_mecha_packages_pglite-workerd-dist.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-dist
-            libraries_mecha_packages_pglite-workerd-icu.cache-from=type=gha,version=2,scope=pglite-workerd-icu
-            libraries_mecha_packages_pglite-workerd-icu.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-icu
-            libraries_mecha_packages_pglite-workerd-wasm.cache-from=type=gha,version=2,scope=pglite-workerd-wasm
-            libraries_mecha_packages_pglite-workerd-wasm.cache-to=type=gha,version=2,mode=max,scope=pglite-workerd-wasm
+            libraries_mecha_packages_mecha-pglite-package.output=${{ startsWith(github.ref, 'refs/tags/') && 'type=registry,rewrite-timestamp=true' || 'type=cacheonly' }}
+            libraries_mecha_packages_mecha-pglite-package.tags=bonitao/mecha-pglite:${{ steps.meta.outputs.version }}
+            ${{ startsWith(github.ref, 'refs/tags/') && 'libraries_mecha_packages_mecha-pglite-package.tags=bonitao/mecha-pglite:latest' || '' }}
+            libraries_mecha_packages_mecha-pglite-package.cache-from=type=gha,version=2,scope=mecha-pglite-package
+            libraries_mecha_packages_mecha-pglite-package.cache-to=type=gha,version=2,mode=max,scope=mecha-pglite-package
+            libraries_mecha_packages_mecha-pglite-dist.cache-from=type=gha,version=2,scope=mecha-pglite-dist
+            libraries_mecha_packages_mecha-pglite-dist.cache-to=type=gha,version=2,mode=max,scope=mecha-pglite-dist
+            libraries_mecha_packages_mecha-pglite-icu.cache-from=type=gha,version=2,scope=mecha-pglite-icu
+            libraries_mecha_packages_mecha-pglite-icu.cache-to=type=gha,version=2,mode=max,scope=mecha-pglite-icu
+            libraries_mecha_packages_mecha-pglite-wasm.cache-from=type=gha,version=2,scope=mecha-pglite-wasm
+            libraries_mecha_packages_mecha-pglite-wasm.cache-to=type=gha,version=2,mode=max,scope=mecha-pglite-wasm
 
       - name: Verify duckdb-workerd reproducibility
         if: matrix.service == 'duckdb-workerd'
@@ -310,11 +310,11 @@ jobs:
           VERSION: ${{ steps.meta.outputs.version }}
           DIGEST: ${{ steps.build.outputs.digest }}
         run: |
-          if [ "$SERVICE" = "pglite-workerd" ]; then
+          if [ "$SERVICE" = "pglite" ]; then
             cat > "$RUNNER_TEMP/bake-metadata.json" <<'BAKE_METADATA_EOF'
           ${{ steps.bake-pglite.outputs.metadata }}
           BAKE_METADATA_EOF
-            DIGEST="$(jq -r '."libraries_mecha_packages_pglite-workerd-package"."containerimage.digest" // empty' "$RUNNER_TEMP/bake-metadata.json")"
+            DIGEST="$(jq -r '."libraries_mecha_packages_mecha-pglite-package"."containerimage.digest" // empty' "$RUNNER_TEMP/bake-metadata.json")"
           elif [ "$SERVICE" = "duckdb-workerd" ]; then
             cat > "$RUNNER_TEMP/bake-metadata.json" <<'BAKE_METADATA_EOF'
           ${{ steps.bake-duckdb.outputs.metadata }}

@@ -38,8 +38,8 @@
     "cmd": null
   },
   "name": "wasm",
-  "project": "libraries_mecha_packages_pglite-workerd",
-  "dir": "libraries/mecha/packages/pglite-workerd",
+  "project": "libraries_mecha_packages_mecha-pglite",
+  "dir": "libraries/mecha/packages/mecha-pglite",
   "activate": "",
   "srcs": {
     "globs": [
@@ -64,8 +64,8 @@
   "synthetics": {
     "bayt": {
       "name": "wasm_bayt",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -93,13 +93,13 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     },
     "outs": {
       "name": "wasm_outs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -123,13 +123,13 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     },
     "srcs": {
       "name": "wasm_srcs",
-      "project": "libraries_mecha_packages_pglite-workerd",
-      "dir": "libraries/mecha/packages/pglite-workerd",
+      "project": "libraries_mecha_packages_mecha-pglite",
+      "dir": "libraries/mecha/packages/mecha-pglite",
       "activate": "",
       "srcs": {
         "globs": [],
@@ -155,7 +155,7 @@
         "similar": false
       },
       "upClosure": [
-        "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+        "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
       ]
     }
   },
@@ -166,7 +166,7 @@
   "transitiveDeps": [],
   "transitiveCrossDeps": [],
   "upClosure": [
-    "libraries/mecha/packages/pglite-workerd/.bayt/compose.wasm.yaml"
+    "libraries/mecha/packages/mecha-pglite/.bayt/compose.wasm.yaml"
   ],
   "chainedDeps": [],
   "cmds": [

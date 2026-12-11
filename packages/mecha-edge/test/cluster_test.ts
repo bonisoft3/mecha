@@ -2,7 +2,7 @@
 // directory loaded as a release loads one: guests, row policy per request,
 // shapes from the start and held open, a write confirmed by its x-txid in the
 // shape stream, and the object resumed after an eviction and after
-// ctx.abort(). Needs ../pglite-workerd/dist.
+// ctx.abort(). Needs ../mecha-pglite/dist.
 import assert from 'node:assert/strict'
 import { startWorker } from '../../pglite-workerd/wrangler-dev.ts'
 import { load } from '../../pglite-workerd/load.ts'
@@ -12,7 +12,7 @@ type Message = { key?: string; value?: Record<string, string>; headers: Record<s
 const delay = (ms: number) => new Promise((r) => setTimeout(r, ms))
 
 Deno.test({ name: 'the edge cluster serves many subjects from one object', sanitizeResources: false, sanitizeOps: false }, async (t) => {
-  Deno.statSync(new URL('../../pglite-workerd/dist/pglite.wasm', import.meta.url))
+  Deno.statSync(new URL('../../mecha-pglite/dist/pglite.wasm', import.meta.url))
   const tmp = await Deno.makeTempDir({ prefix: 'mecha-edge-' })
   await seed(`${tmp}/pgdata`)
   const worker = await startWorker(new URL('wrangler.jsonc', import.meta.url), `${tmp}/state`)

@@ -1,4 +1,4 @@
 say:
-  # Needs ../pglite-workerd/dist (`just build` there).
+  # Needs ../mecha-pglite/dist (`just build` there).
   test:
     do: mise exec -- deno test -A --frozen src/ test/

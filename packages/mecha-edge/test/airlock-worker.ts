@@ -2,10 +2,10 @@ import { edgeObject, type EdgeEnv } from '../src/object.ts'
 import { edgeWorker } from '../src/worker.ts'
 import type { EdgeHatch } from '../src/hatches.ts'
 import { bridges, config, effects } from './airlock-effects.ts'
-import pgliteWasm from '../../pglite-workerd/dist/pglite.wasm'
-import initdbWasm from '../../pglite-workerd/dist/initdb.wasm'
-import pgliteData from '../../pglite-workerd/dist/pglite.data'
-import icu from '../../pglite-workerd/dist/icu-root.tgz'
+import pgliteWasm from '../../mecha-pglite/dist/pglite.wasm'
+import initdbWasm from '../../mecha-pglite/dist/initdb.wasm'
+import pgliteData from '../../mecha-pglite/dist/pglite.data'
+import icu from '../../mecha-pglite/dist/icu-root.tgz'
 
 // The test's way into the object: POST claims an effect as a machine's
 // invoking transition would, GET reads the row and its ledger entry.

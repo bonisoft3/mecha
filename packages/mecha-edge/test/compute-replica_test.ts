@@ -20,7 +20,7 @@ Deno.test({ name: 'persistent compute reader advances committed captures without
     await coordinator.stop()
     await db.exec('CHECKPOINT')
   } finally { await db.close() }
-  const root = new URL('../../pglite-workerd/', import.meta.url).pathname
+  const root = new URL('../../mecha-pglite/', import.meta.url).pathname
   await Deno.writeTextFile(`${directory}/wrangler.json`, JSON.stringify({ name: 'compute-replica-test', main: new URL('./compute-replica-fixture.ts', import.meta.url).pathname, compatibility_date: '2026-09-01',
     durable_objects: { bindings: [{ name: 'SOURCE', class_name: 'Source' }, { name: 'READER', class_name: 'Reader' }] }, migrations: [{ tag: 'v1', new_sqlite_classes: ['Source', 'Reader'] }],
     rules: [{ type: 'CompiledWasm', globs: ['**/*.wasm'], fallthrough: false }, { type: 'Data', globs: ['**/*.data', '**/*.tgz'], fallthrough: false }],

@@ -4,7 +4,7 @@ import { ForkableDatabase } from "./snapshot.ts";
 
 Deno.test("production pgl_step bindings survive a database fork and failures roll back SQL", async () => {
 	const create = await workerdFactory(
-		new URL("../pglite-workerd/dist/", import.meta.url),
+		new URL("../mecha-pglite/dist/", import.meta.url),
 		{
 			proof: (input) => ({ input }),
 			broken: () => {

@@ -1,7 +1,7 @@
 // A machine's step on the edge. The migration declares `hybrid_<name>.step`
 // over `hybrid_<name>.engine` and leaves the engine to the tier (pronto's
 // mecha-reducer.ts): PostgreSQL's is plv8; here it is pgl_step, PGlite for
-// workerd's host import (pglite-workerd/modules/pgl_step), which reaches the
+// workerd's host import (mecha-pglite/modules/pgl_step), which reaches the
 // step the object installs under globalThis.__pgliteStep. The machines come
 // from the release (pronto's edge.ts writes src/machines.js), one `execute`
 // each over the rules the migration embeds.

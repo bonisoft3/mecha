@@ -12,6 +12,7 @@ import { browserTier } from "../mecha-browser/fence.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
+import { mechaPglite } from "../mecha-pglite/fetch.ts";
 import { coverSqlReducer, type SqlMachineCoverage } from "./app-sql.ts";
 import type { AppReducer, Artifact, RootWitness } from "./app.ts";
 
@@ -95,7 +96,7 @@ export async function checkSqlApp(
 		close = host.close;
 	} else {
 		const factory = await workerdFactory(
-			new URL("../pglite-workerd/dist/", import.meta.url),
+			await mechaPglite(`${app}/.pronto/development`),
 			machines,
 		);
 		pglite = await ForkableDatabase.create({}, factory);

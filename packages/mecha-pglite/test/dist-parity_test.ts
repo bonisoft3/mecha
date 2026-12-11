@@ -103,7 +103,7 @@ Deno.test('dist holds runtime artifacts without bayt scaffolding', async () => {
   await assert.rejects(() => Deno.stat(path.join(distDir, '.bayt')), Deno.errors.NotFound)
 })
 
-const sourceDist = Deno.env.get('PGLITE_WORKERD_SOURCE_DIST')?.trim() ?? ''
+const sourceDist = Deno.env.get('MECHA_PGLITE_SOURCE_DIST')?.trim() ?? ''
 if (sourceDist) {
   Deno.test('pulled dist matches source build', async () => {
     const distDir = new URL('../dist', import.meta.url).pathname

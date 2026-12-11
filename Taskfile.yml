@@ -174,7 +174,7 @@ tasks:
     desc: "compute CDC delivery and replay through Redis and Redpanda Connect"
     dir: services/compute
     cmds:
-      - mise x -- deno test --frozen --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-run events.integration.ts
+      - mise x -- deno test --frozen --allow-ffi --allow-read --allow-write --allow-net --allow-env --allow-run --allow-sys=homedir events.integration.ts
 
   test:ticker:
     desc: "ticker unit tests (pure: no clock, no network)"

@@ -83,14 +83,14 @@ jobs:
 
   # The service images an app takes by name rather than building them: one leg
   # per image target, pushed with the version on a tag. Each prints its pin line for
-  # published.cue, committed after the release. The list is #Images there.
+  # published.cue, committed after the release. The list is #Images and #EventsImages there.
   images:
     needs: mail-contract
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
-        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite-workerd, duckdb-workerd]
+        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite-workerd, duckdb-workerd, lake]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

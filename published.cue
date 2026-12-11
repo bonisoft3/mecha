@@ -1,16 +1,21 @@
 package cluster
 
-import "strings"
+import (
+	"list"
+	"strings"
+)
 
 // The service images mecha builds, by service. Its release builds and pushes
-// each (cd.yml's matrix lists the same) and prints each one's pin. A consumer
+// each (cd.yml's matrix lists these, then #EventsImages) and prints each one's pin. A consumer
 // pins what it builds on: pronto holds the pins (clusters/mecha.cue), checked
 // against #Published.
 #Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite-workerd", "duckdb-workerd"]
 
 // The images only a cluster that keeps events runs (#Cluster.state.events),
 // built from mecha's sources; a consumer names them for such a cluster alone,
-// so every other app's build is what it was before they existed.
+// so every other app's build is what it was before they existed. A release
+// builds and pushes each and prints its pin, as for #Images; #Published may
+// hold it, and no cluster requires it.
 #EventsImages: ["lake"]
 
 // Those built from mecha's sources, which a consumer that builds them from a
@@ -42,9 +47,11 @@ import "strings"
 // compose service and fragment an app builds from in the monorepo follow from
 // the key (libraries_mecha-<service>-image).
 #Pin: =~"^bonitao/mecha-[a-z0-9-]+:[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?@sha256:[0-9a-f]{64}$"
+// Every image a release pushes: the core set and the events set.
+_publishable: list.Concat([#Images, #EventsImages])
 #Published: {
-	[!~"^(\(strings.Join(#Images, "|")))$"]~(K,_): error("\(K): field not allowed")
-	for s in #Images {(s)?: #Pin & strings.HasPrefix("bonitao/mecha-\(s):")}
+	[!~"^(\(strings.Join(_publishable, "|")))$"]~(K,_): error("\(K): field not allowed")
+	for s in _publishable {(s)?: #Pin & strings.HasPrefix("bonitao/mecha-\(s):")}
 }
 
 // The published pglite-workerd image that packages/pglite-workerd's `build`

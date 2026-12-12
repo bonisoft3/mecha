@@ -1,6 +1,7 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
 import { workerdFactory } from "./workerd.ts";
 import { ForkableDatabase } from "./snapshot.ts";
+import { installEngines } from "../mecha-edge/src/machines.ts";
 
 Deno.test("production pgl_step bindings survive a database fork and failures roll back SQL", async () => {
 	const create = await workerdFactory(
@@ -46,6 +47,31 @@ Deno.test("production pgl_step bindings survive a database fork and failures rol
 		} finally {
 			await child.close();
 		}
+	} finally {
+		await db.close();
+	}
+});
+
+// A guard that calls a database function reached none on PGlite, where plv8's
+// engine is fenced out, and the proof counted the arrow as an execution failure.
+Deno.test("a database function answers under its plv8 name, apart from a machine of the same name", async () => {
+	const create = await workerdFactory(
+		new URL("../mecha-pglite/dist/", import.meta.url),
+		{ permits: () => ({ from: "machine" }) },
+		{ permits: (input) => ({ from: "function", input }) },
+	);
+	const db = await ForkableDatabase.create({}, create);
+	try {
+		await db.use(async (d) => {
+			await d.exec("CREATE SCHEMA pronto_functions");
+			await installEngines(d, {}, ["permits"]);
+		});
+		assertEquals(
+			(await db.use((d) =>
+				d.query("SELECT pronto_functions.permits($1) AS answer", ['{"actor":1}'])
+			)).rows,
+			[{ answer: { from: "function", input: { actor: 1 } } }],
+		);
 	} finally {
 		await db.close();
 	}

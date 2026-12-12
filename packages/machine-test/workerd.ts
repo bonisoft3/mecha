@@ -7,6 +7,7 @@ import type { DatabaseFactory } from "./snapshot.ts";
 export async function workerdFactory(
 	directory: URL,
 	machines: Record<string, (input: unknown) => unknown>,
+	functions: Record<string, (input: unknown) => unknown> = {},
 ): Promise<DatabaseFactory> {
 	const { PGlite } = await import(new URL("index.js", directory).href);
 	const [pgliteWasmModule, initdbWasmModule, data, icu] = await Promise.all([
@@ -28,11 +29,11 @@ export async function workerdFactory(
 			icuDataDir: new Blob([icu]),
 			initialMemory: 16 * 1024 * 1024,
 		});
-		db.Module.pglStep = hostStep(
+		const steps = (table: Record<string, (input: unknown) => unknown>) =>
 			Object.fromEntries(
-				Object.entries(machines).map(([name, execute]) => [name, { execute }]),
-			),
-		);
+				Object.entries(table).map(([name, execute]) => [name, { execute }]),
+			);
+		db.Module.pglStep = hostStep(steps(machines), steps(functions));
 		await db.exec("SET TIME ZONE 'UTC'");
 		await loadIncrementalViews(db);
 		return db;

@@ -80,6 +80,23 @@ export async function checkSqlApp(
 			);
 		}
 	}
+	// The app's database functions, which a guard or a trigger may call: plv8
+	// runs them natively, and PGlite reaches the same modules through its host.
+	const functions: Record<string, (input: unknown) => unknown> = {};
+	if (!options.native) {
+		let declared: Record<string, { source: string; fuel: number }> = {};
+		try {
+			declared = JSON.parse(await Deno.readTextFile(`${app}/.pronto/functions.json`));
+		} catch (error) {
+			if (!(error instanceof Deno.errors.NotFound)) throw error;
+		}
+		const { functionExecutor } = await import(
+			pathToFileURL(resolve(omnishell, "test/function-local.ts")).href
+		);
+		for (const [name, { source, fuel }] of Object.entries(declared)) {
+			functions[name] = await functionExecutor(source, fuel);
+		}
+	}
 	const { releaseScripts, clusterSteps } = await import(
 		pathToFileURL(resolve(pronto, "bundle/edge-scripts.ts")).href
 	);
@@ -119,6 +136,7 @@ export async function checkSqlApp(
 		const factory = await workerdFactory(
 			await mechaPglite(`${app}/.pronto/development`),
 			machines,
+			functions,
 		);
 		pglite = await ForkableDatabase.create({}, factory);
 		db = pglite;
@@ -154,7 +172,18 @@ export async function checkSqlApp(
 			}
 			// The coverage check installs over the schemas the migrations built and
 			// states no protocol: the engine it checks is the migration's own.
-			if (pglite) await pglite.use((d) => installEngines(d, Object.fromEntries(presentNames.map((name) => [name, {}]))));
+			if (pglite) {
+				const held = await db.use((d) =>
+					d.query("SELECT 1 FROM pg_namespace WHERE nspname='pronto_functions'")
+				);
+				await pglite.use((d) =>
+					installEngines(
+						d,
+						Object.fromEntries(presentNames.map((name) => [name, {}])),
+						held.rows.length ? Object.keys(functions) : [],
+					)
+				);
+			}
 		}
 		// Both hosts execute the emitted reducer against the migrated protocol.
 		// Native runs the emitted engines.sql as migrate does and verifies the

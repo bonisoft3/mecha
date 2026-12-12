@@ -23,14 +23,14 @@ package mecha
 import (
 	"list"
 
-	bayt "bonisoft.org/plugins/bayt/core:bayt"
-	apt "bonisoft.org/plugins/bayt/distros/apt"
-	deno "bonisoft.org/plugins/bayt/stacks/deno"
-	mise "bonisoft.org/plugins/bayt/stacks/mise"
-	sayt "bonisoft.org/plugins/bayt/stacks/sayt"
-	cluster "bonisoft.org/libraries/mecha:cluster"
-	activepieces "bonisoft.org/libraries/mecha/services/activepieces:activepieces"
-	pljs "bonisoft.org/libraries/mecha/services/database/pljs"
+	bayt "github.com/bonisoft3/bayt/core:bayt"
+	apt "github.com/bonisoft3/bayt/distros/apt"
+	deno "github.com/bonisoft3/bayt/stacks/deno"
+	mise "github.com/bonisoft3/bayt/stacks/mise"
+	sayt "github.com/bonisoft3/bayt/stacks/sayt"
+	cluster "github.com/bonisoft3/mecha:cluster"
+	activepieces "github.com/bonisoft3/mecha/services/activepieces:activepieces"
+	pljs "github.com/bonisoft3/mecha/services/database/pljs"
 )
 
 _postgres: cluster.#PostgresImage

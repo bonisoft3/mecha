@@ -7,8 +7,8 @@ import (
 	"path"
 	"strings"
 
-	bayt "bonisoft.org/plugins/bayt/core:bayt"
-	deno "bonisoft.org/plugins/bayt/stacks/deno"
+	bayt "github.com/bonisoft3/bayt/core:bayt"
+	deno "github.com/bonisoft3/bayt/stacks/deno"
 )
 
 // How long an isolate's call may run, from when its module takes it up,

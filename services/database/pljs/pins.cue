@@ -5,7 +5,7 @@ package pljs
 
 import (
 	"strings"
-	ivm "bonisoft.org/libraries/mecha/packages/incremental-views:incremental_views"
+	ivm "github.com/bonisoft3/mecha/packages/incremental-views:incremental_views"
 )
 
 #Version: "1.0.5"

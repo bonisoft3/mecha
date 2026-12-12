@@ -313,8 +313,8 @@ Deno.test("the generated migration Dockerfile preserves large SQL exactly", asyn
   try {
     await Deno.writeTextFile(`${dir}/bayt.cue`, `package fixture
 import (
-  bayt "bonisoft.org/plugins/bayt/core:bayt"
-  cluster "bonisoft.org/libraries/mecha:cluster"
+  bayt "github.com/bonisoft3/bayt/core:bayt"
+  cluster "github.com/bonisoft3/mecha:cluster"
 )
 _payload: ${JSON.stringify(sql)}
 _cluster: cluster.#Cluster & {

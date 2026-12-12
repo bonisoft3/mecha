@@ -102,6 +102,8 @@ export type Coverage = {
 	seed?: string;
 	declared: string[];
 	covered: string[];
+	/** Arrows an authored event case was the first to cover. */
+	authored?: string[];
 	gaps: { arrow: string; reason: string }[];
 	failures: { trace: Recorded[]; stimulus: Stimulus; error: string }[];
 	cases: TestCase[];
@@ -181,6 +183,55 @@ export function reducerGraph(
 // search, not a claim that opaque cross-field preconditions are satisfied.
 // Under a stream, draws inside the shape's bounds follow them up to the limit:
 // the boundary table is always present, so a seed only adds.
+/** Why a value is outside a shape, or nothing when it is inside. */
+export function outside(shape: Shape, value: unknown, at = "payload"): string | undefined {
+	switch (shape.type) {
+		case "boolean":
+			return typeof value === "boolean" ? undefined : `${at} is not a boolean`;
+		case "integer":
+			return Number.isSafeInteger(value) && (value as number) >= shape.min &&
+					(value as number) <= shape.max
+				? undefined
+				: `${at} is not an integer in ${shape.min}..${shape.max}`;
+		case "string": {
+			if (typeof value !== "string") return `${at} is not a string`;
+			if (value.length < (shape.minLength ?? 0) || value.length > shape.maxLength) {
+				return `${at} has length ${value.length}, outside ${shape.minLength ?? 0}..${shape.maxLength}`;
+			}
+			if (shape.values && !shape.values.includes(value)) return `${at} is none of ${JSON.stringify(shape.values)}`;
+			if (shape.pattern && !new RegExp(shape.pattern).test(value)) return `${at} does not match ${shape.pattern}`;
+			return undefined;
+		}
+		case "array": {
+			if (!Array.isArray(value)) return `${at} is not an array`;
+			if (value.length < (shape.minItems ?? 0) || value.length > shape.maxItems) {
+				return `${at} has ${value.length} items, outside ${shape.minItems ?? 0}..${shape.maxItems}`;
+			}
+			for (const [i, item] of value.entries()) {
+				const reason = outside(shape.items, item, `${at}[${i}]`);
+				if (reason) return reason;
+			}
+			return undefined;
+		}
+		case "object": {
+			if (value === null || typeof value !== "object" || Array.isArray(value)) return `${at} is not an object`;
+			const record = value as Record<string, unknown>;
+			for (const name of Object.keys(record)) {
+				if (!Object.hasOwn(shape.fields, name)) return `${at}.${name} is not a declared field`;
+			}
+			for (const [name, field] of Object.entries(shape.fields)) {
+				if (!Object.hasOwn(record, name)) return `${at}.${name} is missing`;
+				const reason = outside(field, record[name], `${at}.${name}`);
+				if (reason) return reason;
+			}
+			return undefined;
+		}
+	}
+}
+
+/** An event type to the payloads its author wants tried: the `events` option of xstate/graph. */
+export type EventCases = Record<string, unknown[]>;
+
 export function witnesses(shape: Shape, limit = 16, stream?: Stream): unknown[] {
 	const fixed = boundaries(shape, limit);
 	if (!stream || fixed.length >= limit) return fixed;
@@ -331,9 +382,18 @@ function route(
 export async function coverReducer(
 	spec: Reducer,
 	root: MachineSession,
-	options: { code: string; actors?: string[]; budget?: number; seed?: string },
+	options: { code: string; actors?: string[]; budget?: number; seed?: string; cases?: EventCases },
 ): Promise<Coverage> {
 	const graph = reducerGraph(spec);
+	for (const [event, payloads] of Object.entries(options.cases ?? {})) {
+		const declared = spec.events[event];
+		if (!declared) throw new Error(`${spec.name}: cases name undeclared event ${event}`);
+		for (const [i, payload] of payloads.entries()) {
+			const reason = outside(declared.payload, payload, `${spec.name}.cases.${event}[${i}]`);
+			if (reason) throw new Error(reason);
+		}
+	}
+	const authored = new Set<string>();
 	const stream = (purpose: string, ...identity: string[]) =>
 		options.seed === undefined ? undefined : deriveStream(options.seed, purpose, spec.name, ...identity);
 	const report: Coverage = {
@@ -390,6 +450,7 @@ export async function coverReducer(
 		}
 		const before = await session.observe();
 		const inputs: Stimulus[] = [];
+		const written = options.cases?.[arrow.key] ?? [];
 		if (arrow.key.startsWith("after:")) {
 			const event = `xstate.after.${arrow.key.slice(6)}.${arrow.state}`;
 			if (
@@ -403,7 +464,9 @@ export async function coverReducer(
 			const actors = event.tier === "omnishell"
 				? options.actors ?? [undefined]
 				: [undefined];
-			for (const payload of witnesses(event.payload, 16, stream("witness", arrow.key, String(report.attempts)))) {
+			const drawn = witnesses(event.payload, 16, stream("witness", arrow.key, String(report.attempts)));
+			const tried = new Set(written.map((payload) => JSON.stringify(payload)));
+			for (const payload of [...written, ...drawn.filter((payload) => !tried.has(JSON.stringify(payload)))]) {
 				for (const actor of actors) {
 					inputs.push({
 						kind: "event",
@@ -439,6 +502,7 @@ export async function coverReducer(
 					if (!report.declared.includes(id)) {
 						throw new Error(`host traced undeclared arrow ${id}`);
 					}
+					if (!covered.has(id) && input.kind === "event" && written.includes(input.payload)) authored.add(id);
 					covered.add(id);
 				}
 				if (
@@ -517,6 +581,7 @@ export async function coverReducer(
 		await session.close();
 	}
 	report.covered = [...covered].sort();
+	if (options.cases) report.authored = [...authored].sort();
 	for (const id of report.declared) {
 		if (!covered.has(id)) {
 			report.gaps.push({

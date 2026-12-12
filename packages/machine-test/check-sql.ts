@@ -29,12 +29,23 @@ export type SqlAppReport = {
 // A migration released before the emitter fenced its plv8 definitions keeps
 // the bytes a live database ran. PGlite has no plv8, and the proof installs its
 // own engines over the migrated schemas, so it replays without them.
+// What goes with them goes too: the extension they are written in, and a
+// grant on a function that is no longer there.
 const PLV8_FUNCTION =
-	/^CREATE (?:OR REPLACE )?FUNCTION [^;]*?\bLANGUAGE plv8 AS (\$\w*\$)[\s\S]*?\1;[ \t]*(?:\r?\n|$)/gm;
+	/^CREATE (?:OR REPLACE )?FUNCTION (\S+?)\([^;]*?\bLANGUAGE plv8\b[^;$]*?\bAS (\$\w*\$)[\s\S]*?\2;[ \t]*(?:\r?\n|$)/gm;
+const PLV8_EXTENSION =
+	/^CREATE EXTENSION (?:IF NOT EXISTS )?plv8\b[^;]*;[ \t]*(?:\r?\n|$)/gm;
+const FUNCTION_GRANT =
+	/^(?:REVOKE|GRANT)\b[^;]*?\bON FUNCTION (\S+?)\([^;]*;[ \t]*(?:\r?\n|$)/gm;
 
 /** The SQL the PGlite proof replays: the browser tier without plv8 functions. */
-export const pgliteReplay = (sql: string) =>
-	browserTier(sql).replace(PLV8_FUNCTION, "");
+export const pgliteReplay = (sql: string) => {
+	const dropped = new Set<string>();
+	return browserTier(sql)
+		.replace(PLV8_FUNCTION, (_all, name: string) => (dropped.add(name), ""))
+		.replace(PLV8_EXTENSION, "")
+		.replace(FUNCTION_GRANT, (all, name: string) => dropped.has(name) ? "" : all);
+};
 
 export async function checkSqlApp(
 	app: string,

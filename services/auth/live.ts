@@ -98,6 +98,10 @@ function longPoll(params: Map<string, string[]>): boolean {
   return true;
 }
 
+/** An error's words, its causes' after them. */
+const why = (error: unknown): string =>
+  error instanceof Error ? `${error.name}: ${error.message}${error.cause === undefined ? "" : `: ${why(error.cause)}`}` : String(error);
+
 export function liveHandler(opts: LiveOptions): (req: Request) => Promise<Response> {
   const fetcher = opts.fetcher ?? fetch;
   const lingerMs = opts.lingerMs ?? LINGER_MS;
@@ -202,8 +206,9 @@ export function liveHandler(opts: LiveOptions): (req: Request) => Promise<Respon
       } catch (error) {
         if (signal.aborted) return null;
         // Raised anew: the error names the address it failed at, secret and
-        // all, and whoever catches this one writes it down.
-        throw new Error(`Electric could not be reached (${error instanceof Error ? error.name : "error"})`);
+        // all, and whoever catches this one writes it down. Its words are
+        // kept, the address is not.
+        throw new Error(`Electric could not be reached (${why(error).replaceAll(opts.secret, "…").replace(/\bhttps?:\/\/[^\s)]+/g, "…")})`);
       }
       if (signal.aborted) {
         await res.body?.cancel();

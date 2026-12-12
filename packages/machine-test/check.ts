@@ -44,6 +44,7 @@ export async function checkApp(
 				{
 					roots: roots[name],
 					seed,
+					cases: inputs.reducerCases?.[name],
 					corpus: corpus.filter((entry) =>
 						entry.machine === name && entry.initial.environment === undefined
 					),

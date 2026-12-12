@@ -123,12 +123,14 @@ Deno.test("reads no further than a batch's bound", async () => {
 });
 
 // Deno's fetch error carries the address it failed at, and whoever catches
-// what this raises writes it down.
-Deno.test("an unreachable Electric fails the request without naming its address", async () => {
-  const fetcher = (() => Promise.reject(new TypeError("error sending request for url (http://electric:3000/v1/shape?secret=s3)"))) as typeof fetch;
+// what this raises writes it down. It says why all the same: with only the
+// error's name kept, a stream the host tier's Electric refused could not be
+// told from an Electric that was down.
+Deno.test("an unreachable Electric fails the request, saying why without naming its address", async () => {
+  const fetcher = (() => Promise.reject(new TypeError("error sending request for url (http://electric:3000/v1/shape?secret=s3)", { cause: new Error("stream error received: refused stream") }))) as typeof fetch;
   const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher, lingerMs: 0 });
-  const error = await assertRejects(() => live(ask([{ id: "1", query: "table=note&where=a&offset=0_0&handle=h&live=true", authorization: "" }])), Error, "Electric could not be reached (TypeError)");
-  assertEquals([error.message.includes("s3"), error.cause], [false, undefined]);
+  const error = await assertRejects(() => live(ask([{ id: "1", query: "table=note&where=a&offset=0_0&handle=h&live=true", authorization: "" }])), Error, "Electric could not be reached (TypeError: error sending request for url (…): Error: stream error received: refused stream)");
+  assertEquals([error.message.includes("s3"), error.message.includes("electric:3000"), error.cause], [false, false, undefined]);
 });
 
 // Passed on as the poll's own refusal, a secret this service holds wrong

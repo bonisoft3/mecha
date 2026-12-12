@@ -1,6 +1,7 @@
 import {
 	type Coverage,
 	coverReducer,
+	type EventCases,
 	type Reducer,
 	reducerGraph,
 	runMatchingCorpusCases,
@@ -65,6 +66,7 @@ export async function coverAppReducer(
 		budget?: number;
 		seed?: string;
 		corpus?: readonly TestCase[];
+		cases?: EventCases;
 	} = {},
 ): Promise<MachineCoverage> {
 	const declared = reducerGraph(spec).arrows.map((arrow) =>
@@ -121,6 +123,7 @@ export async function coverAppReducer(
 				actors: witness.seats,
 				budget: options.budget,
 				seed: options.seed,
+				cases: options.cases,
 			});
 			await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, artifact.engine.sha256);
 			result.roots.push({ witness, coverage });

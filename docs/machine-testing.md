@@ -14,7 +14,10 @@ named for the chart, the event and the attempt; the tour's cost and the arrows
 it covers do not depend on the seed, and a generated case records the seed that
 drew it. A guarded timer branch
 is an obligation of its own; delivering the event credits only the selected
-branch. Terminal paths reset to an initial snapshot. `check.ts` runs reducers in
+branch. An application states payloads per event under a reducer's `cases`,
+the `events` option of `xstate/graph`; the tour tries them before any it
+draws, refuses one outside its event's shape, and reports the arrows they were
+first to cover as `authored`. Terminal paths reset to an initial snapshot. `check.ts` runs reducers in
 the metered SES runner. `check-sql.ts` applies generated migrations and pgroll
 scripts, executes commands as `app_user`, and delivers timers through
 `machine_timer_tick`.

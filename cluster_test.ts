@@ -773,7 +773,7 @@ Deno.test("materialized migrations keep engine payloads out of the build request
   const got = await lowered(state, "targets.migrate");
   assert.equal(got.ok, true, got.stderr);
   assert.deepEqual(got.value.srcs.globs, ["services/database/pgroll/01_engine.json"]);
-  assert.deepEqual(got.value.dockerfile.copy, [{ srcs: ["services/database/pgroll/01_engine.json"], dst: "/pgroll/01_engine.json" }]);
+  assert.deepEqual(got.value.dockerfile.copy, [{ srcs: ["services/database/pgroll/01_engine.json"], dst: "/pgroll/" }]);
   assert.deepEqual(got.value.dockerfile.epilogue, []);
   assert.ok(JSON.stringify(got.value).length < 4096);
 

@@ -1,6 +1,6 @@
 package cluster
 
-import bayt "github.com/bonisoft3/bayt/core:bayt"
+import bayt "bonisoft.org/plugins/bayt/core:bayt"
 
 #ActivepiecesContainer: {
 	let A = self

@@ -49,8 +49,8 @@ import "strings"
 
 // The published PGlite build that packages/mecha-pglite's `build` verb and
 // pronto's releases pull by digest.
-#MechaPglite: #Pin & strings.HasPrefix("bonitao/mecha-pglite:") & "bonitao/mecha-pglite:0.55.0@sha256:1208c752c59b4e339a9300bfe8679f1993eaa25e47a02b053faa0e52af5ccb0b"
+#MechaPglite: #Pin & strings.HasPrefix("bonitao/mecha-pglite:") & "bonitao/mecha-pglite:0.56.0@sha256:7990375df2b7a98d3ccc7f5b1f393aad58d185119daba1ccc271a461f8354f9c"
 
 // The published duckdb-workerd image that packages/duckdb-workerd's `build`
 // verb and pronto's edge compute bundler pull by digest.
-#DuckdbWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-duckdb-workerd:") & "bonitao/mecha-duckdb-workerd:0.55.0@sha256:ed15ce1a22d31c54ce2e865a67a53647b10c5b2672eb23eff5a3fc0a69e639af"
+#DuckdbWorkerd: #Pin & strings.HasPrefix("bonitao/mecha-duckdb-workerd:") & "bonitao/mecha-duckdb-workerd:0.56.0@sha256:ed15ce1a22d31c54ce2e865a67a53647b10c5b2672eb23eff5a3fc0a69e639af"

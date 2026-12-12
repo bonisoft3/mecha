@@ -6,10 +6,10 @@ package mecha_pglite
 import (
 	"strings"
 
-	bayt "github.com/bonisoft3/bayt/core:bayt"
-	Pnpm "github.com/bonisoft3/bayt/stacks/pnpm"
-	cluster "github.com/bonisoft3/mecha:cluster"
-	ivm "github.com/bonisoft3/mecha/packages/incremental-views:incremental_views"
+	bayt "bonisoft.org/plugins/bayt/core:bayt"
+	Pnpm "bonisoft.org/plugins/bayt/stacks/pnpm"
+	cluster "bonisoft.org/libraries/mecha:cluster"
+	ivm "bonisoft.org/libraries/mecha/packages/incremental-views:incremental_views"
 )
 
 

@@ -26,9 +26,9 @@ import (
 	"regexp"
 	"strings"
 
-	bayt "github.com/bonisoft3/bayt/core:bayt"
-	deno "github.com/bonisoft3/bayt/stacks/deno"
-	grammar "github.com/bonisoft3/mecha/pgroll"
+	bayt "bonisoft.org/plugins/bayt/core:bayt"
+	deno "bonisoft.org/plugins/bayt/stacks/deno"
+	grammar "bonisoft.org/libraries/mecha/pgroll"
 )
 
 _electricPatch: _ @embed(file="services/electric/patch.exs", type=text)

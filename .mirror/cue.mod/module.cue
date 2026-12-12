@@ -3,7 +3,7 @@
 // cue.mod/module.cue. The monorepo itself has no cue.mod here —
 // in-monorepo CUE imports resolve against the root cue.mod
 // (bonisoft.org). Copybara rewrites import paths from
-// github.com/bonisoft3/mecha → github.com/bonisoft3/mecha during
+// bonisoft.org/libraries/mecha → github.com/bonisoft3/mecha during
 // sync so the mirror is a self-contained CUE module.
 module: "github.com/bonisoft3/mecha@v0"
 

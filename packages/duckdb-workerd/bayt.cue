@@ -4,9 +4,9 @@
 package duckdb_workerd
 
 import (
-	bayt "github.com/bonisoft3/bayt/core:bayt"
-	Deno "github.com/bonisoft3/bayt/stacks/deno"
-	cluster "github.com/bonisoft3/mecha:cluster"
+	bayt "bonisoft.org/plugins/bayt/core:bayt"
+	Deno "bonisoft.org/plugins/bayt/stacks/deno"
+	cluster "bonisoft.org/libraries/mecha:cluster"
 )
 
 _published: cluster.#DuckdbWorkerd

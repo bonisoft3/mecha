@@ -76,6 +76,7 @@
           "services/database/role_passwords.sh"
         ],
         "dst": "/usr/share/mecha/initdb/899_role_passwords.sh",
+        "chmod": "644",
         "link": true,
         "parents": false,
         "exclude": []

@@ -1,4 +1,5 @@
 import { join } from 'node:path'
+import { fileURLToPath } from 'node:url'
 
 /** A build-local engine link preserves one patched DB across npm consumers. */
 export async function clientEngineConfig(work: string, map: { imports: Record<string, string>; scopes?: Record<string, Record<string, string>> }): Promise<string> {
@@ -10,7 +11,7 @@ export async function clientEngineConfig(work: string, map: { imports: Record<st
   }
   const installed = await new Deno.Command(Deno.execPath(), {
     args: [
-      'run', '-A', '--no-config', '--node-modules-dir=none', '--lock', new URL('installer.lock', source).pathname, '--frozen',
+      'run', '-A', '--no-config', '--node-modules-dir=none', '--lock', fileURLToPath(new URL('installer.lock', source)), '--frozen',
       'npm:pnpm@10.32.1', 'install', '--frozen-lockfile', '--ignore-scripts',
     ],
     cwd: runtime,

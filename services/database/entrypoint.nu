@@ -7,6 +7,9 @@
 use std/util null-device
 
 def main --wrapped [initdb: string, ...args: string] {
+	# The initdb SQL is UTF-8; psql on Windows would read it in the console's
+	# code page.
+	$env.PGCLIENTENCODING = "UTF8"
 	let os = (match $nu.os-info.name { "macos" => "macos", "windows" => "windows", _ => "linux" })
 	let pg_bin = (which postgres | first | get path | path dirname)
 	let pg_ctl = ($pg_bin | path join "pg_ctl")

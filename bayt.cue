@@ -209,7 +209,10 @@ _mecha: bayt.#project & _where & {
 					{srcs: ["services/durex/graphile.sql"], dst: "\(cluster.#StagedDir)/\(cluster.#GraphileMigration)"},
 					{srcs: ["services/airlock/airlock.sql"], dst: "\(cluster.#StagedDir)/\(cluster.#AirlockMigration)"},
 					{srcs: ["services/airlock/job_key.sql"], dst: "\(cluster.#StagedDir)/\(cluster.#JobKeyMigration)"},
-					{srcs: ["services/database/role_passwords.sh"], dst: "\(cluster.#StagedDir)/\(cluster.#RolePasswordsStep)"},
+					// 644: postgres sources a non-executable initdb step, which is
+					// what gives it docker_process_sql; a Windows build context marks
+					// every file executable.
+					{srcs: ["services/database/role_passwords.sh"], dst: "\(cluster.#StagedDir)/\(cluster.#RolePasswordsStep)", chmod: "644"},
 					{from: {name: _pgroll}, srcs: ["/usr/bin/pgroll"], dst: "/usr/local/bin/pgroll"},
 					{srcs: ["services/migrate/migrate.sh"], dst: "/migrate.sh", chmod: "755"},
 					{srcs: ["services/migrate/pgroll-history.sql"], dst: "/pgroll-history.sql"},

@@ -1,4 +1,4 @@
-import { startNative } from "./native.ts";
+import { attachNative } from "./native.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { readCorpus } from "./cases.ts";
 import { installEngines } from "../mecha-edge/src/machines.ts";
@@ -126,10 +126,11 @@ export async function checkSqlApp(
 		pglite: ForkableDatabase | undefined,
 		close: () => Promise<void>;
 	if (options.native) {
-		const cluster = JSON.parse(
-			await Deno.readTextFile(`${app}/.pronto/cluster.json`),
-		);
-		const host = await startNative(cluster.database);
+		// The cluster's own server, where the check runs beside it: a container
+		// on its network, or the host's PostgreSQL.
+		const url = Deno.env.get("DATABASE_URL");
+		if (!url) throw new Error("--native needs DATABASE_URL, the cluster's PostgreSQL");
+		const host = await attachNative(url);
 		db = host.database;
 		close = host.close;
 	} else {

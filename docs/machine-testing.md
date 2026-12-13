@@ -35,7 +35,8 @@ By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no
 pre-seeded instances exist and records SQL-host observations (while still
 exploring row machines directly against SQL). With `--native --replay <report.json>`,
-`check-sql.ts` starts the application's digest-pinned PostgreSQL image, installs the
+`check-sql.ts` attaches to the PostgreSQL at `DATABASE_URL`, makes databases of
+its own there, installs the
 digest-checked emitted engine SQL, and replays the minimal arrow-covering and
 distinct rejection witnesses (`selectReplayCases`) against native PostgreSQL/PLV8.
 Retained-engine upgrade parity and multi-connection isolation are separate tests.
@@ -252,7 +253,10 @@ deno run --config libraries/mecha/packages/machine-test/deno.json \
 ```
 
 Add `--native` (optionally `--native --replay .pronto/development/mecha-sql-coverage.json`)
-with Docker and loopback-network permissions for native PostgreSQL. Missing
+with `DATABASE_URL` naming a PostgreSQL that has the `plv8` language, as its
+superuser, and network permission to reach it; a Pronto app runs it as the
+`mecha-native` build check, beside its cluster on either route and without
+`--replay`, so it depends on no other check's report. Missing
 roots, tracing, runtime capabilities, or required coverage fail; they never become
 an empty passing report.
 

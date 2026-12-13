@@ -225,3 +225,26 @@ export async function startNative(
 		},
 	};
 }
+
+/** A PostgreSQL server already running, as its superuser: the proof makes and
+ * drops its own databases there and leaves the server's alone. Roles are the
+ * server's, so the app's migrations meet the ones it already holds. */
+export async function attachNative(
+	url: string,
+): Promise<{ database: NativeDatabase; close(): Promise<void> }> {
+	const at = new URL(url);
+	if (at.protocol !== "postgres:" && at.protocol !== "postgresql:") {
+		throw new Error("native database address must be a postgres URL");
+	}
+	if (at.search !== "") {
+		throw new Error("native database address carries connection options, which the proof does not pass on");
+	}
+	const database = await NativeDatabase.create({
+		host: at.hostname,
+		port: Number(at.port || 5432),
+		user: decodeURIComponent(at.username),
+		password: decodeURIComponent(at.password),
+		options: "-c timezone=UTC",
+	});
+	return { database, close: () => database.close() };
+}

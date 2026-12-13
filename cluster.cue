@@ -453,8 +453,10 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 
 // The port mecha's AI gateway (services/airlock/tsbifrost.ts) serves its daprd on.
 #TsBifrostPort: 8090
+
 // The keys tsbifrost calls its providers with.
 #AiProviderKeys: ["GEMINI_API_KEY", "GOOGLE_API_KEY", "OPENAI_API_KEY"]
+
 // The host's models, a developer's machine's settings (services/airlock/ai-models.ts).
 #AiHostModels: ["AI_HOST_TEXT_CHEAP", "AI_HOST_TEXT_HEAVY", "AI_HOST_IMAGE_CHEAP", "AI_HOST_IMAGE_HEAVY"]
 
@@ -524,6 +526,7 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 	// (services/airlock/read.ts).
 	read: *false | bool
 	if !read {handler: *"effects/\(E.name).js" | string}
+
 	// The environment variables whose values the handler is handed.
 	secrets?: [...=~#SecretName & !~#ReservedSecretName]
 	// Its handler is also handed a value a reader typed, which the airlock
@@ -951,7 +954,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 	// The secrets, each matched like the fields above. Read from the
 	// declaration, so a refused name fails the export instead of silently
 	// leaving the airlock without it.
-	_secrets: [for e in X.state.effects if e.secrets != _|_ if e.deployed for s in e.secrets {[if regexp.Match(#SecretName, s) if !regexp.Match(#ReservedSecretName, s) {s}][0]}]
+	_secrets:          [for e in X.state.effects if e.secrets != _|_ if e.deployed for s in e.secrets {[if regexp.Match(#SecretName, s) if !regexp.Match(#ReservedSecretName, s) {s}][0]}]
 	_simulatorSecrets: {for e in X.state.effects if e.secrets != _|_ if e.simulator != _|_ for s in e.secrets {(s): true}}
 	_onComplete: {
 		in:  string
@@ -992,6 +995,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 
 	// The lake writer's, which it reads as PGPASSWORD and never in a URI.
 	let lakePassword = "${LAKE_PASSWORD:-\(_devLakePassword)}"
+
 	// Rill's, as the lake reader, the same way.
 	let lakeReaderPassword = "${LAKE_READER_PASSWORD:-\(_devLakeReaderPassword)}"
 
@@ -1265,9 +1269,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						env: {
 							// Not postgres: PostgREST applies a token role's settings (its
 							// statement_timeout among them) only to roles granted to its login.
-							PGRST_DB_URI:               ["postgres://authenticator:\(authenticatorPassword)@", {peer: "database", port: "pg"}, "/${POSTGRES_DB:-\(X.meta.app)}"]
-							PGRST_DB_SCHEMA:            "public"
-							PGRST_DB_ANON_ROLE:         "anon"
+							PGRST_DB_URI:                ["postgres://authenticator:\(authenticatorPassword)@", {peer: "database", port: "pg"}, "/${POSTGRES_DB:-\(X.meta.app)}"]
+							PGRST_DB_SCHEMA:             "public"
+							PGRST_DB_ANON_ROLE:          "anon"
 							PGRST_DB_AGGREGATES_ENABLED: "true"
 							// Called once per request, in the request's transaction, after the
 							// role switch: it sets app.scopes, which the tenancy floor reads.
@@ -1327,7 +1331,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							shell: "exec"
 						}
 						env: {
-							DATABASE_URL:              databaseUrlEnv
+							DATABASE_URL: databaseUrlEnv
 							// A page's live polls arrive here as one request and are held
 							// against electric (services/auth/live.ts), each past the same
 							// gate caddy asks, so auth adds the secret caddy adds.
@@ -1364,6 +1368,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// The local stack is the dev deployment.
 							PRONTO_DEPLOYMENT: "dev"
 							for n in X.meta.identityEnv {(n): "${\(n):-}"}
+
 							// Bluesky's entryway and AppView, Bluesky's own unless a
 							// deployment names others.
 							if X.capabilities.signIn.bluesky != _|_ {
@@ -1860,16 +1865,34 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				let _steps = [for c in X.state.computations if c.steps != _|_ {file: "\(c.steps).bundle.js", target: "/app/computations/\(c.name).steps.bundle.js"}]
 				if X.state.duckstreamEngine == "risingwave" {
 					risingwave: bayt.healthcheck.tcp & X._image & {
-						healthcheck: {port: 4566, start_period: "120s"}
+						healthcheck: {
+							port:           4566
+							interval:       "5s"
+							start_interval: "1s"
+							start_period:   "120s"
+						}
 						dockerfile: {
 							from: name: "risingwavelabs/risingwave:v3.1.1@sha256:b869358fa704250d25045d3575145ca59cfb67a558a08fa4f8fd375874c24d63"
+							entrypoint: ["/usr/local/bin/risingwave-entry.sh"]
 							epilogue: [
-								"COPY <<'RWCONFIG' /etc/risingwave/risingwave.toml\n[meta]\nfull_gc_interval_sec = 60\nvacuum_interval_sec = 15\ngc_history_retention_time_sec = 0\nclean_all_foreground_jobs_on_recovery = false\n\n[meta.developer]\nactor_cnt_per_worker_parallelism_soft_limit = 1000\nactor_cnt_per_worker_parallelism_hard_limit = 4000\n\n[streaming]\nin_flight_barrier_nums = 256\n\n[streaming.developer]\nenable_snapshot_backfill = false\n\n[storage]\nshared_buffer_min_batch_flush_size_mb = 32\nRWCONFIG",
-								"ENV RW_SINGLE_NODE_CONFIG_PATH=/etc/risingwave/risingwave.toml",
+								"RUN mkdir -p /root/.risingwave/state_store",
+								"COPY <<'RWENTRY' /usr/local/bin/risingwave-entry.sh\n#!/bin/sh\nset -eu\nmkdir -p /root/.risingwave/state_store\npython3 -c 'import sqlite3; c = sqlite3.connect(\"/root/.risingwave/metadata.db\"); c.execute(\"PRAGMA journal_mode=WAL\"); c.close()'\nexec /risingwave/bin/risingwave \"$@\"\nRWENTRY",
+								"RUN chmod 755 /usr/local/bin/risingwave-entry.sh",
+								"COPY <<'RWCONFIG' /etc/risingwave/risingwave.toml\n[system]\ntime_travel_retention_ms = 0\nmax_concurrent_creating_streaming_jobs = 4\n\n[meta]\ndefault_parallelism = 1\nmax_heartbeat_interval_secs = 300\nmeta_leader_lease_secs = 300\ngc_history_retention_time_sec = 0\nclean_all_foreground_jobs_on_recovery = false\nenable_compaction_group_normalize = false\n\n[meta.compaction_config]\ndisable_auto_group_scheduling = true\n\n[meta.developer]\nactor_cnt_per_worker_parallelism_soft_limit = 2000\nactor_cnt_per_worker_parallelism_hard_limit = 8000\ntime_travel_vacuum_interval_sec = 3600\n\n[streaming]\nin_flight_barrier_nums = 64\nactor_runtime_worker_threads_num = 4\nasync_stack_trace = \"Off\"\n\n[streaming.developer]\nenable_snapshot_backfill = false\n\n[storage]\nshared_buffer_min_batch_flush_size_mb = 32\n\n[storage.object_store.retry]\nread_attempt_timeout_ms = 15000\nstreaming_read_attempt_timeout_ms = 15000\nRWCONFIG",
+								"ENV JAVA_TOOL_OPTIONS=-Xmx512m",
+								"ENV ENABLE_TELEMETRY=false",
 							]
-							cmd: ["single_node"]
+							cmd: [
+								"standalone",
+								"--config-path", "/etc/risingwave/risingwave.toml",
+								"--meta-opts=--listen-addr 127.0.0.1:5690 --advertise-addr 127.0.0.1:5690 --backend sqlite --sql-endpoint /root/.risingwave/metadata.db --state-store hummock+fs:///root/.risingwave/state_store --data-directory hummock_001",
+								"--compute-opts=--listen-addr 127.0.0.1:5688 --meta-address http://127.0.0.1:5690 --total-memory-bytes 1879048192 --role both --parallelism 1",
+								"--frontend-opts=--listen-addr 0.0.0.0:4566 --meta-addr http://127.0.0.1:5690 --frontend-total-memory-bytes 268435456",
+								"--compactor-opts=--listen-addr 127.0.0.1:6660 --meta-address http://127.0.0.1:5690 --compactor-total-memory-bytes 1073741824 --compactor-meta-cache-memory-bytes 67108864 --compaction-worker-threads-number 1",
+							]
 						}
 						compose: {
+							volumes: ["/root/.risingwave"]
 							restart: "on-failure"
 						}
 					}
@@ -2007,7 +2030,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						framing: method: "bytes"
 						// Vector interpolates `$` in its config; `$$` is one.
 						decoding: {codec: "vrl", vrl: source: strings.Replace(X.state.events.vrl, "$", "$$", -1)}
-						headers: ["X-Forwarded-For"]
+						headers:  ["X-Forwarded-For"]
 					}
 					transforms: {
 						// A request without the header shares one key with every other.
@@ -2031,7 +2054,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						method: "post"
 						// A JSON array of the batch's events, as the writer's body
 						// holds it: the seven keys, the throttle's key left behind.
-						encoding: {codec: "json", except_fields: ["client"]}
+						encoding:       {codec: "json", except_fields: ["client"]}
 						payload_prefix: "{\"batch\":"
 						payload_suffix: "}"
 						request: {
@@ -2039,7 +2062,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							retry_max_duration_secs: 30
 							retry_attempts:          20
 						}
-						batch: {max_events: 1000, timeout_secs: 1}
+						batch:  {max_events: 1000, timeout_secs: 1}
 						buffer: {type: "memory", max_events: 10000, when_full: "drop_newest"}
 						healthcheck: uri: "http://lake:\(#LakePort)/health"
 					}
@@ -2059,6 +2082,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						// config, on loopback, where both ports are fixed. Vector
 						// publishes no build for some hosts, where mise installs none.
 						let hostConfig = strings.Replace(strings.Replace(yaml.Marshal(vectorConfig), "0.0.0.0:\(#EventsPort)", "127.0.0.1:\(#EventsPort)", -1), "http://lake:\(#LakePort)", "http://127.0.0.1:\(#LakePort)", -1)
+
 						// Resolved through mise, never PATH: another vector there is unpinned.
 						do:         "let pinned = (^mise which vector | complete); if $pinned.exit_code != 0 { error make {msg: 'mise pins no Vector for this platform, which meta.events needs at /e: launch this app with docker'} }; let vector = ($pinned.stdout | str trim); let cfg = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join $'vector-($nu.pid).yaml'); '\(base64.Encode(null, hostConfig))' | decode base64 | decode utf-8 | save -f $cfg; exec $vector --config $cfg"
 						dockerfile: null
@@ -2333,6 +2357,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				"airlock-mesh": bayt.healthcheck.tcp & X._image & {
 					let names = [for e in X._effects {e.name}]
 					let render = "--no-config --allow-read --allow-env"
+
 					// What the stack sets this daprd itself.
 					let _own = list.Concat([["PRONTO_DEPLOYMENT", "AIRLOCK_ORIGINS", "AIRLOCK_BRIDGES", "TSBIFROST_URL", "BLOBS_S3_URL"], [for b in X._bridges {"BRIDGE_\(strings.ToUpper(strings.Replace(b.name, "-", "_", -1)))_URL"}]])
 					healthcheck: {
@@ -2365,7 +2390,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							for n in X.meta.configEnv if !list.Contains(_own, n) {(n): "${\(n):-}"}
 							PRONTO_DEPLOYMENT: "dev"
 							AIRLOCK_ORIGINS:   strings.Join(X._origins, " ")
-							AIRLOCK_BRIDGES: strings.Join(list.Concat([[for b in X._bridges {b.name}], [if X._aiOn {"tsbifrost"}]]), " ")
+							AIRLOCK_BRIDGES:   strings.Join(list.Concat([[for b in X._bridges {b.name}], [if X._aiOn {"tsbifrost"}]]), " ")
 							if X._aiOn {
 								TSBIFROST_URL: {peer: "tsbifrost", port: "http", prefix: "http://"}
 							}
@@ -2442,6 +2467,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								CF_API_TOKEN:         "${CF_API_TOKEN:-}"
 								for k in #AiProviderKeys {(k): "${\(k):-}"}
 								for k in #AiHostModels {(k): "${\(k):-}"}
+
 								// What the dev deployment's models name of its
 								// environment, as the airlock's daprd is handed its sinks'.
 								let _own = list.Concat([["PRONTO_DEPLOYMENT", "PRONTO_CONFIG", "SAYT_PLATFORM", "TSBIFROST_PORT", "AI_LOCAL_OLLAMA_HOST", "AI_LOCAL_SDCPP_HOST", "CF_ACCOUNT_ID", "CF_API_TOKEN"], #AiProviderKeys, #AiHostModels])
@@ -2452,7 +2478,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						dockerfile: {
 							from:    (_from & {in: X.meta.images.airlock}).out
 							workdir: "/app/airlock"
-							copy: [{srcs: [X.meta.config], dst: "/airlock/config.json"}]
+							copy:    [{srcs: [X.meta.config], dst: "/airlock/config.json"}]
 							preamble: [
 								"COPY <<'TSBIFROST' /app/airlock/tsbifrost.ts\n\(_tsbifrostTs)\nTSBIFROST",
 								"COPY <<'WHITE_BACKGROUND' /app/airlock/white-background.ts\n\(_whiteBackgroundTs)\nWHITE_BACKGROUND",
@@ -2691,12 +2717,12 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// documents run in `scripts`, which the door's policy names as
 		// $PRONTO_RELEASE_SCRIPTS.
 		served?: {
-			ref:     string
-			tree:    string
-			scripts: string
-			inputs: [...#Static]
+			ref:        string
+			tree:       string
+			scripts:    string
+			inputs:     [...#Static]
 			attributes: [...{name: string, value: string, hatch: string}]
-			frames: *[] | [...string]
+			frames:     *[] | [...string]
 		}
 		// The workspace root and the runtime's directory, as paths from the
 		// app dir: the monorepo's unless the app states its own layout.
@@ -2865,6 +2891,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				if t.entrypoint != _|_ {
 					entrypoint: {
 						for ef, ev in t.entrypoint if ef != "after" {(ef): ev}
+
 						// A host process waits on host processes alone.
 						after: {
 							for k, v in _waits if R._local[k].entrypoint != _|_ if (R._local[k].entrypoint.host & false) == _|_ {

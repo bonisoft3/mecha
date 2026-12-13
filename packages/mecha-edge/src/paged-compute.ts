@@ -1,7 +1,7 @@
 import { encodeWasmQueryInput, EXECUTION_BYTES, type ExecutionQueryPage, type WasmQueryInput } from '../../compute-snapshot/src/bounded.ts'
 export { encodeWasmQueryInput, WASM_QUERY_INPUT_BYTES, type WasmQueryInput } from '../../compute-snapshot/src/bounded.ts'
 import { StaticCage, type StaticFactory } from '../../../services/compute/static-cage.ts'
-import { normalizeSelect, projectOutput } from '../../../services/compute/wasm-select.ts'
+import { normalizeSelect, projectOutput, type SelectItem } from '../../../services/compute/wasm-select.ts'
 import { runWasm } from '../../../services/compute/wasi.ts'
 import type { ComputeService } from './compute.ts'
 import type { ComputeCapture } from './compute.ts'
@@ -16,6 +16,7 @@ export interface PagedProgram extends SnapshotProgram {
 }
 
 const WASM_OUTPUT_BYTES = 16 * 1024 * 1024
+const WASM_RAW_OUTPUT_BYTES = 32 * 1024 * 1024
 
 export async function pagedComputeStep(programs: readonly PagedProgram[], queries: ComputeService, capture: ComputeCapture) {
   const program = pagedProgram(programs, capture) as PagedProgram
@@ -54,9 +55,12 @@ export async function pagedComputeStep(programs: readonly PagedProgram[], querie
         if (planned.length === ran.length) break
         for (let i = ran.length; i < jobs.length; i++) {
           const select = normalizeSelect(jobs[i].select)
-          const out = runWasm(program.wasm[jobs[i].wasm], new TextEncoder().encode(strictJson(jobs[i].input)), jobs[i].wasm)
-          if (out.length > WASM_OUTPUT_BYTES) throw new Error('WASM output exceeds byte limit')
-          outputs.push(JSON.parse(projectOutput(new TextDecoder().decode(out), select)))
+          const rawLimit = select ? WASM_RAW_OUTPUT_BYTES : WASM_OUTPUT_BYTES
+          const out = runWasm(program.wasm[jobs[i].wasm], new TextEncoder().encode(strictJson(jobs[i].input)), jobs[i].wasm, rawLimit)
+          if (out.byteLength > rawLimit) throw new Error('WASM output exceeds byte limit')
+          const projected = projectOutput(new TextDecoder().decode(out), select)
+          if (select && new TextEncoder().encode(projected).byteLength > WASM_OUTPUT_BYTES) throw new Error('WASM output exceeds byte limit')
+          outputs.push(JSON.parse(projected))
           ran.push(planned[i])
         }
         ;({ jobs } = await cage.ask({ outputs, plan: true }))
@@ -72,25 +76,28 @@ export async function pagedComputeStep(programs: readonly PagedProgram[], querie
     await cage.load()
     const digest = new Uint8Array(await crypto.subtle.digest('SHA-256', new TextEncoder().encode(program.spec.name)))
     let jobs = 0
-    const run = (name: string, bytes: Uint8Array, select?: readonly string[]) => {
+    const run = (name: string, bytes: Uint8Array, select?: readonly SelectItem[]) => {
       const normalized = normalizeSelect(select)
       if (++jobs > 1) throw new Error('a bounded step runs at most one WASM job')
-      const out = runWasm(program.wasm[name], bytes, name)
-      if (out.length > WASM_OUTPUT_BYTES) throw new Error('WASM output exceeds byte limit')
-      return harden(JSON.parse(projectOutput(new TextDecoder().decode(out), normalized)))
+      const rawLimit = normalized ? WASM_RAW_OUTPUT_BYTES : WASM_OUTPUT_BYTES
+      const out = runWasm(program.wasm[name], bytes, name, rawLimit)
+      if (out.byteLength > rawLimit) throw new Error('WASM output exceeds byte limit')
+      const projected = projectOutput(new TextDecoder().decode(out), normalized)
+      if (normalized && new TextEncoder().encode(projected).byteLength > WASM_OUTPUT_BYTES) throw new Error('WASM output exceeds byte limit')
+      return harden(JSON.parse(projected))
     }
     const host = {
       seed: new DataView(digest.buffer).getUint32(0, false),
       concurrency: 1,
       maxJobs: 1,
       query: async (sql: string) => harden(await pagedRequest(queries, { capture, action: 'query', sql })),
-      wasm: async (name: string, input: unknown, select?: readonly string[]) => {
+      wasm: async (name: string, input: unknown, select?: readonly SelectItem[]) => {
         if (!Object.hasOwn(program.wasm, name)) throw new Error('undeclared WASM module')
         const bytes = new TextEncoder().encode(strictJson(input))
         if (bytes.length > EXECUTION_BYTES) throw new Error('WASM input exceeds byte limit')
         return await Promise.resolve(run(name, bytes, select))
       },
-      wasmFromQuery: async (name: string, input: unknown, query: WasmQueryInput, select?: readonly string[]) => {
+      wasmFromQuery: async (name: string, input: unknown, query: WasmQueryInput, select?: readonly SelectItem[]) => {
         if (!Object.hasOwn(program.wasm, name)) throw new Error('undeclared WASM module')
         const sql = query?.sql, orderBy = query?.orderBy
         const bytes = await encodeWasmQueryInput(input, query, after => pagedRequest<ExecutionQueryPage>(queries, {

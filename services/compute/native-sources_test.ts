@@ -2,14 +2,20 @@ import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import pg from "npm:pg@8.16.3";
 import { pgTest, postgres } from "./pg-test.ts";
 import {
+  CARRIER_SCHEMA,
+  carrierName,
+  carrierRelation,
   type IncrementalProgram,
   installSources,
   nativeSql,
-  sourceSchema,
+  SHARED_RW_SOURCE,
+  sharedCarrierTableSql,
+  sharedReadinessViewSql,
+  sharedRwSchema,
+  sharedSourceSql,
 } from "./native-sources.ts";
 
 const version = "a".repeat(64);
-const schema = sourceSchema(version);
 const program: IncrementalProgram = {
   sql:
     `CREATE TABLE source_item(id VARCHAR, amount BIGINT, label VARCHAR, moment TIMESTAMP(6));
@@ -53,6 +59,12 @@ const program: IncrementalProgram = {
   },
 };
 
+const carrier = carrierName(
+  program.incremental.inputs.source_item,
+  program.inputs.source_item.fields,
+);
+const relation = carrierRelation(program, "source_item");
+
 async function fixture() {
   const database = await postgres();
   const pool = new pg.Pool({ connectionString: database.url });
@@ -76,7 +88,7 @@ async function fixture() {
     },
     async rows() {
       return (await client.query(
-        `SELECT __key,id,amount::text,label,moment::text FROM ${schema}.source_item ORDER BY __key`,
+        `SELECT __key,id,amount::text,label,moment::text FROM ${relation} ORDER BY __key`,
       )).rows;
     },
     async [Symbol.asyncDispose]() {
@@ -88,17 +100,24 @@ async function fixture() {
 }
 
 pgTest(
-  "source ownership survives installation before engine registration and rejects another owner",
+  "deduplicated carriers share one table and trigger pair across matching computations while distinct projections isolate",
   async () => {
     await using db = await fixture();
     await db.client.query("BEGIN");
     await installSources(db.client, program, version, "statistics");
     await db.client.query("COMMIT");
     assertEquals(
-      (await db.client.query("SELECT * FROM compute.native_sources")).rows,
-      [
-        { name: "statistics", source_schema: schema },
-      ],
+      (await db.client.query(
+        "SELECT carrier, source_table, carrier_oid, reconciled_oid = $1::regclass::oid AS reconciled_matches FROM compute.native_carriers",
+        [relation],
+      )).rows,
+      [{ carrier, source_table: "item", carrier_oid: null, reconciled_matches: true }],
+    );
+    assertEquals(
+      (await db.client.query(
+        "SELECT * FROM compute.native_carrier_refs ORDER BY name",
+      )).rows,
+      [{ name: "statistics", carrier }],
     );
     assertEquals(
       (await db.client.query(
@@ -106,44 +125,30 @@ pgTest(
       )).rows,
       [{ registry: null }],
     );
+
+    const otherVersion = "b".repeat(64);
     await db.client.query("BEGIN");
-    await installSources(db.client, program, version, "statistics");
+    await installSources(
+      db.client,
+      program,
+      otherVersion,
+      "other_statistics",
+    );
     await db.client.query("COMMIT");
     assertEquals(
       (await db.client.query(
-        "SELECT count(*)::integer AS n FROM compute.native_sources",
+        "SELECT * FROM compute.native_carrier_refs ORDER BY name",
+      )).rows,
+      [
+        { name: "other_statistics", carrier },
+        { name: "statistics", carrier },
+      ],
+    );
+    assertEquals(
+      (await db.client.query(
+        "SELECT count(*)::integer AS n FROM compute.native_carriers",
       )).rows,
       [{ n: 1 }],
-    );
-    await db.client.query("BEGIN");
-    await assertRejects(
-      () => installSources(db.client, program, version, "other_statistics"),
-      pg.DatabaseError,
-      "duplicate key value",
-    );
-    await db.client.query("ROLLBACK");
-    assertEquals(
-      (await db.client.query("SELECT * FROM compute.native_sources")).rows,
-      [
-        { name: "statistics", source_schema: schema },
-      ],
-    );
-
-    const replacement = "b".repeat(64);
-    await db.client.query("BEGIN");
-    await installSources(db.client, program, replacement, "statistics");
-    await db.client.query("ROLLBACK");
-    assertEquals(
-      (await db.client.query("SELECT * FROM compute.native_sources")).rows,
-      [
-        { name: "statistics", source_schema: schema },
-      ],
-    );
-    assertEquals(
-      (await db.client.query("SELECT to_regnamespace($1) AS schema", [
-        sourceSchema(replacement),
-      ])).rows,
-      [{ schema: null }],
     );
     assertEquals(
       (await db.client.query(
@@ -151,11 +156,61 @@ pgTest(
       )).rows,
       [{ n: 2 }],
     );
+
+    const distinctProgram: IncrementalProgram = {
+      ...program,
+      incremental: {
+        ...program.incremental,
+        inputs: {
+          source_item: {
+            table: "item",
+            projection:
+              "id::text AS id, amount*3 AS amount, upper(label) AS label, moment",
+          },
+        },
+      },
+    };
+    const distinctCarrier = carrierName(
+      distinctProgram.incremental.inputs.source_item,
+      distinctProgram.inputs.source_item.fields,
+    );
+    await db.client.query("BEGIN");
+    await installSources(db.client, distinctProgram, otherVersion, "tripled");
+    await db.client.query("ROLLBACK");
+    assertEquals(
+      (await db.client.query(
+        "SELECT to_regclass($1) AS rel",
+        [`${CARRIER_SCHEMA}.${distinctCarrier}`],
+      )).rows,
+      [{ rel: null }],
+    );
+    assertEquals(
+      (await db.client.query(
+        "SELECT count(*)::integer AS n FROM pg_trigger WHERE tgrelid='public.item'::regclass AND NOT tgisinternal",
+      )).rows,
+      [{ n: 2 }],
+    );
+
+    await db.client.query("BEGIN");
+    await installSources(db.client, distinctProgram, otherVersion, "tripled");
+    await db.client.query("COMMIT");
+    assertEquals(
+      (await db.client.query(
+        "SELECT count(*)::integer AS n FROM compute.native_carriers",
+      )).rows,
+      [{ n: 2 }],
+    );
+    assertEquals(
+      (await db.client.query(
+        "SELECT count(*)::integer AS n FROM pg_trigger WHERE tgrelid='public.item'::regclass AND NOT tgisinternal",
+      )).rows,
+      [{ n: 4 }],
+    );
   },
 );
 
 pgTest(
-  "ownership is recorded even when adopting an already installed source schema",
+  "ownership is recorded even when adopting an already installed carrier table",
   async () => {
     await using db = await fixture();
     await db.install();
@@ -171,10 +226,8 @@ pgTest(
     await installSources(db.client, program, version, "statistics");
     await db.client.query("COMMIT");
     assertEquals(
-      (await db.client.query("SELECT * FROM compute.native_sources")).rows,
-      [
-        { name: "statistics", source_schema: schema },
-      ],
+      (await db.client.query("SELECT * FROM compute.native_carrier_refs")).rows,
+      [{ name: "statistics", carrier }],
     );
     assertEquals((await db.rows()).length, 2);
   },
@@ -200,7 +253,7 @@ pgTest(
     CREATE FUNCTION public.audit_mirror() RETURNS trigger LANGUAGE plpgsql AS $$BEGIN
       INSERT INTO public.mirror_writes VALUES (TG_OP,COALESCE(NEW.__key,OLD.__key)); RETURN NULL;
     END$$;
-    CREATE TRIGGER audit AFTER INSERT OR UPDATE OR DELETE ON ${schema}.source_item
+    CREATE TRIGGER audit AFTER INSERT OR UPDATE OR DELETE ON ${relation}
       FOR EACH ROW EXECUTE FUNCTION public.audit_mirror();`,
     );
     await db.client.query("BEGIN; SET LOCAL ROLE editor");
@@ -275,46 +328,69 @@ pgTest(
       ALTER DEFAULT PRIVILEGES GRANT EXECUTE ON FUNCTIONS TO observer`);
     for (const adopted of [false, true]) {
       if (adopted) {
-        await db.client.query(`GRANT USAGE ON SCHEMA ${schema} TO observer;
-          GRANT ALL ON ALL TABLES IN SCHEMA ${schema} TO observer;
-          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${schema} TO observer;
-          ALTER TABLE ${schema}.source_item DISABLE ROW LEVEL SECURITY`);
+        await db.client.query(`GRANT USAGE ON SCHEMA ${CARRIER_SCHEMA} TO observer;
+          GRANT ALL ON ALL TABLES IN SCHEMA ${CARRIER_SCHEMA} TO observer;
+          GRANT EXECUTE ON ALL FUNCTIONS IN SCHEMA ${CARRIER_SCHEMA} TO observer;
+          ALTER TABLE ${relation} DISABLE ROW LEVEL SECURITY`);
       }
       await db.install();
-      assertEquals((await db.client.query(`SELECT
+      assertEquals(
+        (await db.client.query(
+          `SELECT
         has_schema_privilege('observer',$1,'USAGE') AS schema,
         has_table_privilege('observer',$2,'SELECT,INSERT,UPDATE,DELETE,TRUNCATE') AS table,
         has_function_privilege('observer',$3,'EXECUTE') AS function,
         (SELECT relrowsecurity FROM pg_class WHERE oid=$2::regclass) AS rls`,
-      [schema, `${schema}.source_item`, `${schema}.source_item()`])).rows,
-      [{ schema: false, table: false, function: false, rls: true }]);
-      await db.client.query('SET ROLE observer');
+          [CARRIER_SCHEMA, relation, `${relation}()`],
+        )).rows,
+        [{ schema: false, table: false, function: false, rls: true }],
+      );
+      await db.client.query("SET ROLE observer");
       try {
-        assertEquals((await db.client.query('SELECT * FROM public.item')).rows, []);
-        await assertRejects(() => db.client.query(`SELECT * FROM ${schema}.source_item`), pg.DatabaseError, 'permission denied');
+        assertEquals(
+          (await db.client.query("SELECT * FROM public.item")).rows,
+          [],
+        );
+        await assertRejects(
+          () => db.client.query(`SELECT * FROM ${relation}`),
+          pg.DatabaseError,
+          "permission denied",
+        );
       } finally {
-        await db.client.query('RESET ROLE');
+        await db.client.query("RESET ROLE");
       }
-      await db.client.query(`BEGIN; GRANT USAGE ON SCHEMA ${schema} TO observer; SET LOCAL ROLE observer`);
+      await db.client.query(
+        `BEGIN; GRANT USAGE ON SCHEMA ${CARRIER_SCHEMA} TO observer; SET LOCAL ROLE observer`,
+      );
       try {
-        for (const sql of [
-          `SELECT * FROM ${schema}.source_item`,
-          `UPDATE ${schema}.source_item SET amount=999`,
-          `DELETE FROM ${schema}.source_item`,
-          `TRUNCATE ${schema}.source_item`,
-          `SELECT ${schema}.source_item()`,
-        ]) {
-          await db.client.query('SAVEPOINT denied');
-          await assertRejects(() => db.client.query(sql), pg.DatabaseError, 'permission denied');
-          await db.client.query('ROLLBACK TO SAVEPOINT denied');
+        for (
+          const sql of [
+            `SELECT * FROM ${relation}`,
+            `UPDATE ${relation} SET amount=999`,
+            `DELETE FROM ${relation}`,
+            `TRUNCATE ${relation}`,
+            `SELECT ${relation}()`,
+          ]
+        ) {
+          await db.client.query("SAVEPOINT denied");
+          await assertRejects(
+            () => db.client.query(sql),
+            pg.DatabaseError,
+            "permission denied",
+          );
+          await db.client.query("ROLLBACK TO SAVEPOINT denied");
         }
       } finally {
-        await db.client.query('ROLLBACK');
+        await db.client.query("ROLLBACK");
       }
       await db.client.query(`BEGIN; SET LOCAL ROLE editor;
         UPDATE public.item SET amount=amount+1 WHERE id='a'; COMMIT`);
-      assertEquals((await db.client.query(`SELECT amount::integer AS amount FROM ${schema}.source_item WHERE __key='a'`)).rows,
-        [{ amount: adopted ? 18 : 16 }]);
+      assertEquals(
+        (await db.client.query(
+          `SELECT amount::integer AS amount FROM ${relation} WHERE __key='a'`,
+        )).rows,
+        [{ amount: adopted ? 18 : 16 }],
+      );
     }
   },
 );
@@ -343,9 +419,7 @@ pgTest(
       "SELECT data FROM pg_logical_slot_get_changes('mirror_test', NULL, NULL)",
     );
     assertEquals(
-      rolledBack.rows.filter((row) =>
-        row.data.includes(`${schema}.source_item`)
-      ),
+      rolledBack.rows.filter((row) => row.data.includes(relation)),
       [],
     );
 
@@ -367,17 +441,17 @@ pgTest(
       [
         "BEGIN",
         "table public.item: TRUNCATE: (no-flags)",
-        `table ${schema}.source_item: DELETE: __key[text]:'a'`,
-        `table ${schema}.source_item: DELETE: __key[text]:'b'`,
+        `table ${relation}: DELETE: __key[text]:'a'`,
+        `table ${relation}: DELETE: __key[text]:'b'`,
         "COMMIT",
       ],
     );
     const retractions = committed.rows.map((row) => row.data).filter((data) =>
-      data.includes(`${schema}.source_item`)
+      data.includes(relation)
     );
     assertEquals(retractions.sort(), [
-      `table ${schema}.source_item: DELETE: __key[text]:'a'`,
-      `table ${schema}.source_item: DELETE: __key[text]:'b'`,
+      `table ${relation}: DELETE: __key[text]:'a'`,
+      `table ${relation}: DELETE: __key[text]:'b'`,
     ]);
     await db.client.query(
       "BEGIN; SET LOCAL ROLE editor; INSERT INTO item VALUES ('c',3,NULL,NULL,NULL); COMMIT",
@@ -439,12 +513,12 @@ pgTest(
     has_schema_privilege('editor',$1,'USAGE') AS schema,
     has_table_privilege('editor',$2,'SELECT,INSERT,UPDATE,DELETE') AS table,
     has_function_privilege('editor',$3,'EXECUTE') AS function`,
-      [schema, `${schema}.source_item`, `${schema}.source_item()`],
+      [CARRIER_SCHEMA, relation, `${relation}()`],
     );
     assertEquals(permissions, { schema: false, table: false, function: false });
     await db.client.query("BEGIN; SET LOCAL ROLE editor");
     await assertRejects(
-      () => db.client.query(`SELECT * FROM ${schema}.source_item`),
+      () => db.client.query(`SELECT * FROM ${relation}`),
       Error,
       "permission denied",
     );
@@ -456,38 +530,70 @@ pgTest(
   },
 );
 
-Deno.test("native SQL wires RisingWave shared transactional CDC and difference feedback", () => {
-  const sql = nativeSql(
-    program,
-    schema,
-    { source_item: "source_publication" },
+Deno.test("native SQL wires shared RisingWave CDC carriers, multiplexed readiness, and difference feedback", () => {
+  const uri = "postgres://postgres:secret@database:5432/app";
+  const dbSharedSchema = sharedRwSchema(uri);
+  const sql = nativeSql(program, dbSharedSchema);
+  const srcDdl = sharedSourceSql({
+    uri,
+    slot: "shared_slot",
+    publication: "shared_pub",
+  });
+  const carrierDdl = sharedCarrierTableSql(
+    carrier,
+    program.inputs.source_item.fields,
+    dbSharedSchema,
+  );
+  const readinessDdl = sharedReadinessViewSql(
+    ["comp-b", "comp-a"],
+    dbSharedSchema,
   );
   const artifactSql = nativeSql(program);
   assertEquals(artifactSql, nativeSql(program));
   assertEquals(artifactSql.includes("postgres-cdc"), false);
-  assertEquals(artifactSql.includes("source_publication"), false);
+  assertEquals(artifactSql.includes("rw__cdc"), false);
+  assertEquals(
+    dbSharedSchema !== sharedRwSchema("postgres://postgres:secret@database:5432/probe"),
+    true,
+  );
+  assertThrows(
+    () => sharedRwSchema("postgres://postgres@database:5432/app?host=override-host"),
+    Error,
+    "unsupported PostgreSQL connection parameter host",
+  );
+  assertEquals(
+    sharedSourceSql({
+      uri: "postgres://postgres@database:5432/accounts%2Farchive",
+      slot: "shared_slot",
+      publication: "shared_pub",
+    }).includes("database.name = 'accounts%2Farchive'"),
+    true,
+  );
   assertEquals(sql.includes("CREATE TABLE source_item("), false);
+  assertEquals(sql.includes("CREATE SUBSCRIPTION"), false);
   assertEquals(
-    sql.includes("CREATE SOURCE pg_shared_source WITH ("),
-    true,
-  );
-  assertEquals(
-    sql.includes("connector = 'postgres-cdc'"),
-    true,
-  );
-  assertEquals(
-    sql.includes("transactional = 'true'"),
-    true,
-  );
-  assertEquals(
-    sql.includes(
-      `CREATE TABLE cdc_source_item (__key VARCHAR PRIMARY KEY,"id" VARCHAR,"amount" BIGINT,"label" VARCHAR,"moment" TIMESTAMP) WITH (snapshot.interval = 100000, snapshot.batch_size = 10000) FROM pg_shared_source TABLE '${schema}.source_item';`,
+    srcDdl.includes(
+      `CREATE SOURCE "${dbSharedSchema}".${SHARED_RW_SOURCE} WITH (`,
     ),
     true,
   );
+  assertEquals(srcDdl.includes("connector = 'postgres-cdc'"), true);
+  assertEquals(srcDdl.includes("transactional = 'true'"), true);
+  assertEquals(
+    srcDdl.includes(`schema.name = '${CARRIER_SCHEMA}'`),
+    true,
+  );
+  assertEquals(
+    carrierDdl,
+    `CREATE TABLE "${dbSharedSchema}"."${carrier}" (__key VARCHAR PRIMARY KEY,"id" VARCHAR,"amount" BIGINT,"label" VARCHAR,"moment" TIMESTAMP) WITH (snapshot.interval = 100000, snapshot.batch_size = 10000) FROM "${dbSharedSchema}".${SHARED_RW_SOURCE} TABLE '${relation}';`,
+  );
+  assertEquals(
+    readinessDdl,
+    `CREATE MATERIALIZED VIEW "${dbSharedSchema}".__pending AS SELECT 'comp-a'::VARCHAR AS name, n FROM "rw_comp_ha".__pending UNION ALL SELECT 'comp-b'::VARCHAR AS name, n FROM "rw_comp_hb".__pending;`,
+  );
   assertEquals(
     sql.includes(
-      'CREATE VIEW source_item AS SELECT "id","amount","label","moment" FROM cdc_source_item;',
+      `CREATE VIEW source_item AS SELECT "id","amount","label","moment" FROM "${dbSharedSchema}"."${carrier}";`,
     ),
     true,
   );
@@ -533,23 +639,22 @@ Deno.test("native SQL wires RisingWave shared transactional CDC and difference f
         ...program,
         sql: program.sql + "\nCREATE TABLE source_item(id VARCHAR);",
       },
-      schema,
-      { source_item: "source_publication" },
+      dbSharedSchema,
     )
   );
   assertThrows(() =>
-    nativeSql(
-      program,
-      "bad;schema",
-      { source_item: "source_publication" },
-    )
+    sharedSourceSql({
+      uri: "postgres://postgres@database/app",
+      slot: "bad;slot",
+      publication: "source_publication",
+    })
   );
   assertThrows(() =>
-    nativeSql(
-      program,
-      schema,
-      { source_item: "bad;publication" },
-    )
+    sharedSourceSql({
+      uri: "postgres://postgres@database/app",
+      slot: "source_slot",
+      publication: "bad;publication",
+    })
   );
 });
 
@@ -580,12 +685,132 @@ pgTest(
       assertEquals(reads, { seq_tup_read: "0", idx_tup_fetch: "1" });
       assertEquals(
         (await db.client.query(
-          `SELECT amount::text FROM ${schema}.source_item WHERE __key='a'`,
+          `SELECT amount::text FROM ${relation} WHERE __key='a'`,
         )).rows,
         [{ amount: "16" }],
       );
     } finally {
       writer.release();
     }
+  },
+);
+
+pgTest(
+  "installSources detects missing or disabled carrier triggers on replaced tables and reconciles mirrors in place",
+  async () => {
+    await using db = await fixture();
+    await db.install();
+    const carrierOidBefore = (await db.client.query<{ oid: number }>(
+      `SELECT $1::regclass::oid AS oid`,
+      [relation],
+    )).rows[0].oid;
+
+    // 1) Dropping and replacing public.item removes carrier triggers while leaving the mirror stale.
+    await db.client.query(`
+      DROP TABLE public.item;
+      CREATE TABLE public.item(id text PRIMARY KEY, amount bigint, label text, moment timestamp(6), ignored text);
+      INSERT INTO public.item VALUES
+        ('a', 50, 'replaced', '2026-10-23 10:11:12.123456', 'v2'),
+        ('c', 12, 'inserted', NULL, NULL);
+    `);
+    await db.install();
+    assertEquals(await db.rows(), [
+      { __key: "a", id: "a", amount: "100", label: "REPLACED", moment: "2026-10-23 10:11:12.123456" },
+      { __key: "c", id: "c", amount: "24", label: "INSERTED", moment: null },
+    ]);
+    assertEquals(
+      (await db.client.query<{ oid: number }>(
+        `SELECT $1::regclass::oid AS oid`,
+        [relation],
+      )).rows[0].oid,
+      carrierOidBefore,
+    );
+
+    // Replacement triggers remain live for subsequent INSERT/UPDATE/DELETE/TRUNCATE.
+    await db.client.query(`
+      INSERT INTO public.item VALUES ('d', 3, 'live', NULL, NULL);
+      UPDATE public.item SET amount=8, label='updated' WHERE id='a';
+      DELETE FROM public.item WHERE id='c';
+    `);
+    assertEquals(await db.rows(), [
+      { __key: "a", id: "a", amount: "16", label: "UPDATED", moment: "2026-10-23 10:11:12.123456" },
+      { __key: "d", id: "d", amount: "6", label: "LIVE", moment: null },
+    ]);
+
+    // 2) Disabling a carrier trigger and mutating public.item also triggers reconciliation and restores it.
+    await db.client.query(
+      `ALTER TABLE public.item DISABLE TRIGGER "${carrier}_row"`,
+    );
+    await db.client.query(
+      `UPDATE public.item SET amount=11, label='missed' WHERE id='d'`,
+    );
+    await db.install();
+    assertEquals(await db.rows(), [
+      { __key: "a", id: "a", amount: "16", label: "UPDATED", moment: "2026-10-23 10:11:12.123456" },
+      { __key: "d", id: "d", amount: "22", label: "MISSED", moment: null },
+    ]);
+
+    // 3) Replica-only triggers (tgenabled = 'R') do not capture application writes
+    // and must be treated as broken, repaired to 'O', and reconciled.
+    await db.client.query(
+      `ALTER TABLE public.item ENABLE REPLICA TRIGGER "${carrier}_row"`,
+    );
+    await db.client.query(
+      `UPDATE public.item SET amount=15, label='replica_skipped' WHERE id='d'`,
+    );
+    await db.install();
+    assertEquals(await db.rows(), [
+      { __key: "a", id: "a", amount: "16", label: "UPDATED", moment: "2026-10-23 10:11:12.123456" },
+      { __key: "d", id: "d", amount: "30", label: "REPLICA_SKIPPED", moment: null },
+    ]);
+    assertEquals(
+      (await db.client.query<{ tgenabled: string }>(
+        `SELECT tgenabled::text FROM pg_trigger WHERE tgname = $1`,
+        [`${carrier}_row`],
+      )).rows[0].tgenabled,
+      "O",
+    );
+    await db.client.query("TRUNCATE public.item");
+    assertEquals(await db.rows(), []);
+  },
+);
+
+pgTest(
+  "installSources reconciles carrier recreated empty while source triggers remain intact when recorded carrier_oid changed",
+  async () => {
+    await using db = await fixture();
+    await db.client.query("BEGIN");
+    await installSources(db.client, program, version, "statistics");
+    await db.client.query("COMMIT");
+    await db.client.query(
+      `UPDATE compute.native_carriers SET carrier_oid = $1::regclass::oid WHERE carrier = $2`,
+      [relation, carrier],
+    );
+
+    // Drop and recreate only the carrier mirror empty while keeping public.item triggers intact.
+    await db.client.query(`
+      DROP TABLE ${relation};
+      CREATE TABLE ${relation} (__key text PRIMARY KEY, id text, amount bigint, label text, moment timestamp(6));
+    `);
+    assertEquals(await db.rows(), []);
+
+    await db.client.query("BEGIN");
+    await installSources(db.client, program, version, "statistics");
+    await db.client.query("COMMIT");
+    assertEquals(await db.rows(), [
+      { __key: "a", id: "a", amount: "14", label: "FIRST", moment: "2026-10-23 10:11:12.123456" },
+      { __key: "b", id: "b", amount: "18", label: null, moment: null },
+    ]);
+    const row = (await db.client.query<{
+      reconciled_matches: boolean;
+      carrier_oid_matches: boolean;
+    }>(
+      `SELECT reconciled_oid = $1::regclass::oid AS reconciled_matches,
+              carrier_oid = $1::regclass::oid AS carrier_oid_matches
+         FROM compute.native_carriers
+        WHERE carrier = $2`,
+      [relation, carrier],
+    )).rows[0];
+    assertEquals(row, { reconciled_matches: true, carrier_oid_matches: false });
   },
 );

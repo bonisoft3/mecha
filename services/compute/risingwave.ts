@@ -564,7 +564,7 @@ export async function configureRisingWaveStorage(
       ...[5, 6].map((l) => `compression_algorithm = '${l}:zstd'`),
     ].join(", ");
     await session.query(
-      `ALTER COMPACTION GROUP ${ids.join(", ")} SET ${levels}`,
+      `ALTER COMPACTION GROUP ${ids.join(", ")} SET ${levels}, disable_auto_group_scheduling = true`,
     );
   }
 }
@@ -676,7 +676,6 @@ export class RisingWave {
       await session.query(`DROP SCHEMA IF EXISTS "${this.schemaName}" CASCADE`);
       await session.query(`CREATE SCHEMA "${this.schemaName}"`);
       await session.query(`SET search_path TO "${this.schemaName}"`);
-      await session.query("SET streaming_parallelism = 2");
       await session.query("SET RW_IMPLICIT_FLUSH TO true");
 
       for (const name of Object.keys(this.program.inputs)) {

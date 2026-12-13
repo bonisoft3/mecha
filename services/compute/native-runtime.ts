@@ -1,5 +1,10 @@
 import pg from "npm:pg@8.16.3";
-import { type BatchSpec, computationGraph } from "./batches.ts";
+import {
+  type BatchSpec,
+  computationGraph,
+  DEFERRED_CAPTURE,
+  RETRIABLE_CODES,
+} from "./batches.ts";
 import {
   type BoundedOutput,
   type BoundedRuntime,
@@ -62,14 +67,33 @@ const OWNER_INSERT_BATCH = 2000;
 const CALCULATE_MANY_BATCH = 128;
 
 export class NativeRuntime {
-  static validateGraph(runtimes: readonly NativeRuntime[]): void {
-    computationGraph(runtimes.map((runtime) => ({
+  static validateGraph(runtimes: readonly NativeRuntime[]): NativeRuntime[] {
+    const byName = new Map(
+      runtimes.map((runtime) => [runtime.computation.name, runtime]),
+    );
+    const { parents, ordered } = computationGraph(runtimes.map((runtime) => ({
       name: runtime.computation.name,
       reads: Object.values(runtime.program.incremental.inputs).map((input) =>
         input.table
       ),
       to: runtime.computation.to,
     })));
+    for (const runtime of runtimes) {
+      runtime.parents = [];
+      runtime.dependents = [];
+    }
+    for (const runtime of runtimes) {
+      for (const parentName of parents.get(runtime.computation.name) ?? []) {
+        const parent = byName.get(parentName)!;
+        const parentSinks = new Set(parent.computation.to);
+        const inputs = Object.entries(runtime.program.incremental.inputs)
+          .filter(([, source]) => parentSinks.has(source.table))
+          .map(([name]) => name);
+        runtime.parents.push({ runtime: parent, inputs });
+        parent.dependents.push(runtime);
+      }
+    }
+    return [...ordered].map((name) => byName.get(name)!);
   }
 
   initialization: { mode: "attached" | "rebuilt"; reason?: string; object?: string } | undefined;
@@ -80,6 +104,16 @@ export class NativeRuntime {
   private busy = false;
   private failure: { error: unknown } | undefined;
   private first = true;
+  private closed = false;
+  private initialized = false;
+  private parents: { runtime: NativeRuntime; inputs: string[] }[] = [];
+  private dependents: NativeRuntime[] = [];
+  private caughtUpKey: string | null = null;
+  private parentSettledKey = "";
+  private parentRetryTimer: ReturnType<typeof setTimeout> | undefined;
+  private maxParentObservedBytes: bigint | null = null;
+  private parentCatchupDeadline = 0;
+  private readonly closeWaiters = new Set<() => void>();
   private readonly names: string[];
   private readonly pendingDeltas = new Map<string, DeltaStep>();
   private readonly pendingInputs = new Map<string, Map<string, Relations>>();
@@ -101,6 +135,27 @@ export class NativeRuntime {
       version,
       uri,
     );
+    const finishPublish = async (
+      tx: pg.PoolClient,
+      afterCommit?: () => void,
+    ) => {
+      const { rows: [nowState] } = await tx.query<{ initialized: boolean }>(
+        `UPDATE compute.stream_state s
+            SET initialized = (s.initialized OR NOT EXISTS (
+                  SELECT 1 FROM compute.stream_partition p WHERE p.name = $1 AND p.dirty
+                )),
+                publishing_txid = NULL,
+                publishing_all_dirty = false
+          WHERE s.name = $1
+          RETURNING s.initialized`,
+        [computation.name],
+      );
+      if (!nowState?.initialized && !afterCommit) return;
+      return () => {
+        afterCommit?.();
+        if (nowState?.initialized) this.recordPublication();
+      };
+    };
     this.spec = {
       name: computation.name,
       reads: [],
@@ -119,7 +174,11 @@ export class NativeRuntime {
           CREATE INDEX IF NOT EXISTS stream_partition_dirty ON compute.stream_partition(name,key) WHERE dirty;
           ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS version text NOT NULL DEFAULT '';
           ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS last_capture_id text NOT NULL DEFAULT '';
+          ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS compartment_isolated boolean NOT NULL DEFAULT false;
+          ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS publishing_txid xid8;
+          ALTER TABLE compute.stream_state ADD COLUMN IF NOT EXISTS publishing_all_dirty boolean NOT NULL DEFAULT false;
           ALTER TABLE compute.stream_partition ADD COLUMN IF NOT EXISTS published_capture text;
+          ALTER TABLE compute.stream_partition ADD COLUMN IF NOT EXISTS dirty_txid xid8;
           CREATE TABLE IF NOT EXISTS compute.stream_released(name text NOT NULL,sink text NOT NULL,id text NOT NULL,PRIMARY KEY(name,sink,id))`,
         );
         await client.query(
@@ -127,7 +186,7 @@ export class NativeRuntime {
           [computation.name],
         );
         const changed = await client.query(
-          "UPDATE compute.stream_state SET version=$2,initialized=false,last_capture_id='' WHERE name=$1 AND version<>$2 RETURNING name",
+          "UPDATE compute.stream_state SET version=$2,initialized=false,last_capture_id='',compartment_isolated=true WHERE name=$1 AND version<>$2",
           [computation.name, version],
         );
         if (changed.rowCount) {
@@ -139,11 +198,37 @@ export class NativeRuntime {
             "DELETE FROM compute.stream_released WHERE name=$1",
             [computation.name],
           );
+        } else {
+          const isolated = await client.query(
+            "UPDATE compute.stream_state SET compartment_isolated=true WHERE name=$1 AND NOT compartment_isolated",
+            [computation.name],
+          );
+          if (isolated.rowCount && !this.steps) {
+            const dirtied = await client.query(
+              "UPDATE compute.stream_partition SET dirty=true WHERE name=$1",
+              [computation.name],
+            );
+            if (dirtied.rowCount) {
+              await client.query(
+                "UPDATE compute.stream_state SET initialized=false WHERE name=$1",
+                [computation.name],
+              );
+              await client.query(
+                `UPDATE compute.capture c SET inputs=NULL,claimed_coverage=NULL
+                   FROM compute.definition d WHERE d.name=$1 AND c.instance_id=d.instance_id`,
+                [computation.name],
+              );
+            }
+          }
         }
         await client.query(
           `CREATE OR REPLACE FUNCTION compute.repair_sink() RETURNS trigger
           LANGUAGE plpgsql SECURITY DEFINER SET search_path=pg_catalog AS $repair$
-          DECLARE affected boolean := false;
+          DECLARE
+            affected boolean := false;
+            cur_txid xid8 := pg_current_xact_id();
+            self_publishing boolean := false;
+            skip_clean_scan boolean := false;
           BEGIN
             IF TG_OP='UPDATE' THEN
               IF OLD.id IS DISTINCT FROM NEW.id AND (EXISTS(SELECT FROM compute.stream_owner
@@ -153,19 +238,29 @@ export class NativeRuntime {
                 RAISE EXCEPTION 'derived sink identities are immutable';
               END IF;
             END IF;
+            SELECT COALESCE(publishing_txid = cur_txid, false), publishing_all_dirty
+              INTO self_publishing, skip_clean_scan
+              FROM compute.stream_state
+             WHERE name=TG_ARGV[0];
+            IF COALESCE(self_publishing AND skip_clean_scan, false) THEN
+              RETURN NULL;
+            END IF;
             IF TG_OP='TRUNCATE' THEN
-              UPDATE compute.stream_partition p SET dirty=true FROM compute.stream_owner o
-                WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND p.name=o.name AND p.key=o.partition;
+              UPDATE compute.stream_partition p SET dirty=true,dirty_txid=cur_txid FROM compute.stream_owner o
+                WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND p.name=o.name AND p.key=o.partition
+                  AND (NOT p.dirty OR (NOT COALESCE(self_publishing, false) AND p.dirty_txid IS DISTINCT FROM cur_txid));
               affected := FOUND;
             ELSE
               IF TG_OP<>'INSERT' THEN
-                UPDATE compute.stream_partition p SET dirty=true FROM compute.stream_owner o
-                  WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND o.id=OLD.id::text AND p.name=o.name AND p.key=o.partition;
+                UPDATE compute.stream_partition p SET dirty=true,dirty_txid=cur_txid FROM compute.stream_owner o
+                  WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND o.id=OLD.id::text AND p.name=o.name AND p.key=o.partition
+                    AND (NOT p.dirty OR (NOT COALESCE(self_publishing, false) AND p.dirty_txid IS DISTINCT FROM cur_txid));
                 affected := FOUND;
               END IF;
-              IF TG_OP<>'DELETE' THEN
-                UPDATE compute.stream_partition p SET dirty=true FROM compute.stream_owner o
-                  WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND o.id=NEW.id::text AND p.name=o.name AND p.key=o.partition;
+              IF TG_OP='INSERT' OR (TG_OP='UPDATE' AND OLD.id IS DISTINCT FROM NEW.id) THEN
+                UPDATE compute.stream_partition p SET dirty=true,dirty_txid=cur_txid FROM compute.stream_owner o
+                  WHERE o.name=TG_ARGV[0] AND o.sink=TG_TABLE_NAME AND o.id=NEW.id::text AND p.name=o.name AND p.key=o.partition
+                    AND (NOT p.dirty OR (NOT COALESCE(self_publishing, false) AND p.dirty_txid IS DISTINCT FROM cur_txid));
                 affected := affected OR FOUND;
               END IF;
             END IF;
@@ -179,31 +274,124 @@ export class NativeRuntime {
         for (const sink of computation.to) {
           const table = `public.${sqlIdentifier(sink)}`;
           const owner = computation.name.replaceAll("'", "''");
+          const sinkCols = computation.sinkTypes?.[sink];
           await client.query(
             `DROP TRIGGER IF EXISTS duckstream_repair ON ${table};
-            CREATE TRIGGER duckstream_repair AFTER INSERT OR UPDATE OR DELETE ON ${table}
-              FOR EACH ROW EXECUTE FUNCTION compute.repair_sink('${owner}');
-            DROP TRIGGER IF EXISTS duckstream_repair_truncate ON ${table};
-            CREATE TRIGGER duckstream_repair_truncate AFTER TRUNCATE ON ${table}
+            DROP TRIGGER IF EXISTS duckstream_repair_update ON ${table};
+            DROP TRIGGER IF EXISTS duckstream_repair_truncate ON ${table}`,
+          );
+          if (sinkCols?.length) {
+            const rest = [
+              ...new Set(
+                sinkCols.map((c) => c.name).filter((name) => name !== "id"),
+              ),
+            ];
+            const row = (alias: string) =>
+              `to_jsonb(ROW(${
+                rest.map((name) => `${alias}.${sqlIdentifier(name)}`).join(",")
+              }))`;
+            const when = rest.length
+              ? `OLD."id" IS DISTINCT FROM NEW."id" OR ${
+                row("OLD")
+              } IS DISTINCT FROM ${row("NEW")}`
+              : `OLD."id" IS DISTINCT FROM NEW."id"`;
+            await client.query(
+              `CREATE TRIGGER duckstream_repair AFTER INSERT OR DELETE ON ${table}
+                FOR EACH ROW EXECUTE FUNCTION compute.repair_sink('${owner}');
+              CREATE TRIGGER duckstream_repair_update AFTER UPDATE ON ${table}
+                FOR EACH ROW WHEN (${when}) EXECUTE FUNCTION compute.repair_sink('${owner}')`,
+            );
+          } else {
+            await client.query(
+              `CREATE TRIGGER duckstream_repair AFTER INSERT OR UPDATE OR DELETE ON ${table}
+                FOR EACH ROW EXECUTE FUNCTION compute.repair_sink('${owner}')`,
+            );
+          }
+          await client.query(
+            `CREATE TRIGGER duckstream_repair_truncate AFTER TRUNCATE ON ${table}
               FOR EACH STATEMENT EXECUTE FUNCTION compute.repair_sink('${owner}')`,
           );
         }
         await installSources(client, program, version, computation.name);
       },
+      hasCapture: async (inputs) => {
+        const id = (inputs as { id?: unknown } | null)?.id;
+        if (typeof id !== "string" || id.length === 0) return false;
+        const keys = (inputs as { keys?: unknown } | null)?.keys;
+        if (!Array.isArray(keys)) return false;
+        const { rows: [state] } = await this.db.query<{
+          last_capture_id: string;
+          initialized: boolean;
+          missing_dirty: boolean;
+        }>(
+          `SELECT s.last_capture_id,
+                  s.initialized,
+                  EXISTS (
+                    SELECT 1 FROM compute.stream_partition p
+                     WHERE p.name = $1 AND p.dirty AND NOT (p.key = ANY($2::text[]))
+                  ) AS missing_dirty
+             FROM compute.stream_state s
+            WHERE s.name = $1`,
+          [computation.name, keys],
+        );
+        if (!state || state.last_capture_id !== id) return false;
+        if (!state.initialized && state.missing_dirty) return false;
+        return true;
+      },
       writesCapture: true,
+      defer: async () => {
+        await this.ready.promise;
+        if (this.initialized || this.parents.length === 0) {
+          return false;
+        }
+        try {
+          const status = await this.checkParents();
+          if (!status.ready && !status.waitingOnParent) {
+            this.advanceCatchupDeadline(status.observedBytes);
+          }
+          return !status.ready;
+        } catch (error) {
+          this.failure = { error };
+          this.onReady?.();
+          throw error;
+        }
+      },
       prepareCapture: async () => {
         await this.ready.promise;
         this.busy = true;
         try {
+          const parentSettledKey = await this.waitForParents({
+            deferOnUnsettled: true,
+          });
+          if (parentSettledKey === DEFERRED_CAPTURE) {
+            this.busy = false;
+            return DEFERRED_CAPTURE;
+          }
           const delta = await this.engine.capture();
           this.failure = undefined;
-          return delta;
+          return { delta, parentSettledKey };
         } catch (error) {
           this.busy = false;
           this.failure = { error };
           this.onReady?.();
           throw error;
         }
+      },
+      validatePrepared: async (client, prepared) => {
+        const { rows: [state] } = await client.query<{ initialized: boolean }>(
+          "SELECT initialized FROM compute.stream_state WHERE name=$1",
+          [computation.name],
+        );
+        if (state?.initialized || this.parents.length === 0) return true;
+        const expected = (
+          prepared as { parentSettledKey: string | null } | undefined
+        )?.parentSettledKey ?? null;
+        const settlement = await this.queryParentSettlement(client);
+        if (settlement.settled && settlement.key === expected) return true;
+        this.parentSettledKey = settlement.settled ? settlement.key : "";
+        this.caughtUpKey = null;
+        this.resetParentCatchup();
+        return false;
       },
       abortCapture: () => {
         this.busy = false;
@@ -215,8 +403,10 @@ export class NativeRuntime {
         }
         await this.ready.promise;
         this.busy = true;
-        const delta = (prepared as DeltaStep | undefined) ??
-          await this.engine.capture();
+        if (prepared === undefined) await this.waitForParents();
+        const delta = (
+          prepared as { delta: DeltaStep } | undefined
+        )?.delta ?? await this.engine.capture();
         const keys = new Set(
           Object.values(delta).flatMap((rows) =>
             rows.map(({ row }) => {
@@ -576,7 +766,7 @@ export class NativeRuntime {
             const { bounded } = value as StepsCalculated;
             if (!bounded) {
               return {
-                publish: () => Promise.resolve(),
+                publish: (tx) => finishPublish(tx),
                 close: () => Promise.resolve(),
               };
             }
@@ -587,6 +777,7 @@ export class NativeRuntime {
             );
             return {
               publish: async (tx) => {
+                await this.markPublishing(tx);
                 for (const sink of computation.to) {
                   const stage = `pg_temp.${
                     sqlIdentifier(staged.stages.get(sink)!.name)
@@ -611,17 +802,14 @@ export class NativeRuntime {
                   claims,
                 );
                 await tx.query(
-                  "UPDATE compute.stream_partition SET dirty=false WHERE name=$1 AND key=''",
+                  "UPDATE compute.stream_partition SET dirty=false,dirty_txid=NULL WHERE name=$1 AND key=''",
                   [computation.name],
                 );
-                await tx.query(
-                  "UPDATE compute.stream_state SET initialized=true WHERE name=$1",
-                  [computation.name],
-                );
-                return () =>
+                return await finishPublish(tx, () => {
                   console.log(
                     JSON.stringify({ computation: computation.name, sinks }),
                   );
+                });
               },
               close: () => dropStagedPages(client, staged),
             };
@@ -644,7 +832,7 @@ export class NativeRuntime {
         const { capture, outputs, persisted, published } = value as Calculated;
         if (capture.keys.length === 0) {
           this.pendingInputs.delete(capture.id);
-          return;
+          return await finishPublish(client);
         }
         if (published) {
           const { rows: [unpublished] } = await client.query(
@@ -687,13 +875,10 @@ export class NativeRuntime {
             ),
             claims,
           );
-          await client.query(
-            "UPDATE compute.stream_state SET initialized=true WHERE name=$1",
-            [computation.name],
-          );
           this.pendingInputs.delete(capture.id);
-          return;
+          return await finishPublish(client);
         }
+        await this.markPublishing(client);
         if (persisted) {
           const removedTable = `removed_${
             crypto.randomUUID().replaceAll("-", "")
@@ -808,13 +993,17 @@ export class NativeRuntime {
             offset += CALCULATE_MANY_BATCH
           ) {
             await client.query(
-              "UPDATE compute.stream_partition SET outputs='{}'::jsonb,dirty=false WHERE name=$1 AND key=ANY($2::text[])",
+              "UPDATE compute.stream_partition SET outputs='{}'::jsonb,dirty=false,dirty_txid=NULL WHERE name=$1 AND key=ANY($2::text[])",
               [
                 computation.name,
                 capture.keys.slice(offset, offset + CALCULATE_MANY_BATCH),
               ],
             );
           }
+          await client.query(
+            "UPDATE compute.stream_state SET publishing_txid=NULL,publishing_all_dirty=false WHERE name=$1",
+            [computation.name],
+          );
           const finalDelta: Delta = {};
           for (const sink of computation.to) {
             let deletes: string[] = [];
@@ -845,12 +1034,8 @@ export class NativeRuntime {
             finalDelta[sink] = { upserts: [], deletes };
           }
           await publishDelta(client, computation, finalDelta, claims);
-          await client.query(
-            "UPDATE compute.stream_state SET initialized=true WHERE name=$1",
-            [computation.name],
-          );
           this.pendingInputs.delete(capture.id);
-          return;
+          return await finishPublish(client);
         }
         const next = this.emptySinks();
         const previousIds = Object.fromEntries(
@@ -924,14 +1109,11 @@ export class NativeRuntime {
           await publishDelta(client, computation, delta, claims);
         }
         await client.query(
-          "UPDATE compute.stream_partition SET dirty=false WHERE name=$1 AND key=ANY($2::text[])",
+          "UPDATE compute.stream_partition SET dirty=false,dirty_txid=NULL WHERE name=$1 AND key=ANY($2::text[])",
           [computation.name, capture.keys],
         );
-        await client.query(
-          "UPDATE compute.stream_state SET initialized=true WHERE name=$1",
-          [computation.name],
-        );
         this.pendingInputs.delete(capture.id);
+        return await finishPublish(client);
       },
     };
     const release = this.spec.release;
@@ -951,7 +1133,10 @@ export class NativeRuntime {
       } catch (error) {
         if (prepared === undefined) this.busy = false;
         // The coordinator retries capture transactions before releasing their prepared delta.
-        if (!(error instanceof pg.DatabaseError) || !["40001", "40P01"].includes(error.code ?? "")) {
+        if (
+          !(error instanceof pg.DatabaseError) ||
+          !RETRIABLE_CODES.includes(error.code ?? "")
+        ) {
           this.failure = { error };
           this.onReady?.();
         }
@@ -979,6 +1164,18 @@ export class NativeRuntime {
   // still unpublished; any other prior owner is an overlap. A row the slice
   // no longer produces may move to a later slice, so it is only released here
   // and deleted at the capture's last commit if nothing claimed it.
+  private async markPublishing(tx: pg.PoolClient) {
+    await tx.query(
+      `UPDATE compute.stream_state
+          SET publishing_txid = pg_current_xact_id(),
+              publishing_all_dirty = NOT EXISTS (
+                SELECT 1 FROM compute.stream_partition WHERE name = $1 AND NOT dirty
+              )
+        WHERE name = $1`,
+      [this.computation.name],
+    );
+  }
+
   private async publishPartitions(
     client: pg.PoolClient,
     captureId: string,
@@ -986,6 +1183,7 @@ export class NativeRuntime {
     outputs: Record<string, Relations>,
   ) {
     const { computation, claims } = this;
+    await this.markPublishing(client);
     const { rows: removed } = await client.query<{ sink: string; id: string }>(
       "DELETE FROM compute.stream_owner WHERE name=$1 AND partition=ANY($2::text[]) RETURNING sink,id",
       [computation.name, keys],
@@ -1069,8 +1267,12 @@ export class NativeRuntime {
       claims,
     );
     await client.query(
-      "UPDATE compute.stream_partition SET dirty=false,published_capture=$3 WHERE name=$1 AND key=ANY($2::text[])",
+      "UPDATE compute.stream_partition SET dirty=false,dirty_txid=NULL,published_capture=$3 WHERE name=$1 AND key=ANY($2::text[])",
       [computation.name, keys, captureId],
+    );
+    await client.query(
+      "UPDATE compute.stream_state SET publishing_txid=NULL,publishing_all_dirty=false WHERE name=$1",
+      [computation.name],
     );
   }
 
@@ -1180,6 +1382,13 @@ export class NativeRuntime {
   }
   async initialize() {
     this.initialization = undefined;
+    this.closed = false;
+    this.clearParentRetry();
+    this.maxParentObservedBytes = null;
+    this.parentCatchupDeadline = 0;
+    this.parentSettledKey = "";
+    this.caughtUpKey = null;
+    this.engine.resetCatchupFence();
     if (this.steps) await collectBoundedFiles(this.steps.directory, []);
     await this.db.query(
       "UPDATE compute.stream_partition SET dirty=true WHERE name=$1 AND input_version<>$2",
@@ -1193,6 +1402,7 @@ export class NativeRuntime {
       "SELECT initialized, version, last_capture_id FROM compute.stream_state WHERE name=$1",
       [this.computation.name],
     );
+    this.initialized = Boolean(state?.initialized && state.version === this.version);
     const lastCaptureId = state?.version === this.version
       ? (state.last_capture_id ?? "")
       : "";
@@ -1246,17 +1456,187 @@ export class NativeRuntime {
     );
     this.ready.resolve();
   }
+  private recordPublication() {
+    this.initialized = true;
+    for (const child of this.dependents) {
+      for (const wake of child.closeWaiters) wake();
+      child.onReady?.();
+    }
+  }
+  private clearParentRetry() {
+    if (this.parentRetryTimer !== undefined) {
+      clearTimeout(this.parentRetryTimer);
+      this.parentRetryTimer = undefined;
+    }
+  }
+  abort() {
+    this.closed = true;
+    this.clearParentRetry();
+    for (const wake of this.closeWaiters) wake();
+  }
   async close() {
+    this.abort();
     await this.engine.close();
   }
   async check() {
     if (this.failure) throw this.failure.error;
     await this.engine.check();
   }
+  private advanceCatchupDeadline(observedBytes: bigint | null) {
+    const progressed = observedBytes !== null &&
+      (this.maxParentObservedBytes === null ||
+        observedBytes > this.maxParentObservedBytes);
+    if (progressed) {
+      this.maxParentObservedBytes = observedBytes;
+    }
+    if (progressed || this.parentCatchupDeadline === 0) {
+      this.parentCatchupDeadline = Date.now() + 600_000;
+      return;
+    }
+    if (Date.now() > this.parentCatchupDeadline) {
+      throw new Error(
+        `native parent CDC catchup made no progress for ten minutes: ${this.computation.name}`,
+      );
+    }
+  }
+  private resetParentCatchup() {
+    this.maxParentObservedBytes = null;
+    this.parentCatchupDeadline = 0;
+    this.engine.resetCatchupFence();
+  }
+  private async queryParentSettlement(
+    db: { query: pg.Pool["query"] } = this.db,
+  ): Promise<{ settled: boolean; settledCount: number; key: string }> {
+    const parentNames = this.parents.map((p) => p.runtime.computation.name);
+    const { rows } = await db.query<{
+      name: string;
+      settled: boolean;
+      completed: string;
+    }>(
+      `SELECT s.name,
+              s.initialized AND b.claimed IS NULL AND b.requested = b.completed AS settled,
+              b.completed::text AS completed
+         FROM compute.stream_state s
+         JOIN compute.batch b USING (name)
+        WHERE s.name = ANY($1::text[])
+        ORDER BY s.name`,
+      [parentNames],
+    );
+    const settledCount = rows.filter((row) => row.settled).length;
+    if (settledCount !== parentNames.length) {
+      return { settled: false, settledCount, key: "" };
+    }
+    return {
+      settled: true,
+      settledCount,
+      key: rows.map((row) => `${row.name}:${row.completed}`).join(","),
+    };
+  }
+  private async checkParents(): Promise<{
+    ready: boolean;
+    waitingOnParent: boolean;
+    observedBytes: bigint | null;
+    progress: string;
+    settledKey: string | null;
+  }> {
+    const settlement = await this.queryParentSettlement(this.db);
+    if (!settlement.settled) {
+      if (this.parentSettledKey !== "" || this.caughtUpKey !== null) {
+        this.parentSettledKey = "";
+        this.caughtUpKey = null;
+        this.resetParentCatchup();
+      }
+      return {
+        ready: false,
+        waitingOnParent: true,
+        observedBytes: null,
+        progress: `parents:${settlement.settledCount}/${this.parents.length}`,
+        settledKey: null,
+      };
+    }
+    if (settlement.key === this.caughtUpKey) {
+      return {
+        ready: true,
+        waitingOnParent: false,
+        observedBytes: this.maxParentObservedBytes,
+        progress: "caught_up",
+        settledKey: settlement.key,
+      };
+    }
+    if (settlement.key !== this.parentSettledKey) {
+      this.parentSettledKey = settlement.key;
+      this.caughtUpKey = null;
+      this.resetParentCatchup();
+    }
+    const inputs = [
+      ...new Set(this.parents.flatMap((parent) => parent.inputs)),
+    ];
+    const status = await this.engine.caughtUp(this.db, inputs);
+    if (!status.ready) {
+      return { ...status, waitingOnParent: false, settledKey: null };
+    }
+    const after = await this.queryParentSettlement(this.db);
+    if (!after.settled || after.key !== settlement.key) {
+      this.parentSettledKey = after.settled ? after.key : "";
+      this.caughtUpKey = null;
+      this.resetParentCatchup();
+      return {
+        ready: false,
+        waitingOnParent: !after.settled,
+        observedBytes: null,
+        progress: "parent_changed",
+        settledKey: null,
+      };
+    }
+    this.clearParentRetry();
+    this.caughtUpKey = settlement.key;
+    return { ...status, waitingOnParent: false, settledKey: settlement.key };
+  }
+  private async waitForParents(
+    options: { deferOnUnsettled?: boolean } = {},
+  ): Promise<string | null | typeof DEFERRED_CAPTURE> {
+    if (this.initialized || this.parents.length === 0) return null;
+    for (;;) {
+      if (this.closed) throw new Error("native runtime closed");
+      const status = await this.checkParents();
+      if (status.ready && status.settledKey !== null) return status.settledKey;
+      if (status.waitingOnParent && options.deferOnUnsettled) {
+        return DEFERRED_CAPTURE;
+      }
+      if (!status.waitingOnParent) {
+        this.advanceCatchupDeadline(status.observedBytes);
+      }
+      await new Promise<void>((resolve) => {
+        const timer = setTimeout(() => {
+          this.closeWaiters.delete(wake);
+          resolve();
+        }, 100);
+        const wake = () => {
+          clearTimeout(timer);
+          this.closeWaiters.delete(wake);
+          resolve();
+        };
+        this.closeWaiters.add(wake);
+      });
+    }
+  }
   async pending() {
     if (this.failure) throw this.failure.error;
     if (this.busy || this.first) await this.engine.check();
     if (this.busy) return false;
+    if (!this.initialized && this.parents.length > 0) {
+      const status = await this.checkParents();
+      if (!status.ready) {
+        if (!status.waitingOnParent) {
+          this.advanceCatchupDeadline(status.observedBytes);
+          this.parentRetryTimer ??= setTimeout(() => {
+            this.parentRetryTimer = undefined;
+            this.onReady?.();
+          }, 100);
+        }
+        return false;
+      }
+    }
     if (this.first || await this.engine.pending()) return true;
     const { rows } = await this.db.query(
       `SELECT 1 FROM compute.stream_partition WHERE name=$1 AND dirty

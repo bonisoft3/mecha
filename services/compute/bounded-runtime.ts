@@ -9,7 +9,7 @@ import {
   type Spec,
   stem,
 } from "./main.ts";
-import { type Runner, strictJson } from "./workers.ts";
+import { type Runner, type SelectItem, strictJson } from "./workers.ts";
 import { validateSchemas } from "./portable.ts";
 import { type StagedQueries } from "./query-stages.ts";
 import { StepCage } from "./step-cage.ts";
@@ -706,7 +706,7 @@ export class BoundedRuntime {
     const wasm = async (
       name: string,
       input: string,
-      select?: readonly string[],
+      select?: readonly SelectItem[],
     ) => {
       if (!allowed.has(name)) {
         throw new Error(`undeclared WASM module: ${name}`);
@@ -751,13 +751,13 @@ export class BoundedRuntime {
             wasm: (
               name: string,
               value: unknown,
-              select?: readonly string[],
+              select?: readonly SelectItem[],
             ) => wasm(name, strictJson(value), select),
             wasmFromQuery: async (
               name: string,
               value: unknown,
               query: WasmQueryInput,
-              select?: readonly string[],
+              select?: readonly SelectItem[],
             ) => {
               const encoded = await encodeWasmQueryInput(
                 value,

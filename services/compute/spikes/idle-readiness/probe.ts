@@ -3,16 +3,25 @@ import { NativeRisingWave } from "../../native-risingwave.ts";
 import {
 	type IncrementalProgram,
 	installSources,
-	sourceSchema,
 } from "../../native-sources.ts";
 import { defaultRisingWaveConnect } from "../../risingwave.ts";
-import { dropOwnedSlots, retirePipeline } from "../../native-cleanup.ts";
+import {
+	reconcileNativeResources,
+	retirePipeline,
+} from "../../native-cleanup.ts";
 
-const uri = Deno.env.get("DATABASE_URL");
-if (!uri) throw new Error("DATABASE_URL is required");
+const databaseUrl = Deno.env.get("DATABASE_URL");
+if (!databaseUrl) throw new Error("DATABASE_URL is required");
 const endpoint = Deno.env.get("RISINGWAVE_URL");
 if (!endpoint) throw new Error("RISINGWAVE_URL is required");
-const name = "idle-readiness-probe";
+const runId = crypto.randomUUID().replaceAll("-", "");
+const database = `idle_readiness_probe_${runId}`;
+const parsedUri = new URL(databaseUrl);
+parsedUri.pathname = `/${database}`;
+const uri = parsedUri.href;
+const admin = new pg.Pool({ connectionString: databaseUrl });
+await admin.query(`CREATE DATABASE ${database}`);
+const name = `idle-readiness-probe-${runId.slice(0, 12)}`;
 const table = "rw_idle_probe_items";
 const version = crypto.randomUUID().replaceAll("-", "").repeat(2);
 const program: IncrementalProgram = {
@@ -149,37 +158,28 @@ try {
 		missingPipeline: "rejected",
 	}));
 } finally {
-	await engine.close();
+	const closed: PromiseSettledResult<unknown>[] = await Promise.allSettled([
+		engine.close(),
+	]);
 	if (created) {
-		await retirePipeline(`${endpoint}/pipelines/${name}`);
-		const client = await db.connect();
-		try {
-			const { rows } = await client.query(
-				"SELECT slots,publications FROM compute.native_epoch WHERE name=$1",
-				[name],
-			);
-			for (const row of rows) {
-				await dropOwnedSlots(client, row.slots);
-				for (const pub of row.publications) {
-					if (!/^duckstream_[a-f0-9]+_pub$/.test(pub)) {
-						throw new Error("unexpected probe publication");
-					}
-					await client.query(`DROP PUBLICATION IF EXISTS "${pub}"`);
-				}
-			}
-			await client.query(
-				`DROP SCHEMA IF EXISTS "${sourceSchema(version)}" CASCADE`,
-			);
-			await client.query("DELETE FROM compute.native_epoch WHERE name=$1", [
-				name,
-			]);
-			await client.query("DELETE FROM compute.native_sources WHERE name=$1", [
-				name,
-			]);
-			await client.query(`DROP TABLE public.${table}`);
-		} finally {
-			client.release();
-		}
+		closed.push(
+			...await Promise.allSettled([
+				reconcileNativeResources(db, [], endpoint, undefined, uri),
+			]),
+		);
 	}
-	await db.end();
+	closed.push(...await Promise.allSettled([db.end()]));
+	closed.push(
+		...await Promise.allSettled([
+			admin.query(`DROP DATABASE IF EXISTS ${database}`),
+		]),
+	);
+	closed.push(...await Promise.allSettled([admin.end()]));
+	const errors = closed.flatMap((r) =>
+		r.status === "rejected" ? [r.reason] : []
+	);
+	if (errors.length > 0) {
+		// deno-lint-ignore no-unsafe-finally
+		throw new AggregateError(errors, "idle readiness probe cleanup failed");
+	}
 }

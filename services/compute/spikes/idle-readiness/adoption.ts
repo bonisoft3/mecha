@@ -4,21 +4,22 @@ import { NativeRisingWave } from "../../native-risingwave.ts";
 import { NativeRuntime } from "../../native-runtime.ts";
 import { openNativeReadiness } from "../../native-readiness.ts";
 import {
-	dropOwnedSlots,
 	pipelineSchemaName,
-	retirePipeline,
+	reconcileNativeResources,
 } from "../../native-cleanup.ts";
 import { defaultRisingWaveConnect } from "../../risingwave.ts";
-import type { IncrementalProgram } from "../../native-sources.ts";
+import {
+	type IncrementalProgram,
+	sharedRwSchema,
+} from "../../native-sources.ts";
 
 const databaseUrl = Deno.env.get("DATABASE_URL");
 const endpoint = Deno.env.get("RISINGWAVE_URL");
 if (!databaseUrl || !endpoint) {
 	throw new Error("DATABASE_URL and RISINGWAVE_URL are required");
 }
-const database = `subscription_probe_${
-	crypto.randomUUID().replaceAll("-", "")
-}`;
+const runId = crypto.randomUUID().replaceAll("-", "");
+const database = `subscription_probe_${runId}`;
 const uri = new URL(databaseUrl);
 uri.pathname = `/${database}`;
 const admin = new pg.Pool({ connectionString: databaseUrl });
@@ -30,7 +31,7 @@ const program: IncrementalProgram = JSON.parse(
 		new URL("../../fixtures/native-integration.json", import.meta.url),
 	),
 );
-const name = "subscription-adoption-probe";
+const name = `subscription-adoption-probe-${runId.slice(0, 12)}`;
 const version = crypto.randomUUID().replaceAll("-", "").repeat(2);
 let runtime: NativeRuntime | undefined;
 let empty: NativeRisingWave | undefined;
@@ -181,16 +182,36 @@ try {
 	equal(await runtime!.pending(), false);
 	report.updateWhileCaptureBusy = true;
 	await stop();
+	const sharedSchema = sharedRwSchema(uri.href);
 	await control.query(
-		`DROP SUBSCRIPTION "${pipelineSchemaName(name)}".__readiness`,
+		`DROP SUBSCRIPTION "${sharedSchema}".__readiness`,
 	);
-	const { rows: [state] } = await db.query(
-		"SELECT last_capture_id FROM compute.stream_state WHERE name=$1",
-		[name],
-	);
-	equal(await runtime!.engine.tryAttach(db, state.last_capture_id), false);
 	await start();
-	await value(66);
+	await Promise.race([
+		readiness!.promise,
+		batches!.promise,
+		until(async () => {
+			const { rows } = await control.query(
+				`SELECT s.name
+				   FROM rw_catalog.rw_subscriptions s
+				   JOIN rw_catalog.rw_schemas sc ON sc.id = s.schema_id
+				  WHERE sc.name = '${sharedSchema}' AND s.name = '__readiness'`,
+			);
+			return rows.length === 1;
+		}),
+	]);
+	await control.query(
+		`DECLARE recovered_probe SUBSCRIPTION CURSOR FOR "${sharedSchema}".__readiness FULL`,
+	);
+	const { rows: recoveredSnapshot } = await control.query(
+		"FETCH 1 FROM recovered_probe WITH (timeout = '10s')",
+	);
+	equal(recoveredSnapshot.length, 1);
+	equal(recoveredSnapshot[0].name, name);
+	equal(Number(recoveredSnapshot[0].n), 0);
+	await control.query("CLOSE recovered_probe");
+	await db.query("UPDATE items SET amount=40 WHERE id='one'");
+	await value(86);
 	await until(async () => !await runtime!.pending());
 	report.missingSubscriptionReconstructed = true;
 	report.calculations = calculations;
@@ -208,17 +229,43 @@ try {
 		uri.href,
 	);
 	await empty.initialize(db, {}, []);
-	await control.query(
-		`DECLARE empty_probe SUBSCRIPTION CURSOR FOR "${
-			pipelineSchemaName(`${name}-empty`)
-		}".__readiness FULL`,
+	const emptyAbort = new AbortController();
+	const emptyWatching = NativeRisingWave.subscribeAll(
+		[empty],
+		emptyAbort.signal,
+		() => {},
 	);
-	const { rows: emptySnapshot } = await control.query(
-		"FETCH 1 FROM empty_probe WITH (timeout = '10s')",
-	);
-	equal(emptySnapshot.length, 1);
-	equal(Number(emptySnapshot[0].n), 0);
-	await control.query("CLOSE empty_probe");
+	try {
+		await Promise.race([
+			emptyWatching,
+			until(async () => {
+				const { rows } = await control.query(
+					`SELECT s.name
+					   FROM rw_catalog.rw_subscriptions s
+					   JOIN rw_catalog.rw_schemas sc ON sc.id = s.schema_id
+					  WHERE sc.name = '${sharedSchema}' AND s.name = '__readiness'`,
+				);
+				if (rows.length !== 1) return false;
+				const { rows: wired } = await control.query(
+					`SELECT name FROM "${sharedSchema}".__pending`,
+				);
+				return wired.length === 1 && wired[0].name === `${name}-empty`;
+			}),
+		]);
+		await control.query(
+			`DECLARE empty_probe SUBSCRIPTION CURSOR FOR "${sharedSchema}".__readiness FULL`,
+		);
+		const { rows: emptySnapshot } = await control.query(
+			"FETCH 1 FROM empty_probe WITH (timeout = '10s')",
+		);
+		equal(emptySnapshot.length, 1);
+		equal(emptySnapshot[0].name, `${name}-empty`);
+		equal(Number(emptySnapshot[0].n), 0);
+		await control.query("CLOSE empty_probe");
+	} finally {
+		emptyAbort.abort();
+		await emptyWatching;
+	}
 	report.zeroOutputSubscription = true;
 	console.log(JSON.stringify(report));
 } finally {
@@ -231,24 +278,11 @@ try {
 			control.end(),
 		]),
 	);
-	await retirePipeline(`${endpoint}/pipelines/${name}-empty`);
-	await retirePipeline(`${endpoint}/pipelines/${name}`);
-	const client = await db.connect();
-	try {
-		const { rows: [registry] } = await client.query(
-			"SELECT to_regclass('compute.native_epoch') AS present",
-		);
-		if (registry.present) {
-			for (
-				const row of (await client.query(
-					"SELECT slots FROM compute.native_epoch WHERE name=$1",
-					[name],
-				)).rows
-			) await dropOwnedSlots(client, row.slots);
-		}
-	} finally {
-		client.release();
-	}
+	closed.push(
+		...await Promise.allSettled([
+			reconcileNativeResources(db, [], endpoint, undefined, uri.href),
+		]),
+	);
 	await db.end();
 	await admin.query(`DROP DATABASE ${database}`);
 	await admin.end();

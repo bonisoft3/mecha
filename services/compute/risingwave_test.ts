@@ -296,6 +296,6 @@ Deno.test("configureRisingWaveStorage enables LZ4 on upper levels and Zstd on bo
   assertEquals(executed, [
     "SET bypass_cluster_limits TO true",
     "SELECT id FROM rw_catalog.rw_hummock_compaction_group_configs ORDER BY id",
-    "ALTER COMPACTION GROUP 2, 3 SET compression_algorithm = '0:lz4', compression_algorithm = '1:lz4', compression_algorithm = '2:lz4', compression_algorithm = '3:lz4', compression_algorithm = '4:lz4', compression_algorithm = '5:zstd', compression_algorithm = '6:zstd'",
+    "ALTER COMPACTION GROUP 2, 3 SET compression_algorithm = '0:lz4', compression_algorithm = '1:lz4', compression_algorithm = '2:lz4', compression_algorithm = '3:lz4', compression_algorithm = '4:lz4', compression_algorithm = '5:zstd', compression_algorithm = '6:zstd', disable_auto_group_scheduling = true",
   ]);
 });

@@ -16,13 +16,20 @@ class Exit {
 	constructor(readonly code: number) {}
 }
 
+class OutputLimit extends Error {
+	constructor() {
+		super("WASM output exceeds byte limit");
+	}
+}
+
 /** Runs `module`'s `_start` in a fresh instance; throws with stderr on a nonzero exit or a trap. */
 export function runWasm(
 	module: WebAssembly.Module,
 	stdin: Uint8Array,
 	command: string,
+	maxStdoutBytes?: number,
 ): Uint8Array {
-	const stdout = new Sink();
+	const stdout = new Sink(maxStdoutBytes);
 	const stderr = new Sink();
 	const state: { memory?: WebAssembly.Memory } = {};
 	// Re-read on every access: memory.grow detaches the previous buffer.
@@ -133,6 +140,7 @@ export function runWasm(
 	try {
 		(instance.exports._start as () => void)();
 	} catch (e) {
+		if (e instanceof OutputLimit) throw e;
 		if (!(e instanceof Exit)) {
 			throw new Error(
 				`wasm trapped: ${e instanceof Error ? e.message : e}\n${stderr.text()}`,
@@ -147,11 +155,22 @@ export function runWasm(
 
 class Sink {
 	#chunks: Uint8Array[] = [];
+	#size = 0;
+	#maxBytes?: number;
+	constructor(maxBytes?: number) {
+		this.#maxBytes = maxBytes;
+	}
 	push(chunk: Uint8Array) {
+		if (
+			this.#maxBytes !== undefined && this.#size + chunk.length > this.#maxBytes
+		) {
+			throw new OutputLimit();
+		}
+		this.#size += chunk.length;
 		this.#chunks.push(chunk);
 	}
 	bytes(): Uint8Array {
-		const out = new Uint8Array(this.#chunks.reduce((n, c) => n + c.length, 0));
+		const out = new Uint8Array(this.#size);
 		let at = 0;
 		for (const c of this.#chunks) {
 			out.set(c, at);

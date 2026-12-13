@@ -5,8 +5,8 @@
 import { validateQueryStages, type StagedQueries } from "./query-stages.ts";
 import { ModuleSource } from "npm:@endo/module-source@1.4.0";
 import { endowable } from "./language.ts";
-import { normalizeSelect } from "./wasm-select.ts";
-export { normalizeSelect } from "./wasm-select.ts";
+import { normalizeSelect, type SelectItem } from "./wasm-select.ts";
+export { normalizeSelect, type SelectItem, type SelectPath } from "./wasm-select.ts";
 
 const sha256 = async (bytes: Uint8Array<ArrayBuffer>): Promise<string> =>
   Array.from(new Uint8Array(await crypto.subtle.digest("SHA-256", bytes)))
@@ -21,7 +21,7 @@ export async function executionVersion(): Promise<string> {
 }
 
 /** A job as the runner takes it: the wasm module's name and its stdin, JSON. */
-export type Job = { wasm: string; input: string; select?: readonly string[] };
+export type Job = { wasm: string; input: string; select?: readonly SelectItem[] };
 
 export interface JobCache {
   get(keys: string[]): Promise<Map<string, string>>;
@@ -51,13 +51,35 @@ function reply(worker: Worker, message: unknown): Promise<Record<string, unknown
 /** One run of a computation's module: loaded, asked, and terminated. */
 export class Cage {
   private worker = new Worker(new URL("./cage.ts", import.meta.url), NONE);
+  private queue: Promise<unknown> = Promise.resolve();
+  private closed = false;
+  private pendingReject?: (error: Error) => void;
 
   constructor(private file: string) {}
 
-  async ask(message: unknown): Promise<Record<string, unknown>> {
-    const answer = await reply(this.worker, message);
-    if ("error" in answer) throw new Error(`computation ${this.file}: ${answer.error}`);
-    return answer;
+  ask(message: unknown): Promise<Record<string, unknown>> {
+    const step = () => {
+      if (this.closed) return Promise.reject(new Error(`computation ${this.file}: cage closed`));
+      return new Promise<Record<string, unknown>>((resolve, reject) => {
+        this.pendingReject = reject;
+        reply(this.worker, message).then(
+          (answer) => {
+            if (this.pendingReject === reject) this.pendingReject = undefined;
+            resolve(answer);
+          },
+          (error) => {
+            if (this.pendingReject === reject) this.pendingReject = undefined;
+            reject(error);
+          },
+        );
+      });
+    };
+    const run = this.queue.then(step, step);
+    this.queue = run.then(() => undefined, () => undefined);
+    return run.then((answer) => {
+      if ("error" in answer) throw new Error(`computation ${this.file}: ${answer.error}`);
+      return answer;
+    });
   }
 
   /** The module, as `compile` made it, loaded with the endowments it declares:
@@ -68,6 +90,10 @@ export class Cage {
   }
 
   close() {
+    this.closed = true;
+    const reject = this.pendingReject;
+    this.pendingReject = undefined;
+    reject?.(new Error(`computation ${this.file}: cage closed`));
     this.worker.terminate();
   }
 }
@@ -122,6 +148,8 @@ function defaultConcurrency(): number {
   return Math.max(1, Math.min(16, available));
 }
 
+const ABORTED_ROUND = Symbol("aborted_round");
+
 /** Bounded worker pool running pure wasm jobs, each in a fresh WASI instance.
  * Outputs are returned in job order. */
 export class Runner {
@@ -129,8 +157,15 @@ export class Runner {
   private allWorkers = new Set<Worker>();
   private idle: Worker[] = [];
   private busy = new Map<Worker, (error: Error) => void>();
-  private waiters: { resolve: (worker: Worker) => void; reject: (error: Error) => void }[] = [];
-  private inflight = new Map<string, Promise<string>>();
+  private waiters: { resolve: (worker: Worker) => void; reject: (error: unknown) => void }[] = [];
+  private inflight = new Map<string, {
+    key: string;
+    promise: Promise<string>;
+    controller: AbortController;
+    listeners: Set<(error: unknown) => void>;
+    callers: number;
+    started: boolean;
+  }>();
   private closed = false;
   private memo?: { cache: JobCache; versions: Record<string, string> };
 
@@ -166,20 +201,42 @@ export class Runner {
 
   private spawn(): Worker {
     const worker = new Worker(new URL("./job.ts", import.meta.url), NONE);
-    worker.postMessage({ modules: this.modules });
+    try {
+      worker.postMessage({ modules: this.modules });
+    } catch (error) {
+      worker.terminate();
+      throw error;
+    }
     this.allWorkers.add(worker);
     return worker;
   }
 
-  private acquire(): Promise<Worker> {
+  private acquire(signal?: AbortSignal): Promise<Worker> {
     if (this.closed) return Promise.reject(new Error("WASM runner is closed"));
+    if (signal?.aborted) return Promise.reject(ABORTED_ROUND);
     const ready = this.idle.pop();
     if (ready) return Promise.resolve(ready);
     if (this.allWorkers.size < this.concurrency) {
       return Promise.resolve(this.spawn());
     }
     return new Promise((resolve, reject) => {
-      this.waiters.push({ resolve, reject });
+      const entry = {
+        resolve: (worker: Worker) => {
+          signal?.removeEventListener("abort", onAbort);
+          resolve(worker);
+        },
+        reject: (error: unknown) => {
+          signal?.removeEventListener("abort", onAbort);
+          reject(error);
+        },
+      };
+      const onAbort = () => {
+        const idx = this.waiters.indexOf(entry);
+        if (idx >= 0) this.waiters.splice(idx, 1);
+        reject(ABORTED_ROUND);
+      };
+      this.waiters.push(entry);
+      signal?.addEventListener("abort", onAbort, { once: true });
     });
   }
 
@@ -187,8 +244,14 @@ export class Runner {
     if (!healthy || this.closed) {
       this.allWorkers.delete(worker);
       worker.terminate();
-      if (!this.closed && this.waiters.length > 0 && this.allWorkers.size < this.concurrency) {
-        this.waiters.shift()!.resolve(this.spawn());
+      while (!this.closed && this.waiters.length > 0 && this.allWorkers.size < this.concurrency) {
+        const next = this.waiters.shift()!;
+        try {
+          next.resolve(this.spawn());
+          break;
+        } catch (error) {
+          next.reject(error);
+        }
       }
       return;
     }
@@ -197,9 +260,24 @@ export class Runner {
     else this.idle.push(worker);
   }
 
-  private async execute(job: Job, index: number): Promise<string> {
+  private async execute(
+    job: Job,
+    index: number,
+    signal?: AbortSignal,
+    onFailure?: (error: unknown) => void,
+    onStart?: () => void,
+  ): Promise<string> {
     const select = normalizeSelect(job.select);
-    const worker = await this.acquire();
+    const worker = await this.acquire(signal);
+    if (this.closed) {
+      this.release(worker, false);
+      throw new Error("WASM runner is closed");
+    }
+    if (signal?.aborted) {
+      this.release(worker, true);
+      throw ABORTED_ROUND;
+    }
+    onStart?.();
     let healthy = false;
     try {
       const answer = await new Promise<Record<string, unknown>>((resolve, reject) => {
@@ -220,7 +298,13 @@ export class Runner {
       healthy = true;
       if ("error" in answer) throw new Error(`job ${index} (${job.wasm}): ${answer.error}`);
       return answer.json as string;
+    } catch (error) {
+      onFailure?.(error);
+      throw error;
     } finally {
+      this.busy.delete(worker);
+      worker.onmessage = null;
+      worker.onerror = null;
       this.release(worker, healthy);
     }
   }
@@ -235,28 +319,134 @@ export class Runner {
       // argv[0], stdin bytes, and any output field projection determine the answer.
       return jobKey(version, job);
     })) : [];
+    if (this.closed) throw new Error("WASM runner is closed");
     const retained = memo ? await memo.cache.get([...new Set(keys)]) : new Map<string, string>();
-    const jsons = await Promise.all(jobs.map(async (job, index) => {
-      if (!memo) return await this.execute(job, index);
-      const key = keys[index];
-      const hit = retained.get(key);
-      if (hit !== undefined) return hit;
-      let pending = this.inflight.get(key);
-      if (!pending) {
-        pending = (async () => {
-          try {
-            const json = await this.execute(job, index);
-            await memo.cache.put(key, json);
-            return json;
-          } finally {
-            this.inflight.delete(key);
-          }
-        })();
-        this.inflight.set(key, pending);
+    if (this.closed) throw new Error("WASM runner is closed");
+    const roundAbort = new AbortController();
+    const joined = new Set<{
+      key: string;
+      promise: Promise<string>;
+      controller: AbortController;
+      listeners: Set<(error: unknown) => void>;
+      callers: number;
+      started: boolean;
+    }>();
+    let cancelled = false;
+    let hasFailure = false;
+    let firstFailure: unknown;
+    const failRound = (error: unknown) => {
+      if (error === ABORTED_ROUND) return;
+      if (!hasFailure) {
+        hasFailure = true;
+        firstFailure = error;
       }
-      return await pending;
+      if (cancelled) return;
+      cancelled = true;
+      for (const entry of joined) {
+        entry.listeners.delete(failRound);
+        entry.callers--;
+        if (entry.callers <= 0 && !entry.started) {
+          if (this.inflight.get(entry.key) === entry) {
+            this.inflight.delete(entry.key);
+          }
+          entry.controller.abort();
+        }
+      }
+      joined.clear();
+      roundAbort.abort();
+    };
+    const awaitEntry = (entry: { promise: Promise<string>; started: boolean }): Promise<string> => {
+      if (roundAbort.signal.aborted && !entry.started) return Promise.reject(ABORTED_ROUND);
+      return new Promise<string>((resolve, reject) => {
+        const onRoundAbort = () => {
+          if (!entry.started) reject(ABORTED_ROUND);
+        };
+        roundAbort.signal.addEventListener("abort", onRoundAbort, { once: true });
+        entry.promise.then(
+          (val) => {
+            roundAbort.signal.removeEventListener("abort", onRoundAbort);
+            resolve(val);
+          },
+          (err) => {
+            roundAbort.signal.removeEventListener("abort", onRoundAbort);
+            reject(err);
+          },
+        );
+      });
+    };
+    const settled = await Promise.allSettled(jobs.map(async (job, index) => {
+      try {
+        if (!memo) {
+          return await this.execute(job, index, roundAbort.signal, failRound);
+        }
+        const key = keys[index];
+        const hit = retained.get(key);
+        if (hit !== undefined) return hit;
+        let entry = this.inflight.get(key);
+        if (!entry) {
+          if (cancelled) throw ABORTED_ROUND;
+          const controller = new AbortController();
+          const listeners = new Set<(error: unknown) => void>([failRound]);
+          const created = {
+            key,
+            promise: undefined as unknown as Promise<string>,
+            controller,
+            listeners,
+            callers: 1,
+            started: false,
+          };
+          created.promise = (async () => {
+            try {
+              const json = await this.execute(
+                job,
+                index,
+                controller.signal,
+                (err) => {
+                  for (const fn of [...listeners]) fn(err);
+                },
+                () => {
+                  created.started = true;
+                },
+              );
+              await memo.cache.put(key, json);
+              return json;
+            } catch (err) {
+              if (err !== ABORTED_ROUND) {
+                for (const fn of [...listeners]) fn(err);
+              }
+              throw err;
+            } finally {
+              if (this.inflight.get(key) === created) {
+                this.inflight.delete(key);
+              }
+            }
+          })();
+          this.inflight.set(key, created);
+          joined.add(created);
+          entry = created;
+        } else {
+          if (cancelled) throw ABORTED_ROUND;
+          if (!joined.has(entry)) {
+            entry.callers++;
+            entry.listeners.add(failRound);
+            joined.add(entry);
+          }
+        }
+        return await awaitEntry(entry);
+      } catch (error) {
+        failRound(error);
+        throw error;
+      }
     }));
-    return jsons.map((json) => JSON.parse(json));
+    for (const entry of joined) {
+      entry.listeners.delete(failRound);
+      entry.callers--;
+    }
+    joined.clear();
+    if (hasFailure) throw firstFailure;
+    const unexpected = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+    if (unexpected) throw unexpected.reason;
+    return settled.map((r) => JSON.parse((r as PromiseFulfilledResult<string>).value));
   }
 
   close() {

@@ -929,9 +929,23 @@ Deno.test("RisingWave deployment selects its pinned internal service and ships t
     assert.match(transform.dockerfile.epilogue[2], /client_id: compute/);
     if (duckstreamEngine === "risingwave") {
       assert.equal(risingwave.dockerfile.from.name, "risingwavelabs/risingwave:v3.1.1@sha256:b869358fa704250d25045d3575145ca59cfb67a558a08fa4f8fd375874c24d63");
-      assert.deepEqual(risingwave.dockerfile.cmd, ["single_node"]);
+      assert.deepEqual(risingwave.dockerfile.entrypoint, ["/usr/local/bin/risingwave-entry.sh"]);
+      assert.deepEqual(risingwave.dockerfile.cmd, [
+        "standalone",
+        "--config-path", "/etc/risingwave/risingwave.toml",
+        "--meta-opts=--listen-addr 127.0.0.1:5690 --advertise-addr 127.0.0.1:5690 --backend sqlite --sql-endpoint /root/.risingwave/metadata.db --state-store hummock+fs:///root/.risingwave/state_store --data-directory hummock_001",
+        "--compute-opts=--listen-addr 127.0.0.1:5688 --meta-address http://127.0.0.1:5690 --total-memory-bytes 1879048192 --role both --parallelism 1",
+        "--frontend-opts=--listen-addr 0.0.0.0:4566 --meta-addr http://127.0.0.1:5690 --frontend-total-memory-bytes 268435456",
+        "--compactor-opts=--listen-addr 127.0.0.1:6660 --meta-address http://127.0.0.1:5690 --compactor-total-memory-bytes 1073741824 --compactor-meta-cache-memory-bytes 67108864 --compaction-worker-threads-number 1",
+      ]);
+      assert.ok(risingwave.dockerfile.epilogue.some((line: string) => line.includes("PRAGMA journal_mode=WAL")), "SQLite meta store must enable WAL before RisingWave opens it");
+      assert.ok(risingwave.dockerfile.epilogue.some((line: string) => line.includes("default_parallelism = 1")), "ephemeral RisingWave must bound streaming actor parallelism");
+      assert.ok(risingwave.dockerfile.epilogue.some((line: string) => line.includes("actor_runtime_worker_threads_num = 4")), "single-actor fragments still need multi-threaded Tokio execution across JNI and local SST I/O");
+      assert.ok(risingwave.dockerfile.epilogue.some((line: string) => line.includes("streaming_read_attempt_timeout_ms = 15000")), "local Hummock object-store reads must tolerate container I/O contention");
+      assert.ok(risingwave.dockerfile.epilogue.includes("ENV JAVA_TOOL_OPTIONS=-Xmx512m"), "connector JVM heap must be bounded in local containers");
       assert.ok(risingwave.dockerfile.epilogue.some((line: string) => line.includes("clean_all_foreground_jobs_on_recovery = false")), "recovery must not discard recoverable foreground backfills");
       assert.ok(!risingwave.dockerfile.epilogue.some((line: string) => line.includes("min_sst_retention_time_sec")), "short SST GC grace rejects long-running compactions; retain RisingWave's default");
+      assert.deepEqual(risingwave.compose.volumes, ["/root/.risingwave"]);
       assert.deepEqual(risingwave.compose.healthcheck.test, ["CMD", "portcheck", "--port", "4566"]);
       assert.equal(risingwave.compose.ports, undefined);
       assert.equal(compute.compose.depends_on.risingwave.condition, "service_healthy");

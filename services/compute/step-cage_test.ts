@@ -1,5 +1,6 @@
-import { assertEquals, assertRejects } from "@std/assert";
+import { assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { StepCage, type StepHost } from "./step-cage.ts";
+import { normalizeSelect, projectOutput } from "./wasm-select.ts";
 import { Runner } from "./workers.ts";
 
 const host: StepHost = {
@@ -218,4 +219,85 @@ Deno.test("step cage forwards concurrency and output field selection, and Runner
   await new Promise((r) => setTimeout(r, 40));
   closingRunner.close();
   await closedPromise;
+});
+
+Deno.test("nested wildcard WASM output selection trims >16 MiB cell diagnostics while preserving literal keys", async () => {
+  const sparseOuter = Array(1);
+  const sparseInner = [Array(1)];
+  for (const invalid of [[""], [[]], [[""]], [["a", ""]], [["a", 1 as unknown as string]], sparseOuter, sparseInner]) {
+    assertThrows(() => normalizeSelect(invalid), TypeError, "WASM output select");
+  }
+  assertEquals(
+    JSON.parse(projectOutput('{"a.b":1,"*":2,"nested":{"a.b":{"*":3,"drop":4}}}', [
+      "a.b",
+      "*",
+      ["nested", "a.b", "*"],
+    ])),
+    { "a.b": 1, "*": 2, nested: { "a.b": { "*": 3 } } },
+  );
+
+  // 218-team tournaments serialize >16 MiB of per-cell diagnostics in rare_position_estimates;
+  // projecting reachability in the job worker keeps the reply within StepCage's 16 MiB limit.
+  const filler = "d".repeat(384);
+  const rawCells: Record<string, Record<string, unknown>> = {};
+  const expectedCells: Record<string, Record<string, unknown>> = {};
+  for (let t = 1; t <= 218; t++) {
+    const team: Record<string, unknown> = {};
+    const projectedTeam: Record<string, unknown> = {};
+    for (let r = 0; r < 218; r++) {
+      const reachability = r === 0 ? "reachable" : "impossible";
+      team[String(r)] = { reachability, design: filler, probability: 0 };
+      projectedTeam[String(r)] = { reachability };
+    }
+    rawCells[String(t)] = team;
+    expectedCells[String(t)] = projectedTeam;
+  }
+  const raw = JSON.stringify({
+    team_odds: { "1": { Pos: [100, 0] } },
+    game_importance: { "1": [0.5, null] },
+    rare_position_estimates: rawCells,
+    items: [{ id: 1, drop: "x" }, { id: 2, drop: "y" }],
+    optional: null,
+  });
+  assertEquals(new TextEncoder().encode(raw).byteLength > 16 * 1024 * 1024, true);
+
+  const select = [
+    "team_odds",
+    ["rare_position_estimates", null, null, "reachability"],
+    ["items", null, "id"],
+    ["optional", "inner"],
+  ] as const;
+  const projected = projectOutput(raw, select);
+  assertEquals(new TextEncoder().encode(projected).byteLength < 3 * 1024 * 1024, true);
+
+  using worker = cage(
+    `const r = await host.wasm("odds", {}, [
+       "team_odds",
+       ["rare_position_estimates", null, null, "reachability"],
+       ["items", null, "id"],
+       ["optional", "inner"],
+     ]);
+     return { checkpoint: { teams: Object.keys(r.rare_position_estimates).length, items: r.items, optional: r.optional }, writes: {}, done: true };`,
+  );
+  assertEquals(
+    await worker.advance({
+      ...host,
+      wasm: (_name, _input, sel) => Promise.resolve(JSON.parse(projectOutput(raw, sel))),
+    }, {}),
+    {
+      checkpoint: { teams: 218, items: [{ id: 1 }, { id: 2 }], optional: null },
+      writes: {},
+      done: true,
+    },
+  );
+  assertEquals(JSON.parse(projected).rare_position_estimates, expectedCells);
+  assertEquals(
+    JSON.parse(projectOutput('{"a":{"b":1,"c":2},"m":{"x":{"k":1,"v":2},"y":{"k":3,"v":4}}}', [
+      ["a", "b"],
+      "a",
+      ["m", null, "k"],
+      ["m", "x", "v"],
+    ])),
+    { a: { b: 1, c: 2 }, m: { x: { k: 1, v: 2 }, y: { k: 3 } } },
+  );
 });

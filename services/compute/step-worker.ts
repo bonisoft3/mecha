@@ -74,13 +74,13 @@ addEventListener("message", async (event) => {
       concurrency,
       maxJobs,
       query: (sql: string) => call("query", [sql]),
-      wasm: (name: string, input: unknown, select?: readonly string[]) =>
+      wasm: (name: string, input: unknown, select?: readonly unknown[]) =>
         call("wasm", select === undefined ? [name, input] : [name, input, select]),
       wasmFromQuery: (
         name: string,
         input: unknown,
         query: { path: string[]; sql: string; orderBy: string },
-        select?: readonly string[],
+        select?: readonly unknown[],
       ) => call("wasmFromQuery", select === undefined ? [name, input, query] : [name, input, query, select]),
     });
     const { namespace } = await compartment(

@@ -408,7 +408,10 @@ export class Computation implements Runnable {
     return inputs;
   }
 
-  private async runInCage(cage: Cage, inputs: Record<string, Row[]>): Promise<unknown> {
+  private async runInCage(
+    cage: Cage,
+    inputs: Record<string, Row[]>,
+  ): Promise<unknown> {
     const ran: Job[] = [];
     const outputs: unknown[] = [];
     let { jobs } = await cage.ask({ inputs, seed: this.seed });
@@ -449,8 +452,8 @@ export class Computation implements Runnable {
     }
   }
 
-  // Evaluate a partition batch inside one SES worker instead of spawning an
-  // isolate and re-evaluating multi-megabyte module sources per partition key.
+  // Run partitions across a bounded Cage pool so each partition executes in its
+  // own Compartment while WASM rounds dispatch concurrently to the Runner pool.
   async calculateMany(entries: Iterable<readonly [string, unknown]>): Promise<Record<string, unknown>> {
     const list = [...entries];
     if (list.length === 0) return {};
@@ -463,16 +466,50 @@ export class Computation implements Runnable {
       )
       : undefined;
     const validated = list.map(([key, raw]) => [key, this.validateInputs(raw, boundaries)] as const);
-    const cage = new Cage(this.file);
+    const workerLimit = this.wasm.size === 0
+      ? 1
+      : Math.max(
+        1,
+        Math.min(validated.length, this.runner.concurrency ?? 1),
+      );
+    const cages: Cage[] = [];
     try {
-      await cage.load(this.compiled, this.endowments);
-      const outputs: Record<string, unknown> = {};
-      for (const [key, inputs] of validated) {
-        outputs[key] = await this.runInCage(cage, inputs);
+      for (let i = 0; i < workerLimit; i++) {
+        cages.push(new Cage(this.file));
       }
-      return outputs;
+      const loads = await Promise.allSettled(
+        cages.map((cage) => cage.load(this.compiled, this.endowments)),
+      );
+      const loadFailure = loads.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (loadFailure) throw loadFailure.reason;
+      const results: [string, unknown][] = new Array(validated.length);
+      let nextIndex = 0;
+      let hasError = false;
+      let firstError: unknown;
+      const settled = await Promise.allSettled(
+        cages.map(async (cage) => {
+          while (!hasError) {
+            const index = nextIndex++;
+            if (index >= validated.length) return;
+            const [key, inputs] = validated[index];
+            try {
+              results[index] = [key, await this.runInCage(cage, inputs)];
+            } catch (error) {
+              if (!hasError) {
+                hasError = true;
+                firstError = error;
+              }
+              return;
+            }
+          }
+        }),
+      );
+      if (hasError) throw firstError;
+      const unexpected = settled.find((r): r is PromiseRejectedResult => r.status === "rejected");
+      if (unexpected) throw unexpected.reason;
+      return Object.fromEntries(results);
     } finally {
-      cage.close();
+      for (const cage of cages) cage.close();
     }
   }
 
@@ -733,6 +770,41 @@ export async function computationVersion(
   return await hash(new TextEncoder().encode(strictJson(contract, true)));
 }
 
+export async function computeReadiness(
+  db: { query: pg.Pool["query"] },
+  native: readonly Pick<NativeRuntime, "spec" | "initialization">[],
+) {
+  const pipelines = native.map((runtime) => ({
+    name: runtime.spec.name,
+    ...runtime.initialization,
+  }));
+  const nativeNames = native.map((runtime) => runtime.spec.name);
+  const { rows: pending } = await db.query<{ name: string }>(
+    native.length
+      ? `SELECT b.name FROM compute.batch b
+         JOIN compute.definition d USING (name)
+         LEFT JOIN compute.stream_state s USING (name)
+         WHERE d.enabled
+           AND (
+             b.requested <> b.completed
+             OR b.claimed IS NOT NULL
+             OR (b.name = ANY($1::text[]) AND NOT COALESCE(s.initialized, false))
+           )
+         ORDER BY b.name`
+      : `SELECT b.name FROM compute.batch b
+         JOIN compute.definition d USING (name)
+         WHERE d.enabled AND (b.requested <> b.completed OR b.claimed IS NOT NULL)
+         ORDER BY b.name`,
+    native.length ? [nativeNames] : [],
+  );
+  return {
+    ready: native.every((runtime) => runtime.initialization !== undefined) &&
+      pending.length === 0,
+    pipelines,
+    pending,
+  };
+}
+
 async function main() {
   const { openBatches } = await import("./batches.ts");
   const specs: Spec[] = JSON.parse(need("COMPUTATIONS"));
@@ -884,11 +956,22 @@ async function main() {
       },
     });
   }
-  NativeRuntime.validateGraph(native);
+  const orderedNative = NativeRuntime.validateGraph(native);
+  if (orderedNative.length) {
+    native.splice(0, native.length, ...orderedNative);
+    const nativeOrder = new Map(orderedNative.map((runtime, index) => [runtime.spec.name, index]));
+    batches.sort((a, b) => (nativeOrder.get(a.name) ?? Number.MAX_SAFE_INTEGER) - (nativeOrder.get(b.name) ?? Number.MAX_SAFE_INTEGER));
+  }
   const coordinator = await openBatches(databaseUrl, batches, {
     invalidateOnStart: !native.length,
     async afterBootstrap() {
-      await reconcileNativeResources(nativeDb, native.map((runtime) => runtime.spec.name), Deno.env.get("RISINGWAVE_URL"));
+      await reconcileNativeResources(
+        nativeDb,
+        native.map((runtime) => runtime.spec.name),
+        Deno.env.get("RISINGWAVE_URL"),
+        undefined,
+        databaseUrl,
+      );
       try {
         for (const runtime of native) await runtime.initialize();
       } catch (error) {
@@ -898,12 +981,8 @@ async function main() {
     },
   });
   const service = {
-    async readiness() {
-      const pipelines = native.map((runtime) => ({ name: runtime.spec.name, ...runtime.initialization }));
-      const { rows: pending } = await nativeDb.query<{ name: string }>(
-        "SELECT name FROM compute.batch WHERE requested<>completed OR claimed IS NOT NULL ORDER BY name",
-      );
-      return { ready: native.every((runtime) => runtime.initialization !== undefined) && pending.length === 0, pipelines, pending };
+    readiness() {
+      return computeReadiness(nativeDb, native);
     },
     async refresh(tables?: string[]) {
       if (native.length) throw new Error("native CDC owns computation invalidation");
@@ -918,6 +997,7 @@ async function main() {
     server = serve(service, jwt, Number(Deno.env.get("PORT") || 9997));
     await Promise.race([server.finished, coordinator.promise, readiness.promise, engineFailure.promise.then((error) => { throw error; })]);
   } finally {
+    for (const runtime of native) runtime.abort();
     const closed = await Promise.allSettled([
       readiness?.close(), server?.shutdown(),
     ]);

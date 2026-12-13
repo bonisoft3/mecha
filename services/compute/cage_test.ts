@@ -238,3 +238,30 @@ Deno.test("a module that does not parse fails as one the cage refuses", () => {
   // computation nor the channel every other load failure comes by.
   assertThrows(() => compile("broken.js", "const x = ;"), Error, "computation broken.js: SyntaxError");
 });
+
+Deno.test("declaration inspection during load() never mutates the first partition's Compartment", async () => {
+  // postMessage during load() evaluates enumerable getters on queries/reads;
+  // reusing that Compartment for the first partition made its output differ from subsequent partitions.
+  const cage = new Cage("getter-isolation.js");
+  try {
+    await cage.load(
+      compile(
+        "getter-isolation.js",
+        `let seen = 0;
+         export const reads = ["items"];
+         export const queries = { get items() { seen++; return "SELECT 1"; } };
+         export const plan = () => [];
+         export const finish = () => ({ sink: [{ id: String(seen) }] });`,
+      ),
+      [],
+    );
+    await cage.ask({ inputs: {}, seed: 1 });
+    const first = await cage.ask({ outputs: [] });
+    await cage.ask({ inputs: {}, seed: 1 });
+    const second = await cage.ask({ outputs: [] });
+    assertEquals(first, { out: { sink: [{ id: "0" }] } });
+    assertEquals(second, { out: { sink: [{ id: "0" }] } });
+  } finally {
+    cage.close();
+  }
+});

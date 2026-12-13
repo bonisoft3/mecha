@@ -1295,17 +1295,18 @@ pgTest(
           const total = (await client.query("SELECT count(*)::int AS total FROM teams WHERE name <> 'ignored'")).rows[0].total;
           return { id: "00000000-0000-4000-8000-000000000001", version: "v2", name: "standings", total, digest: `d:${total}` };
         },
-        calculate: async (input) => {
+        calculate: (input) => {
           digestCalculations++;
-          return input;
+          return Promise.resolve(input);
         },
         publish: async (client, value) => {
           digestPublications++;
           await client.query("DELETE FROM standings");
           await client.query("INSERT INTO standings VALUES (1, $1)", [(value as { total: number }).total]);
         },
-        release: async () => {
+        release: () => {
           digestReleased++;
+          return Promise.resolve();
         },
       });
       batches = await openBatches(server.url, [digestSpec], { ...options, invalidateOnStart: true });
@@ -1624,6 +1625,378 @@ pgTest(
     } finally {
       releasePrepare.resolve();
       await batches.close();
+      await db.end();
+    }
+  },
+);
+
+// Regression: onComplete hooks with SET LOCAL lock_timeout raise 55P03 under
+// transient advisory-lock contention; retrying publication preserves completed
+// WASM output instead of failing the worker job and recalculating from scratch.
+pgTest(
+  "publication lock_timeout (55P03) retries direct and staged publish without recalculating",
+  async () => {
+    await using server = await postgres();
+    const db = new pg.Pool({ connectionString: server.url });
+    let directCalculations = 0;
+    let directPublishes = 0;
+    let stagedCalculations = 0;
+    let stagedPublishes = 0;
+    const batches = await openBatches(
+      server.url,
+      [
+        spec({
+          name: "direct",
+          reads: ["games"],
+          to: ["direct_out"],
+          calculate: (input) => {
+            directCalculations++;
+            return Promise.resolve(input);
+          },
+          publish: async (client) => {
+            directPublishes++;
+            if (directPublishes === 1) {
+              await client.query("DO $$ BEGIN RAISE SQLSTATE '55P03'; END $$");
+            }
+          },
+        }),
+        spec({
+          name: "staged",
+          reads: ["games"],
+          to: ["staged_out"],
+          calculate: (input) => {
+            stagedCalculations++;
+            return Promise.resolve(input);
+          },
+          stage: (_client, _output) =>
+            Promise.resolve({
+              publish: async (tx) => {
+                stagedPublishes++;
+                if (stagedPublishes === 1) {
+                  await tx.query("DO $$ BEGIN RAISE SQLSTATE '55P03'; END $$");
+                }
+              },
+              close: () => Promise.resolve(),
+            }),
+        }),
+      ],
+      { coalesceMs: 0, pollInterval: 20 },
+    );
+    try {
+      await batches.invalidate(["games"]);
+      await until(async () =>
+        (await db.query(
+          "SELECT bool_and(requested = completed AND completed = 1) AS done FROM compute.batch",
+        )).rows[0].done
+      );
+      assertEquals(directCalculations, 1);
+      assertEquals(directPublishes, 2);
+      assertEquals(stagedCalculations, 1);
+      assertEquals(stagedPublishes, 2);
+    } finally {
+      await batches.close();
+      await db.end();
+    }
+  },
+);
+
+pgTest(
+  "deferred specs keep pending revisions incomplete for dependents and resume automatically once unblocked",
+  async () => {
+    await using server = await postgres();
+    const db = new pg.Pool({ connectionString: server.url });
+    let blocked = true;
+    let deferPolls = 0;
+    let producerRuns = 0;
+    let consumerRuns = 0;
+    const batches = await openBatches(
+      server.url,
+      [
+        spec({
+          name: "deferred-producer",
+          reads: ["games"],
+          to: ["mid"],
+          defer: () => {
+            deferPolls++;
+            return Promise.resolve(blocked);
+          },
+          calculate: (input) => {
+            producerRuns++;
+            return Promise.resolve(input);
+          },
+        }),
+        spec({
+          name: "downstream-consumer",
+          reads: ["mid"],
+          to: ["out"],
+          calculate: (input) => {
+            consumerRuns++;
+            return Promise.resolve(input);
+          },
+        }),
+      ],
+      { coalesceMs: 0, pollInterval: 20, maxAttempts: 1 },
+    );
+    try {
+      await batches.invalidate(["games"]);
+      await until(() => Promise.resolve(deferPolls >= 2));
+      const { rows } = await db.query<{
+        name: string;
+        completed: string;
+        requested: string;
+        wake: string | null;
+      }>(
+        "SELECT name, completed::text, requested::text, wake::text FROM compute.batch ORDER BY name",
+      );
+      assertEquals(rows, [
+        { name: "deferred-producer", completed: "0", requested: "2", wake: null },
+        { name: "downstream-consumer", completed: "0", requested: "1", wake: null },
+      ]);
+      assertEquals(producerRuns, 0);
+      assertEquals(consumerRuns, 0);
+      blocked = false;
+      await until(async () =>
+        (await db.query(
+          "SELECT bool_and(requested = completed AND completed > 0) AS settled FROM compute.batch",
+        )).rows[0].settled
+      );
+      assertEquals(producerRuns, 1);
+      assertEquals(consumerRuns, 1);
+    } finally {
+      await batches.close();
+      await db.end();
+    }
+  },
+);
+
+pgTest(
+  "a defer() rejection on the background watcher poll rejects batches.promise",
+  async () => {
+    await using server = await postgres();
+    const db = new pg.Pool({ connectionString: server.url });
+    let polls = 0;
+    const batches = await openBatches(
+      server.url,
+      [
+        spec({
+          name: "failing-defer",
+          reads: ["games"],
+          to: ["out"],
+          defer: () => {
+            polls++;
+            if (polls >= 2) {
+              return Promise.reject(new Error("defer poll database failure"));
+            }
+            return Promise.resolve(true);
+          },
+        }),
+      ],
+      { coalesceMs: 0, pollInterval: 20, maxAttempts: 1 },
+    );
+    try {
+      await batches.invalidate(["games"]);
+      await assertRejects(
+        () => batches.promise,
+        Error,
+        "defer poll database failure",
+      );
+    } finally {
+      await batches.close();
+      await db.end();
+    }
+  },
+);
+
+pgTest(
+  "close() drains all in-flight deferred watchers and aggregates multiple failures",
+  async () => {
+    await using server = await postgres();
+    const db = new pg.Pool({ connectionString: server.url });
+    const firstInFlight = Promise.withResolvers<void>();
+    const secondInFlight = Promise.withResolvers<void>();
+    const rejectFirst = Promise.withResolvers<boolean>();
+    const rejectSecond = Promise.withResolvers<boolean>();
+    let pollsA = 0;
+    let pollsB = 0;
+    const batches = await openBatches(
+      server.url,
+      [
+        spec({
+          name: "inflight-defer-a",
+          reads: ["games"],
+          to: ["out_a"],
+          defer: () => {
+            pollsA++;
+            if (pollsA >= 2) {
+              firstInFlight.resolve();
+              return rejectFirst.promise;
+            }
+            return Promise.resolve(true);
+          },
+        }),
+        spec({
+          name: "inflight-defer-b",
+          reads: ["games"],
+          to: ["out_b"],
+          defer: () => {
+            pollsB++;
+            if (pollsB >= 2) {
+              secondInFlight.resolve();
+              return rejectSecond.promise;
+            }
+            return Promise.resolve(true);
+          },
+        }),
+      ],
+      { coalesceMs: 0, pollInterval: 20, maxAttempts: 1 },
+    );
+    let entryTimer: ReturnType<typeof setTimeout> | undefined;
+    let coordinatorClosed = false;
+    try {
+      await batches.invalidate(["games"]);
+      await Promise.race([
+        Promise.all([firstInFlight.promise, secondInFlight.promise]),
+        new Promise<never>((_, reject) => {
+          entryTimer = setTimeout(
+            () => reject(new Error("timed out waiting for both deferred watchers")),
+            10_000,
+          );
+        }),
+      ]);
+      clearTimeout(entryTimer);
+      let closeSettled = false;
+      const closing = batches.close().finally(() => {
+        closeSettled = true;
+        coordinatorClosed = true;
+      });
+      rejectFirst.reject(new Error("first defer failure"));
+      await new Promise((resolve) => setTimeout(resolve, 50));
+      assertEquals(closeSettled, false);
+      rejectSecond.reject(new Error("second defer failure"));
+      const agg = await assertRejects(
+        () => closing,
+        AggregateError,
+        "batch coordinator shutdown failed",
+      );
+      assertEquals(
+        agg.errors.map((e: Error) => e.message).sort(),
+        ["first defer failure", "second defer failure"],
+      );
+      await assertRejects(() => batches.promise, Error, "first defer failure");
+    } finally {
+      clearTimeout(entryTimer);
+      rejectFirst.resolve(false);
+      rejectSecond.resolve(false);
+      if (!coordinatorClosed) await batches.close();
+      await db.end();
+    }
+  },
+);
+
+// Regression: once settleClaim commits, a rejecting post-publication hook must
+// still run release (never discard) and reject the coordinator promise instead
+// of letting a Graphile retry silently exit on the terminal durex.work outcome.
+pgTest(
+  "post-commit publication hook failures run release without discard and reject coordinator",
+  async () => {
+    await using server = await postgres();
+    const db = new pg.Pool({ connectionString: server.url });
+    await db.query(
+      "CREATE TABLE direct_sink (id int PRIMARY KEY); CREATE TABLE staged_sink (id int PRIMARY KEY); CREATE TABLE reasonless_sink (id int PRIMARY KEY)",
+    );
+    try {
+      for (const mode of ["direct", "staged", "reasonless"] as const) {
+        const table = `${mode}_sink`;
+        let discarded = 0;
+        let released = 0;
+        let closed = 0;
+        const batches = await openBatches(
+          server.url,
+          [
+            spec({
+              name: `${mode}_hook_fail`,
+              reads: ["games"],
+              to: [table],
+              calculate: () => Promise.resolve({ id: 1 }),
+              ...(mode === "staged"
+                ? {
+                  stage: () =>
+                    Promise.resolve({
+                      publish: async (tx) => {
+                        await tx.query(`INSERT INTO ${table} (id) VALUES (1)`);
+                        return () => Promise.reject(new Error(`${mode} hook boom`));
+                      },
+                      close: () => {
+                        closed++;
+                        return Promise.resolve();
+                      },
+                    }),
+                }
+                : {}),
+              publish: async (tx) => {
+                await tx.query(`INSERT INTO ${table} (id) VALUES (1)`);
+                return mode === "reasonless"
+                  ? () => Promise.reject()
+                  : () => Promise.reject(new Error(`${mode} hook boom`));
+              },
+              discard: () => {
+                discarded++;
+                return Promise.resolve();
+              },
+              release: () => {
+                released++;
+                return Promise.resolve();
+              },
+            }),
+          ],
+          { coalesceMs: 0, pollInterval: 20 },
+        );
+        let waitTimer: ReturnType<typeof setTimeout> | undefined;
+        try {
+          await batches.invalidateNames([`${mode}_hook_fail`]);
+          const boundedWait = Promise.race([
+            batches.promise,
+            new Promise<never>((_, reject) => {
+              waitTimer = setTimeout(
+                () => reject(new Error(`timed out waiting for ${mode} failure`)),
+                10_000,
+              );
+            }),
+          ]);
+          if (mode === "reasonless") {
+            let caught = false;
+            let reason: unknown = "unset";
+            try {
+              await boundedWait;
+            } catch (err) {
+              caught = true;
+              reason = err;
+            }
+            assertEquals(caught, true);
+            assertEquals(reason, undefined);
+          } else {
+            await assertRejects(() => boundedWait, Error, `${mode} hook boom`);
+          }
+          assertEquals(discarded, 0);
+          assertEquals(released, 1);
+          if (mode === "staged") assertEquals(closed, 1);
+          assertEquals(
+            (await db.query(`SELECT id FROM ${table}`)).rows,
+            [{ id: 1 }],
+          );
+          assertEquals(
+            (await db.query(
+              "SELECT completed::int AS c FROM compute.batch WHERE name = $1",
+              [`${mode}_hook_fail`],
+            )).rows,
+            [{ c: 1 }],
+          );
+        } finally {
+          clearTimeout(waitTimer);
+          await batches.close();
+        }
+      }
+    } finally {
       await db.end();
     }
   },

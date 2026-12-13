@@ -10,8 +10,8 @@ export const pgTest = (name: string, fn: () => Promise<void>) => Deno.test({ nam
 
 export async function postgres() {
   const name = `compute-machine-${crypto.randomUUID().slice(0, 8)}`;
-  await docker(["run", "-d", "--rm", "--name", name, "-e", "POSTGRES_PASSWORD=compute", "-p", "127.0.0.1::5432", DATABASE]);
-  try {
+  await docker(["create", "--name", name, "-e", "POSTGRES_PASSWORD=compute", "-p", "127.0.0.1::5432", DATABASE]);
+  const waitReady = async () => {
     for (let i = 0;; i++) {
       const ready = await new Deno.Command("docker", {
         args: ["exec", name, "pg_isready", "-h", "127.0.0.1", "-qU", "postgres"],
@@ -24,14 +24,23 @@ export async function postgres() {
     }
     const address = await docker(["port", name, "5432/tcp"]);
     if (!/^127\.0\.0\.1:\d+$/.test(address)) throw new Error(`unexpected PostgreSQL address: ${address}`);
-    return {
-      url: `postgresql://postgres:compute@${address}/postgres`,
+    return `postgresql://postgres:compute@${address}/postgres`;
+  };
+  try {
+    await docker(["start", name]);
+    const server = {
+      url: await waitReady(),
+      async restart() {
+        await docker(["restart", "-t", "0", name]);
+        server.url = await waitReady();
+      },
       async [Symbol.asyncDispose]() {
-        await docker(["rm", "-f", name]);
+        await docker(["rm", "-fv", name]);
       },
     };
+    return server;
   } catch (error) {
-    await docker(["rm", "-f", name]);
+    await docker(["rm", "-fv", name]);
     throw error;
   }
 }

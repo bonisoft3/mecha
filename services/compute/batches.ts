@@ -10,7 +10,9 @@ export type BatchSpec = {
 	initialize?(client: pg.PoolClient): Promise<void>;
 	hasCapture?(inputs: unknown): Promise<boolean>;
 	writesCapture?: boolean;
+	defer?(): Promise<boolean>;
 	prepareCapture?(): Promise<unknown>;
+	validatePrepared?(client: pg.PoolClient, prepared: unknown): Promise<boolean>;
 	abortCapture?(prepared: unknown): Promise<void> | void;
 	capture(client: pg.PoolClient, prepared?: unknown): Promise<unknown>;
 	captured?(inputs: unknown): Promise<void>;
@@ -24,10 +26,10 @@ export type BatchSpec = {
 		client: pg.PoolClient,
 		output: unknown,
 	): Promise<{
-		publish(client: pg.PoolClient): Promise<(() => void) | void>;
+		publish(client: pg.PoolClient): Promise<(() => Promise<void> | void) | void>;
 		close(): Promise<void>;
 	}>;
-	publish(client: pg.PoolClient, output: unknown): Promise<void>;
+	publish(client: pg.PoolClient, output: unknown): Promise<(() => Promise<void> | void) | void>;
 	release?(inputs: unknown, output: unknown): Promise<void>;
 	discard?(output: unknown): Promise<void>;
 };
@@ -43,6 +45,9 @@ export type Batches = {
 const TASK = "compute_batch";
 const LOCK = "7267885012713041";
 const TRANSACTION_ATTEMPTS = 25;
+const LOCK_RETRY_MS = 100;
+export const DEFERRED_CAPTURE = Symbol("deferred_capture");
+export const RETRIABLE_CODES = ["40001", "40P01", "55P03"];
 const READ_COMMITTED_MACHINE_HASH = "dd7b02748a65c9c6fe5e56e4220b85e317e2fe56347eac3c725a2ea775079b53";
 const HYBRID_SERIALIZABLE_MACHINE_HASH = "57057ef2d61cf7f7615f134b81822ae725a9b688ccd3bb7c6978ce3b568844e3";
 // The machine whose rules took positional arguments, before a rule was
@@ -114,9 +119,101 @@ export async function openBatches(
 	}
 	const byName = new Map(specs.map((s) => [s.name, s]));
 	const hasPreparedOrWriteCapture = specs.some((s) =>
-		Boolean(s.writesCapture || s.prepareCapture)
+		Boolean(s.writesCapture || s.prepareCapture || s.defer)
 	);
+	const deferPollMs = Math.max(10, Math.min(options.pollInterval ?? 100, 100));
+	let closing = false;
+	const deferredTimers = new Map<string, ReturnType<typeof setTimeout>>();
+	const deferredTasks = new Set<Promise<void>>();
+	const deferredFailure = Promise.withResolvers<never>();
+	deferredFailure.promise.catch(() => {});
 	const { parents, ordered } = computationGraph(specs);
+	async function deferWork(
+		tx: pg.PoolClient,
+		key: string,
+		specName: string,
+	): Promise<boolean> {
+		const work = await getWork(tx, key);
+		if (work.outcome !== null) return true;
+		const { rows: [state] } = await tx.query<{
+			claimed: string | null;
+			requested: string;
+			required: unknown[];
+		}>(
+			`SELECT b.claimed::text AS claimed, b.requested::text AS requested, i.state->'required' AS required
+			 FROM compute.batch b
+			 JOIN hybrid_compute_batch.instance i ON i.id = $2
+			 WHERE b.name = $1`,
+			[specName, work.instance],
+		);
+		if (!state) return false;
+		if (state.claimed !== null) {
+			await tx.query(
+				"UPDATE compute.capture SET inputs=NULL,claimed_coverage=NULL WHERE instance_id=$1",
+				[work.instance],
+			);
+			if (BigInt(state.requested) <= BigInt(state.claimed)) {
+				await tx.query(
+					'SELECT hybrid_compute_batch.deliver($1,\'{"kind":"invalidate","payload":{}}\'::jsonb)',
+					[work.instance],
+				);
+			}
+			await settleWork(tx, key, "failed", {});
+			return true;
+		}
+		const hasRequired = Array.isArray(state.required) &&
+			state.required.length > 0;
+		if (hasRequired) {
+			await tx.query(
+				'SELECT hybrid_compute_batch.deliver($1,\'{"kind":"pin","payload":{"required":[]}}\'::jsonb)',
+				[work.instance],
+			);
+		}
+		await tx.query(
+			'SELECT hybrid_compute_batch.deliver($1,\'{"kind":"claim","payload":{}}\'::jsonb)',
+			[work.instance],
+		);
+		await tx.query(
+			'SELECT hybrid_compute_batch.deliver($1,\'{"kind":"invalidate","payload":{}}\'::jsonb)',
+			[work.instance],
+		);
+		await settleWork(tx, key, "failed", {});
+		if (hasRequired) {
+			await tx.query(
+				"SELECT hybrid_compute_batch.deliver($1,jsonb_build_object('kind','pin','payload',jsonb_build_object('required',$2::jsonb)))",
+				[work.instance, JSON.stringify(state.required)],
+			);
+		}
+		return true;
+	}
+	function watchDeferred(spec: BatchSpec) {
+		if (closing || deferredTimers.has(spec.name) || !spec.defer) return;
+		const timer = setTimeout(() => {
+			deferredTimers.delete(spec.name);
+			if (closing) return;
+			const tracked = (async () => {
+				try {
+					const blocked = Boolean(await spec.defer?.());
+					if (closing) return;
+					if (blocked) {
+						watchDeferred(spec);
+						return;
+					}
+					await transaction(worker.db, async (tx) => {
+						await tx.query("SELECT compute.schedule()");
+					});
+				} catch (error) {
+					deferredFailure.reject(error);
+					throw error;
+				}
+			})().finally(() => {
+				deferredTasks.delete(tracked);
+			});
+			tracked.catch(() => {});
+			deferredTasks.add(tracked);
+		}, deferPollMs);
+		deferredTimers.set(spec.name, timer);
+	}
 	async function transaction<T>(
 		db: pg.Pool,
 		body: (client: pg.PoolClient) => Promise<T>,
@@ -134,9 +231,12 @@ export async function openBatches(
 					await client.query("ROLLBACK");
 					if (
 						!(error instanceof pg.DatabaseError) ||
-						!["40001", "40P01"].includes(error.code ?? "") ||
+						!RETRIABLE_CODES.includes(error.code ?? "") ||
 						attempt >= TRANSACTION_ATTEMPTS - 1
 					) throw error;
+					if (error.code === "55P03") {
+						await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+					}
 				}
 			}
 		} finally {
@@ -222,7 +322,7 @@ export async function openBatches(
 							`unfinished computation ${state.name} has incompatible program version ${state.version}`,
 						);
 					}
-					if (BigInt(state.completed) > 0n) {
+					if (BigInt(state.completed) > 0n && !next.writesCapture) {
 						await client.query(
 							`UPDATE compute.capture c
               SET completed_coverage=coalesce(c.completed_coverage,jsonb_build_object('version',$2::text))
@@ -479,10 +579,32 @@ export async function openBatches(
 							}
 							const retained = pre.claimed !== null &&
 								(!preSpec.hasCapture || await preSpec.hasCapture(pre.inputs));
+							if (!retained && await preSpec.defer?.()) {
+								const deferredNow = await transaction(
+									db,
+									(tx) => deferWork(tx, key, preSpec.name),
+								);
+								if (deferredNow) {
+									watchDeferred(preSpec);
+									return;
+								}
+							}
 							lockEarly = Boolean(preSpec.writesCapture) && !retained;
 							if (!retained && preSpec.prepareCapture) {
-								prepared = await preSpec.prepareCapture();
-								preparedSpec = preSpec;
+								const candidate = await preSpec.prepareCapture();
+								if (candidate === DEFERRED_CAPTURE) {
+									const deferredNow = await transaction(
+										db,
+										(tx) => deferWork(tx, key, preSpec.name),
+									);
+									if (deferredNow) {
+										watchDeferred(preSpec);
+										return;
+									}
+								} else {
+									prepared = candidate;
+									preparedSpec = preSpec;
+								}
 							}
 						}
 						for (let attempt = 0;;) {
@@ -524,9 +646,59 @@ export async function openBatches(
 								}
 								if (spec.prepareCapture && preparedSpec !== spec) {
 									await client.query("ROLLBACK");
-									prepared = await spec.prepareCapture();
+									const candidate = await spec.prepareCapture();
+									if (candidate === DEFERRED_CAPTURE) {
+										const deferredNow = await transaction(
+											db,
+											(tx) => deferWork(tx, key, spec.name),
+										);
+										if (deferredNow) {
+											watchDeferred(spec);
+											return;
+										}
+										continue;
+									}
+									prepared = candidate;
 									preparedSpec = spec;
 									lockEarly = Boolean(spec.writesCapture);
+									continue;
+								}
+								if (
+									spec.validatePrepared &&
+									preparedSpec === spec &&
+									!(await spec.validatePrepared(client, prepared))
+								) {
+									await client.query("ROLLBACK");
+									await spec.abortCapture?.(prepared);
+									prepared = undefined;
+									preparedSpec = undefined;
+									if (await spec.defer?.()) {
+										const deferredNow = await transaction(
+											db,
+											(tx) => deferWork(tx, key, spec.name),
+										);
+										if (deferredNow) {
+											watchDeferred(spec);
+											return;
+										}
+									}
+									if (spec.prepareCapture) {
+										const candidate = await spec.prepareCapture();
+										if (candidate === DEFERRED_CAPTURE) {
+											const deferredNow = await transaction(
+												db,
+												(tx) => deferWork(tx, key, spec.name),
+											);
+											if (deferredNow) {
+												watchDeferred(spec);
+												return;
+											}
+											continue;
+										}
+										prepared = candidate;
+										preparedSpec = spec;
+										lockEarly = Boolean(spec.writesCapture);
+									}
 									continue;
 								}
 								const { rows: [coverage] } = await client.query<{
@@ -591,11 +763,14 @@ export async function openBatches(
 								await client.query("ROLLBACK");
 								if (
 									!(error instanceof pg.DatabaseError) ||
-									!["40001", "40P01"].includes(error.code ?? "") ||
+									!RETRIABLE_CODES.includes(error.code ?? "") ||
 									attempt >= TRANSACTION_ATTEMPTS - 1
 								) throw error;
 								if (sawWrite) lockEarly = true;
 								attempt++;
+								if (error.code === "55P03") {
+									await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+								}
 							}
 						}
 					} finally {
@@ -699,16 +874,24 @@ export async function openBatches(
 						claim.spec.name,
 					]);
 				});
-				await claim.spec.release?.(claim.inputs, {
-					...(claim.inputs as Record<string, unknown>),
-					capture: claim.inputs,
-				});
+				try {
+					await claim.spec.release?.(claim.inputs, {
+						...(claim.inputs as Record<string, unknown>),
+						capture: claim.inputs,
+					});
+				} catch (releaseError) {
+					deferredFailure.reject(releaseError);
+					throw releaseError;
+				}
 				return;
 			}
 			let output: unknown;
 			let settled = false;
 			let committed = false;
+			let hasPostSettleError = false;
+			let postSettleError: unknown;
 			try {
+				let committedHook: (() => Promise<void> | void) | void;
 				try {
 					output = await claim.spec.calculate(claim.inputs, {
 						publish: async (body) => {
@@ -737,16 +920,19 @@ export async function openBatches(
 						let releaseError: Error | undefined;
 						try {
 							const staged = await claim.spec.stage(client, output);
+							let hasPublishError = false;
 							let publishError: unknown;
 							try {
 								for (let attempt = 0;; attempt++) {
+									committedHook = undefined;
 									await client.query("BEGIN ISOLATION LEVEL SERIALIZABLE");
 									try {
 										await client.query("SELECT compute.lock_batches()");
-										const onCommit = await staged.publish(client);
+										const hook = await staged.publish(client);
 										await settleClaim(client);
 										await client.query("COMMIT");
-										onCommit?.();
+										settled = true;
+										committedHook = hook;
 										break;
 									} catch (error) {
 										await client.query("ROLLBACK").catch((rollbackError) => {
@@ -757,12 +943,17 @@ export async function openBatches(
 										if (
 											releaseError ||
 											!(error instanceof pg.DatabaseError) ||
-											!["40001", "40P01"].includes(error.code ?? "") ||
+											!RETRIABLE_CODES.includes(error.code ?? "") ||
 											attempt >= TRANSACTION_ATTEMPTS - 1
 										) throw error;
+										if (error.code === "55P03") {
+											await new Promise((resolve) => setTimeout(resolve, LOCK_RETRY_MS));
+										}
 									}
 								}
+								await committedHook?.();
 							} catch (error) {
+								hasPublishError = true;
 								publishError = error;
 								throw error;
 							} finally {
@@ -772,7 +963,7 @@ export async function openBatches(
 									releaseError = closeError instanceof Error
 										? closeError
 										: new Error(String(closeError));
-									if (publishError !== undefined) {
+									if (hasPublishError) {
 										// deno-lint-ignore no-unsafe-finally
 										throw new AggregateError(
 											[publishError, closeError],
@@ -787,52 +978,91 @@ export async function openBatches(
 							client.release(releaseError);
 						}
 					} else {
-						await transaction(db, async (client) => {
-							await claim.spec.publish(client, output);
+						committedHook = await transaction(db, async (client) => {
+							const hook = await claim.spec.publish(client, output);
 							await settleClaim(client);
+							return hook;
 						});
+						settled = true;
+						await committedHook?.();
 					}
 				} catch (error) {
-					// Committed slices, from this attempt or an earlier one, await
-					// this capture's completion hook; a successor with no change of
-					// its own would never run it.
-					if (
-						claim.spec.supersedeOnForeignKey === false ||
-						!(error instanceof pg.DatabaseError) || error.code !== "23503" ||
-						committed || await claim.spec.published?.(claim.inputs)
-					) {
-						throw error;
-					}
-					const superseded = await transaction(db, async (client) => {
-						const { rows: [state] } = await client.query(
-							"SELECT * FROM compute.batch WHERE name=$1",
-							[claim.spec.name],
-						);
-						if (BigInt(state.requested) <= BigInt(state.claimed)) return false;
-						await client.query(
-							`UPDATE compute.capture SET inputs=NULL,claimed_coverage=NULL,
+					if (settled) {
+						hasPostSettleError = true;
+						postSettleError = error;
+					} else {
+						// Committed slices, from this attempt or an earlier one, await
+						// this capture's completion hook; a successor with no change of
+						// its own would never run it.
+						if (
+							claim.spec.supersedeOnForeignKey === false ||
+							!(error instanceof pg.DatabaseError) || error.code !== "23503" ||
+							committed || await claim.spec.published?.(claim.inputs)
+						) {
+							throw error;
+						}
+						const superseded = await transaction(db, async (client) => {
+							const { rows: [state] } = await client.query(
+								"SELECT * FROM compute.batch WHERE name=$1",
+								[claim.spec.name],
+							);
+							if (BigInt(state.requested) <= BigInt(state.claimed)) return false;
+							await client.query(
+								`UPDATE compute.capture SET inputs=NULL,claimed_coverage=NULL,
             last_superseded=jsonb_build_object('revision',$2::text,'reason','foreign_key_violation','constraint',$3::text,'at',clock_timestamp())
             WHERE instance_id=$1`,
-							[claim.work.instance, state.claimed, error.constraint],
-						);
-						await settleWork(client, key, "failed", {});
-						await client.query("SELECT compute.after_work($1,false)", [
-							claim.spec.name,
-						]);
-						return true;
-					});
-					if (!superseded) throw error;
+								[claim.work.instance, state.claimed, error.constraint],
+							);
+							await settleWork(client, key, "failed", {});
+							await client.query("SELECT compute.after_work($1,false)", [
+								claim.spec.name,
+							]);
+							return true;
+						});
+						if (!superseded) throw error;
+						settled = true;
+					}
 				}
-				settled = true;
 			} finally {
 				if (!settled && output !== undefined) await claim.spec.discard?.(output);
 			}
-			await claim.spec.release?.(claim.inputs, output);
+			try {
+				await claim.spec.release?.(claim.inputs, output);
+			} catch (releaseError) {
+				postSettleError = hasPostSettleError
+					? new AggregateError(
+						[postSettleError, releaseError],
+						"post-publication hook and release failed",
+					)
+					: releaseError;
+				hasPostSettleError = true;
+			}
+			if (hasPostSettleError) {
+				deferredFailure.reject(postSettleError);
+				throw postSettleError;
+			}
 		},
 	});
+	const promise = Promise.race([worker.promise, deferredFailure.promise]);
+	promise.catch(() => {});
 	return {
-		promise: worker.promise,
-		close: worker.close,
+		promise,
+		async close() {
+			closing = true;
+			for (const timer of deferredTimers.values()) clearTimeout(timer);
+			deferredTimers.clear();
+			const settled = await Promise.allSettled([
+				...deferredTasks,
+				worker.close(),
+			]);
+			const errors = settled.flatMap((result) =>
+				result.status === "rejected" ? [result.reason] : []
+			);
+			if (errors.length === 1) throw errors[0];
+			if (errors.length > 1) {
+				throw new AggregateError(errors, "batch coordinator shutdown failed");
+			}
+		},
 		async invalidateNames(names) {
 			for (const name of names) {
 				if (!byName.has(name)) throw new Error(`unknown computation ${name}`);

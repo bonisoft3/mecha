@@ -221,6 +221,30 @@ Deno.test("paged WASM stdout can exceed the commit budget only when computation 
         const output=await host.wasm("stdout",{});
         return {checkpoint:{output},writes:{},done:false};
       `),
+      projected: factory(`
+        const output=await host.wasm("stdout",{},[["cells",null,null,"reachability"]]);
+        return {checkpoint:{reach:output.cells["1"]["0"].reachability},writes:{sink:[{id:"projected",seed:0,value:1,payload:"AP+AQQ=="}]},done:true};
+      `),
+      projectedFactory: staticFactory(
+        compile(
+          "paged-factory.js",
+          `export const reads=["source"]; export const queries={rows:"SELECT id,value FROM source ORDER BY id"};
+           export const plan=()=>[{wasm:"stdout",input:{},select:[["cells",null,null,"reachability"]]}];
+           export const finish=(_inputs,[out])=>({sink:[{id:"factory",seed:0,value:out.cells["1"]["0"].reachability==="impossible"?2:0,payload:"AP+AQQ=="}]});`,
+        ),
+        "paged-factory.js",
+        [],
+      ),
+      unprojectedFactory: staticFactory(
+        compile(
+          "paged-factory-raw.js",
+          `export const reads=["source"]; export const queries={rows:"SELECT id,value FROM source ORDER BY id"};
+           export const plan=()=>[{wasm:"stdout",input:{}}];
+           export const finish=()=>({sink:[]});`,
+        ),
+        "paged-factory-raw.js",
+        [],
+      ),
     },
     `
     const concat=(...parts)=>{
@@ -236,11 +260,11 @@ Deno.test("paged WASM stdout can exceed the commit budget only when computation 
     };
     const section=(id,data)=>concat([id],uleb(data.length),data);
     const string=value=>{const bytes=new TextEncoder().encode(value);return concat(uleb(bytes.length),bytes);};
-    const stdoutModule=size=>{
-      const data=new Uint8Array(size+16);
+    const bytesModule=payload=>{
+      const data=new Uint8Array(payload.length+16);
       const view=new DataView(data.buffer);
-      view.setUint32(0,16,true);view.setUint32(4,size,true);
-      data.fill(97,16);data[16]=34;data[data.length-1]=34;
+      view.setUint32(0,16,true);view.setUint32(4,payload.length,true);
+      data.set(payload,16);
       const body=[0,65,1,65,0,65,1,65,8,16,0,26,11];
       return new WebAssembly.Module(concat(
         [0,97,115,109,1,0,0,0],
@@ -252,6 +276,11 @@ Deno.test("paged WASM stdout can exceed the commit budget only when computation 
         section(10,concat([1],uleb(body.length),body)),
         section(11,concat([1,0,65,0,11],uleb(data.length),data))
       ));
+    };
+    const stdoutModule=size=>{
+      const payload=new Uint8Array(size);
+      payload.fill(97);payload[0]=34;payload[payload.length-1]=34;
+      return bytesModule(payload);
     };
     await action({action:"materialize",query:"rows"});
     const initial={revision:0,checkpoint:null,done:false};
@@ -280,6 +309,39 @@ Deno.test("paged WASM stdout can exceed the commit budget only when computation 
     assert.equal(rows.length,1);
     assert.equal(rows[0].id,"large");
     assert.equal(rows[0].value,length);
+
+    const oversizedJson=new TextEncoder().encode(JSON.stringify({
+      cells:{"1":{"0":{reachability:"impossible",drop:"d".repeat(16*1024*1024+64)}}},
+    }));
+    program.wasm.stdout=bytesModule(oversizedJson);
+
+    db.reset();
+    await action({action:"initialize",manifest});
+    await action({action:"append",chunk:{...capture.identity,table:"source",after:0,next:1,done:true,rows:[{id:"one",value:"7"}]}});
+    await action({action:"materialize",query:"rows"});
+    program.steps=factories.projected;
+    assert.deepEqual(await pagedComputeStep([program],service,capture),{revision:1,checkpoint:{reach:"impossible"},done:true});
+
+    db.reset();
+    await action({action:"initialize",manifest});
+    await action({action:"append",chunk:{...capture.identity,table:"source",after:0,next:1,done:true,rows:[{id:"one",value:"7"}]}});
+    await action({action:"materialize",query:"rows"});
+    delete program.steps;
+    program.factory=factories.unprojectedFactory;
+    await assert.rejects(()=>pagedComputeStep([program],service,capture),/WASM output exceeds byte limit/);
+    program.factory=factories.projectedFactory;
+    assert.deepEqual(await pagedComputeStep([program],service,capture),{revision:1,checkpoint:null,done:true});
+    assert.equal((await action({action:"output",sink:"sink"})).rows[0].value,2);
+
+    program.wasm.stdout=stdoutModule(32*1024*1024+1);
+    db.reset();
+    await action({action:"initialize",manifest});
+    await action({action:"append",chunk:{...capture.identity,table:"source",after:0,next:1,done:true,rows:[{id:"one",value:"7"}]}});
+    await action({action:"materialize",query:"rows"});
+    await assert.rejects(()=>pagedComputeStep([program],service,capture),/WASM output exceeds byte limit/);
+    delete program.factory;
+    program.steps=factories.projected;
+    await assert.rejects(()=>pagedComputeStep([program],service,capture),/WASM output exceeds byte limit/);
     `,
   );
 });

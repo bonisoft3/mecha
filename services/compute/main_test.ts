@@ -811,6 +811,378 @@ pgTest("durable job reuse keeps full phased results after edits, deletions and w
   }
 });
 
+Deno.test("calculateMany isolates concurrent Compartments, dispatches WASM in parallel, and drains siblings on failure", async () => {
+  const dir = await Deno.makeTempDir();
+  const noopCache: JobCache = {
+    get: () => Promise.resolve(new Map()),
+    put: () => Promise.resolve(),
+  };
+  let barrierTimer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    using runner = await Runner.cached({ echo: ECHO }, noopCache);
+    const statefulFile = `${dir}/stateful.js`;
+    await Deno.writeTextFile(
+      statefulFile,
+      `export const reads = ["game"];
+export const queries = { games: "SELECT id FROM game ORDER BY id" };
+let activeId = "";
+const history = [];
+export function plan(inputs, _seed, outputs) {
+  if (outputs.length === 0) {
+    activeId = inputs.games[0].id;
+    history.push(activeId);
+    return [{ wasm: "echo", input: { id: activeId } }];
+  }
+  return [{ wasm: "echo", input: { id: activeId } }];
+}
+export function finish(_inputs, outputs) {
+  return { sink: [{ id: activeId, wasmId: outputs[0].id, seen: history.join(",") }] };
+}`,
+    );
+    let inFlight = 0;
+    let maxInFlight = 0;
+    const firstWave = Promise.withResolvers<void>();
+    let entered = 0;
+    const parallelRunner = {
+      concurrency: 2,
+      async run(jobs: { wasm: string; input: string }[]) {
+        inFlight += jobs.length;
+        entered += jobs.length;
+        if (inFlight > maxInFlight) maxInFlight = inFlight;
+        if (entered >= 2) {
+          clearTimeout(barrierTimer);
+          firstWave.resolve();
+        } else if (barrierTimer === undefined) {
+          barrierTimer = setTimeout(
+            () => firstWave.reject(new Error("expected 2 concurrent WASM rounds")),
+            5_000,
+          );
+        }
+        if (entered <= 2) await firstWave.promise;
+        inFlight -= jobs.length;
+        return await runner.run(jobs);
+      },
+    } as unknown as Runner;
+    const concurrent = await Computation.load(
+      { name: "stateful", file: statefulFile, to: ["sink"], wasm: [`${dir}/echo.wasm`] },
+      parallelRunner,
+    );
+    assertEquals(
+      await concurrent.calculateMany([
+        ["p1", { games: [{ id: "x" }] }],
+        ["p2", { games: [{ id: "y" }] }],
+        ["p3", { games: [{ id: "z" }] }],
+        ["p4", { games: [{ id: "w" }] }],
+      ]),
+      {
+        p1: { sink: [{ id: "x", wasmId: "x", seen: "x" }] },
+        p2: { sink: [{ id: "y", wasmId: "y", seen: "y" }] },
+        p3: { sink: [{ id: "z", wasmId: "z", seen: "z" }] },
+        p4: { sink: [{ id: "w", wasmId: "w", seen: "w" }] },
+      },
+    );
+    assertEquals(maxInFlight, 2);
+
+    // A failing partition stops assigning queued partitions and drains sibling
+    // in-flight WASM rounds and cache.put() writes before calculateMany() rejects.
+    const withDeadline = async <T>(promise: Promise<T>, label: string): Promise<T> => {
+      let timer: ReturnType<typeof setTimeout> | undefined;
+      try {
+        return await Promise.race([
+          promise,
+          new Promise<never>((_, reject) => {
+            timer = setTimeout(() => reject(new Error(`timed out waiting for ${label}`)), 5_000);
+          }),
+        ]);
+      } finally {
+        clearTimeout(timer);
+      }
+    };
+    const siblingEntered = Promise.withResolvers<void>();
+    const failureTriggered = Promise.withResolvers<void>();
+    const releaseSibling = Promise.withResolvers<void>();
+    let siblingFinished = false;
+    const dispatchedIds: string[] = [];
+    const drainingRunner = {
+      concurrency: 2,
+      async run(jobs: { wasm: string; input: string }[]) {
+        const parsed = JSON.parse(jobs[0].input) as { id: string };
+        dispatchedIds.push(parsed.id);
+        if (parsed.id === "fail") {
+          await withDeadline(siblingEntered.promise, "siblingEntered");
+          failureTriggered.resolve();
+          throw new Error("partition wasm boom");
+        }
+        siblingEntered.resolve();
+        await withDeadline(releaseSibling.promise, "releaseSibling");
+        const out = await runner.run(jobs);
+        siblingFinished = true;
+        return out;
+      },
+    } as unknown as Runner;
+    const draining = await Computation.load(
+      { name: "stateful", file: statefulFile, to: ["sink"], wasm: [`${dir}/echo.wasm`] },
+      drainingRunner,
+    );
+    let settledEarly = false;
+    const failingBatch = draining.calculateMany([
+      ["bad", { games: [{ id: "fail" }] }],
+      ["sibling", { games: [{ id: "inflight" }] }],
+      ["unstarted", { games: [{ id: "queued" }] }],
+    ]).finally(() => {
+      settledEarly = true;
+    });
+    try {
+      await withDeadline(failureTriggered.promise, "failureTriggered");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assertEquals(settledEarly, false);
+    } finally {
+      releaseSibling.resolve();
+    }
+    await assertRejects(() => failingBatch, Error, "partition wasm boom");
+    assertEquals(siblingFinished, true);
+    assertEquals(dispatchedIds.includes("queued"), false);
+
+    // Within a single partition returning multiple WASM jobs, Runner.run()
+    // drains started cache.put() writes before rejecting and cancels queued jobs
+    // waiting in acquire() so they never execute after a round fails.
+    const multiJobFile = `${dir}/multi-job.js`;
+    await Deno.writeTextFile(
+      multiJobFile,
+      `export const reads = [];
+export const queries = {};
+export function plan(_inputs, _seed, outputs) {
+  if (outputs.length > 0) return [];
+  return [
+    { wasm: "echo", input: { id: "good" } },
+    { wasm: "echo", input: { id: "bad" } },
+  ];
+}
+export function finish() {
+  return { sink: [] };
+}`,
+    );
+    const putEntered = Promise.withResolvers<void>();
+    const putFailureTriggered = Promise.withResolvers<void>();
+    const releasePut = Promise.withResolvers<void>();
+    let putCompleted = false;
+    const blockingCache: JobCache = {
+      get: () => Promise.resolve(new Map()),
+      put: async (_key, value) => {
+        if (value.includes('"bad"')) {
+          await withDeadline(putEntered.promise, "putEntered");
+          putFailureTriggered.resolve();
+          throw new Error("cache put boom");
+        }
+        putEntered.resolve();
+        await withDeadline(releasePut.promise, "releasePut");
+        putCompleted = true;
+      },
+    };
+    using multiRunner = await Runner.cached({ echo: ECHO }, blockingCache, { concurrency: 2 });
+    const multiComp = await Computation.load(
+      { name: "multi-job", file: multiJobFile, to: ["sink"], wasm: [`${dir}/echo.wasm`] },
+      multiRunner,
+    );
+    let multiSettled = false;
+    const multiRun = multiComp.calculateMany([["p1", {}]]).finally(() => {
+      multiSettled = true;
+    });
+    try {
+      await withDeadline(putFailureTriggered.promise, "putFailureTriggered");
+      await new Promise((resolve) => setTimeout(resolve, 20));
+      assertEquals(multiSettled, false);
+    } finally {
+      releasePut.resolve();
+    }
+    await assertRejects(() => multiRun, Error, "cache put boom");
+    assertEquals(putCompleted, true);
+
+    const queuedPuts: string[] = [];
+    const retryGetGate = Promise.withResolvers<Map<string, string>>();
+    let gateRetryGet = false;
+    let retryGateTimer: ReturnType<typeof setTimeout> | undefined;
+    const countingCache: JobCache = {
+      get: (keys) => {
+        if (gateRetryGet && keys.length === 1) {
+          retryGateTimer = setTimeout(
+            () => retryGetGate.reject(new Error("timed out waiting for retryGetGate")),
+            5_000,
+          );
+          return retryGetGate.promise;
+        }
+        return Promise.resolve(new Map());
+      },
+      put: (_key, value) => {
+        if (value.includes('"trigger-abort"')) {
+          clearTimeout(retryGateTimer);
+          queueMicrotask(() => retryGetGate.resolve(new Map()));
+          return Promise.reject(new Error("put0 failed"));
+        }
+        queuedPuts.push(value);
+        return Promise.resolve();
+      },
+    };
+    using serialRunner = await Runner.cached({ echo: ECHO }, countingCache, { concurrency: 1 });
+    await assertRejects(
+      () =>
+        serialRunner.run([
+          { wasm: "echo", input: "not JSON" },
+          { wasm: "echo", input: '{"id":"q1"}' },
+          { wasm: "echo", input: '{"id":"q2"}' },
+          { wasm: "echo", input: '{"id":"q3"}' },
+        ]),
+      Error,
+    );
+    assertEquals(queuedPuts, []);
+
+    // A retry resuming immediately on the microtask where a sibling failure
+    // cancels an unstarted inflight entry gets a fresh execution instead of
+    // joining the aborted entry before its async `finally` runs.
+    gateRetryGet = true;
+    const round1Abort = serialRunner.run([
+      { wasm: "echo", input: '{"id":"trigger-abort"}' },
+      { wasm: "echo", input: '{"id":"pass-through"}' },
+      { wasm: "echo", input: '{"id":"retry-key"}' },
+    ]);
+    const immediateRetry = serialRunner.run([
+      { wasm: "echo", input: '{"id":"retry-key"}' },
+    ]);
+    await assertRejects(() => round1Abort, Error, "put0 failed");
+    assertEquals(await immediateRetry, [{ id: "retry-key" }]);
+    gateRetryGet = false;
+
+    // When two rounds share a queued key and round A fails before the shared
+    // entry starts, round A detaches and rejects immediately without waiting
+    // for round B's execution of the shared entry to finish.
+    const roundADispatched = Promise.withResolvers<void>();
+    const releaseRoundAFail = Promise.withResolvers<void>();
+    const roundBJoined = Promise.withResolvers<void>();
+    const roundBEnteredPut = Promise.withResolvers<void>();
+    const releaseRoundBPut = Promise.withResolvers<void>();
+    const SavedWorkerForShared = globalThis.Worker;
+    let sharedGetCalls = 0;
+    try {
+      globalThis.Worker = class extends SavedWorkerForShared {
+        constructor(specifier: string | URL, options?: WorkerOptions) {
+          super(specifier, options);
+          const origPost = this.postMessage.bind(this);
+          this.postMessage = (message: unknown) => {
+            if (
+              typeof message === "object" && message !== null &&
+              (message as { input?: unknown }).input === "not JSON"
+            ) {
+              roundADispatched.resolve();
+              releaseRoundAFail.promise.then(() => origPost(message));
+              return;
+            }
+            origPost(message);
+          };
+        }
+      };
+      const sharedCache: JobCache = {
+        get: () => {
+          sharedGetCalls++;
+          if (sharedGetCalls === 2) {
+            queueMicrotask(() => queueMicrotask(() => roundBJoined.resolve()));
+          }
+          return Promise.resolve(new Map());
+        },
+        put: async (_key, value) => {
+          if (value.includes('"shared-queued"')) {
+            roundBEnteredPut.resolve();
+            await withDeadline(releaseRoundBPut.promise, "releaseRoundBPut");
+          }
+        },
+      };
+      using sharedRunner = await Runner.cached({ echo: ECHO }, sharedCache, { concurrency: 1 });
+      let roundAError: unknown;
+      const roundA = sharedRunner.run([
+        { wasm: "echo", input: "not JSON" },
+        { wasm: "echo", input: '{"id":"shared-queued"}' },
+      ]).then(
+        () => {
+          throw new Error("expected roundA to fail");
+        },
+        (err) => {
+          roundAError = err;
+        },
+      );
+      await withDeadline(roundADispatched.promise, "roundADispatched");
+      const roundB = sharedRunner.run([
+        { wasm: "echo", input: '{"id":"shared-queued"}' },
+      ]);
+      await withDeadline(roundBJoined.promise, "roundBJoined");
+      releaseRoundAFail.resolve();
+      try {
+        await withDeadline(roundBEnteredPut.promise, "roundBEnteredPut");
+        await withDeadline(roundA, "roundA");
+        assert(roundAError instanceof Error);
+      } finally {
+        releaseRoundBPut.resolve();
+      }
+      assertEquals(await withDeadline(roundB, "roundB"), [{ id: "shared-queued" }]);
+    } finally {
+      globalThis.Worker = SavedWorkerForShared;
+    }
+
+    // Closing the runner in the same turn as `run()` rejects cleanly instead
+    // of posting to a terminated worker.
+    const closeRaceRunner = new Runner({ echo: await WebAssembly.compile(ECHO.slice()) }, { concurrency: 1 });
+    const closeRaceRun = closeRaceRunner.run([{ wasm: "echo", input: '{"id":"race"}' }]);
+    closeRaceRunner.close();
+    await withDeadline(
+      assertRejects(() => closeRaceRun, Error, "WASM runner is closed"),
+      "closeRaceRun",
+    );
+
+    // If spawning a replacement worker after an unhealthy worker release throws
+    // or job postMessage throws synchronously, waiters reject cleanly and `busy`
+    // retains no terminated worker entries.
+    const OriginalWorker = globalThis.Worker;
+    let workerSpawns = 0;
+    let failNextSpawn = false;
+    try {
+      using brokenSpawnRunner = new Runner({ echo: await WebAssembly.compile(ECHO.slice()) }, { concurrency: 1 });
+      globalThis.Worker = class extends OriginalWorker {
+        constructor(specifier: string | URL, options?: WorkerOptions) {
+          workerSpawns++;
+          if (failNextSpawn) {
+            throw new Error("worker spawn boom");
+          }
+          super(specifier, options);
+          const origPost = this.postMessage.bind(this);
+          let msgCount = 0;
+          this.postMessage = (message: unknown) => {
+            msgCount++;
+            if (msgCount === 2 && workerSpawns === 1) {
+              failNextSpawn = true;
+              throw new Error("sync postMessage boom");
+            }
+            origPost(message);
+          };
+        }
+      };
+      const crashRun = brokenSpawnRunner.run([{ wasm: "echo", input: '{"id":"crash"}' }]);
+      const waiterRun = brokenSpawnRunner.run([{ wasm: "echo", input: '{"id":"stranded"}' }]);
+      await withDeadline(
+        assertRejects(() => crashRun, Error, "sync postMessage boom"),
+        "crashRun",
+      );
+      await withDeadline(
+        assertRejects(() => waiterRun, Error, "worker spawn boom"),
+        "waiterRun",
+      );
+      assertEquals((brokenSpawnRunner as unknown as { busy: Map<unknown, unknown> }).busy.size, 0);
+    } finally {
+      globalThis.Worker = OriginalWorker;
+    }
+  } finally {
+    clearTimeout(barrierTimer);
+    await Deno.remove(dir, { recursive: true });
+  }
+});
+
 Deno.test("compute readiness is authenticated, uncached, and distinguishes unsettled batches", async () => {
   let ready = false;
   let calls = 0;

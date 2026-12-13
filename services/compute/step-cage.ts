@@ -1,15 +1,15 @@
-import { compile, normalizeSelect, strictJson } from "./workers.ts";
+import { compile, normalizeSelect, type SelectItem, strictJson } from "./workers.ts";
 import { endowable } from "./language.ts";
 
 export type StepQuery = { path: string[]; sql: string; orderBy: string };
 export type StepHost = {
   query(sql: string): Promise<Record<string, unknown>[]>;
-  wasm(name: string, input: unknown, select?: readonly string[]): Promise<unknown>;
+  wasm(name: string, input: unknown, select?: readonly SelectItem[]): Promise<unknown>;
   wasmFromQuery(
     name: string,
     input: unknown,
     query: StepQuery,
-    select?: readonly string[],
+    select?: readonly SelectItem[],
   ): Promise<unknown>;
   seed: number;
   concurrency?: number;

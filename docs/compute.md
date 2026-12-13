@@ -245,9 +245,9 @@ This path uses disk-backed DuckDB with a 32 MB engine budget instead of the
 in-memory query path above. Each capture gets a separate Query Durable Object.
 Immutable source relations transfer in chunks of at most 128 rows and 256 KiB;
 query results, scratch relations, checkpoints and output remain in DuckDB.
-Step queries, ordinary WASM inputs and commits have an 8 MiB limit. Private
-WASM stdout may reach 16 MiB inside the Compute Worker; the computation must
-compact or page it before committing. Golaberto retains only the odds fields
+Step queries, ordinary WASM inputs and commits have an 8 MiB limit. Projected
+WASM replies may reach 16 MiB across the step boundary and inside the Compute
+Worker; the computation must compact or page them before committing. Golaberto retains only the odds fields
 used by its finish stage in a checkpoint of at most 4 MiB, then emits pages of
 at most 256 KiB. Restarting from that checkpoint does not repeat WASM.
 A revision compare-and-set
@@ -259,9 +259,11 @@ refuses an integer literal its double neither prints back as nor holds
 exactly, such as the int64 2^53+1.
 `wasmFromQuery(name, input, {path, sql, orderBy}, select?)` fills an existing empty array
 inside a small input envelope from an ordered SQL relation, and both `wasm` and
-`wasmFromQuery` accept an optional `select` field list to retain only needed
-top-level JSON properties before worker IPC and Zstd-compressed `bytea` job-cache
-storage. Native servers expose `host.concurrency` matching the bounded WASI
+`wasmFromQuery` accept an optional `select` list of literal top-level JSON
+property names (`string`) or nested path tuples (`(string | null)[]`, where
+`null` matches every object entry or array element at that depth) to project
+only needed fields before worker IPC, the 16 MiB reply check, and
+Zstd-compressed `bytea` job-cache storage. Native servers expose `host.concurrency` matching the bounded WASI
 worker pool (`COMPUTE_WASM_WORKERS` or hardware concurrency capped at 16) and a
 fixed `host.maxJobs = 64` per bounded step so checkpoint boundaries stay
 hardware-independent while sliding worker queues remain saturated; Cloudflare
@@ -455,13 +457,17 @@ retained inputs after changing engines. Computations without a descriptor keep
 the existing snapshot contract.
 
 Snapshot mode reads one repeatable-read PostgreSQL snapshot. Native mode uses
-RisingWave's transactional `postgres-cdc` shared source (`transactional = 'true'`).
-Row-local PostgreSQL projections maintain
-private current-row carrier tables in the source transaction, including deletes
-and truncation. These tables normalize UUID limbs, calendar values and numerical
-carriers; they contain current state, not queued jobs. Installation fences writes
-while backfilling once per computation version. Steady-state projection work is
-indexed by the changed source key.
+one database-scoped RisingWave transactional `postgres-cdc` shared source
+(`"rw__cdc_<hash>".pg_shared_source`, `transactional = 'true'`) backed by a single
+`FOR TABLES IN SCHEMA duckstream_carriers` publication and replication slot.
+Row-local PostgreSQL projections maintain content-addressed current-row carrier
+tables (`duckstream_carriers.c_<hash>`) in the source transaction, deduplicated
+by `(source_table, fields, projection)` across all computations, including
+deletes and truncation. These tables normalize UUID limbs, calendar values and
+numerical carriers; they contain current state, not queued jobs. Installation
+fences writes while backfilling each new carrier once. Steady-state projection
+work is indexed by the changed source key, and unreferenced carriers are retired
+once their last owning computation upgrades or is removed.
 
 Each declared output maps rows to a computation partition. RisingWave maintains
 `stream EXCEPT captured` and its inverse. The coordinator reads every difference and validation
@@ -517,14 +523,16 @@ completed work. pg_duckpipe independently feeds the lake and does not supply thi
 input frontier.
 
 Native readiness is event-driven. Each pipeline maintains a single-row
-`__pending` count over its `pending_<name>` views and a `__readiness` subscription.
-Counting rows rather than weights preserves replacements whose insertion and
-retraction sum to zero. A dedicated PostgreSQL-protocol connection opens a `FULL`
-cursor (snapshot followed by changes) and blocks on `FETCH 1` with a 30-second
-timeout. A timeout only renews the fetch; it does not scan readiness or force a
-barrier. Positive `Insert`/`UpdateInsert` records wake the existing durable batch
-coordinator. Retracted positive counts are not fresh work. Counts can remain equal
-while RisingWave emits changes; notifications are hints, not captured data.
+`__pending` count over its `pending_<name>` views, and `"rw__cdc_<hash>".__pending`
+unions all active pipelines' counts under one multiplexed `"rw__cdc_<hash>".__readiness`
+subscription. Counting rows rather than weights preserves replacements whose
+insertion and retraction sum to zero. One dedicated PostgreSQL-protocol
+connection opens a `FULL` cursor (snapshot followed by changes) and blocks on
+`FETCH 64` with a 30-second timeout. A timeout only renews the fetch; it does
+not scan readiness or force a barrier. Positive `Insert`/`UpdateInsert` records
+wake the named computation on the durable batch coordinator. Retracted positive
+counts are not fresh work. Counts can remain equal while RisingWave emits
+changes; notifications are hints, not captured data.
 
 PostgreSQL sink repair triggers mark owned partitions dirty and send
 `compute_native_ready` at commit. The listener subscribes before startup
@@ -532,10 +540,14 @@ reconciliation, so repairs missed while the process was stopped remain discovera
 Only authoritative runtime readiness schedules work. Duplicate hints coalesce;
 queued batches already own their wake. Completion and capture abortion request
 another readiness check because an event can arrive while capture is busy.
-Initial computations, including empty inputs, retain their startup reconciliation.
+Initial computations, including empty inputs, retain their startup reconciliation;
+uninitialized downstream pipelines wait until their producer pipelines publish
+their initial sinks and RisingWave CDC catches up, while steady-state invalidation
+remains owned solely by RisingWave CDC.
 Non-retryable capture failures also wake the lifecycle so they cannot sit undetected
-until a future CDC event. Serialization failures and deadlocks in capture transactions
-remain owned by the coordinator's retry loop. No 500 ms native readiness loop remains.
+until a future CDC event. Serialization failures, deadlocks, and lock timeouts
+(`40001`, `40P01`, `55P03`) in claim and publication transactions remain owned by
+the coordinator's retry loop. No 500 ms native readiness loop remains.
 
 Capture, acknowledgment and durable publication retain their existing protocol
 and explicit flushes. Stream/listener failure fails the service; restart opens a
@@ -548,17 +560,19 @@ connection; transaction-mode pooling cannot preserve `LISTEN` registration.
 The 30-second fetch timeout is not a source-to-sink latency guarantee; natural
 RisingWave barriers and CDC still determine visibility.
 
-The generated SQL fingerprint includes the count and subscription. Upgrading an
-older pipeline reconstructs it through the existing baseline/slot ownership
-protocol; large materialized-view rebuilds can make the first startup expensive.
-Unchanged subsequent starts reuse the same pipeline. Warm attach also verifies
-the subscription exists; a missing subscription requires reconstruction. This is a Mecha runtime
+The generated SQL fingerprint includes the per-pipeline `__pending` count, while
+`subscribeAll` reconciles the multiplexed `"rw__cdc_<hash>".__pending` view and
+`"rw__cdc_<hash>".__readiness` subscription across active pipelines before opening its
+`FULL` cursor. Upgrading an older pipeline reconstructs it without disturbing
+unchanged sibling pipelines sharing `"rw__cdc_<hash>".pg_shared_source`; large
+materialized-view rebuilds can make the first startup expensive. Unchanged
+subsequent starts reuse the same pipeline. This is a Mecha runtime
 change, independent of the renderer and its release targets.
 
 Startup emits one `native_attachment` decision per pipeline, with `attached`
 or a specific rejection reason. Reasons distinguish computation/source versions,
-endpoint and SQL changes, missing ownership resources, lost or unflushed WAL slots,
-unfinished DDL, missing relations/subscription and capture acknowledgment mismatch.
+endpoint, connector configuration and SQL changes, missing ownership resources, lost or unflushed WAL slots,
+unfinished DDL, missing shared source/carrier/relations and capture acknowledgment mismatch.
 Diagnostics do not include connection URLs, SQL text or capture contents. Catalog
 errors fail startup rather than being interpreted as permission to reconstruct.
 DDL belonging to another schema does not invalidate attachment; a DDL job whose
@@ -627,7 +641,7 @@ warm restart with a missed update, PostgreSQL-only repair, an update while
 capture is held busy, reconstruction after subscription removal, and a
 zero-output subscription. It needs an administrative `DATABASE_URL`, an existing
 `service` role, and `RISINGWAVE_URL`; it creates and removes a disposable database
-and pipeline. Do not run its fixed-name pipeline concurrently with itself.
+and uniquely suffixed pipeline schemas.
 [[../services/compute/spikes/idle-readiness/adoption-results.json|Recorded results]]
 include cleanup verification; they are correctness evidence, not a performance
 benchmark.

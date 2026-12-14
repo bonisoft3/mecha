@@ -164,9 +164,8 @@ own port, hashed from its repo, project and `discriminator` (bayt's
 `#port.publish`): two apps on one machine each keep a stable origin, and two
 checkouts of one collide on the bind until one sets the variable. Only what a
 person brings up publishes it; integrate's closure keeps it private, its
-checkers reaching `https://caddy:8443` on the cluster network. The plain
-`:8080` listener exists inside the container for the healthcheck and is
-deliberately not published, so there is no second transport to drift onto.
+checkers reaching `https://caddy:8443` on the cluster network. Pronto’s localhost HTTP launch maps the same host port to the container’s
+plain `:8080` listener on loopback. See [[../../../plugins/pronto/docs/pronto-hmr]].
 mecha's own stack is the exception: its proxy serves plain HTTP on host 8080,
 which its smoke suites and benchmark address.
 
@@ -176,17 +175,15 @@ Browsers speak h2 only over TLS with a certificate they trust, and an untrusted
 certificate is worse than plain HTTP: its interstitial blocks WebAuthn, where
 `http://localhost` is a secure context. The door answers two names:
 
-- `localhost`, a person's browser on the host. `sayt setup` issues a mkcert
-  pair into the consumer's gitignored `.certs/` (`verbs: certs`), `sayt launch`
-  issues one if setup has not (`verbs: certsLaunch`); the image copies it and
-  `develop: watch` syncs a re-issued one. Trusting it, `mise exec -- mkcert
-  -install`, is left to a human because it writes the system keychain; setup
-  prints the command. Without a pair, Caddy serves its own CA.
+- `localhost`, a person's browser on the host. Pronto's HTTPS launcher issues
+  the pair in `.certs/` using the active mkcert CA. It reuses a valid pair
+  signed by that CA with the required hostnames. Trust the CA once with
+  `mise exec -- mkcert -install`.
 - `caddy`, a client on the cluster's network: the integrate checkers. Caddy's
   own CA signs it, and the checkers ignore certificate errors: deno for that
   host only, Chromium browser-wide, because a context's `ignoreHTTPSErrors`
   does not reach a service worker's fetches. Its own site block, so mkcert's
-  pair, which names localhost only, never sends Caddy to a public CA for a name
+  pair never sends Caddy to a public CA for a name
   only the cluster resolves.
 
 ## The origin

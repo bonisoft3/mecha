@@ -492,6 +492,57 @@ Deno.test({
   },
 });
 
+// An app whose accounts come from a provider still lets a person protect one
+// with a passkey: none makes an account, and the one enrolled signs in by the
+// provider identity linked to its account, which admission is written for.
+Deno.test({
+  name: "an enrolled passkey signs into the account its linked provider identity admits, and none makes an account",
+  ...opts,
+  async fn() {
+    const serve = createHandler({ admission: true, passkeys: "enrolled", providers: providersFrom(k => k === "OIDC_GOOGLE_CLIENT_ID" ? "app" : undefined, { providers: ["google"] }) });
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN (e->>'method' = 'provider' AND e->>'issuer' = 'https://accounts.google.com' AND e->>'sub' = 'g-enrolled')
+        OR (e->>'method' = 'passkey' AND e->'links' @> '[{"issuer": "https://accounts.google.com", "sub": "g-enrolled"}]')`;
+    try {
+      const fresh = await passkey();
+      const start = await serve(atDoor("/auth/register/start", {}, door));
+      assertEquals(start.status, 403);
+      assertEquals((await start.json()).error, "a passkey here is enrolled from an account's ways in");
+      const guest = await (await handler(post("/auth/guest", {}))).json();
+      assertEquals((await serve(atDoor("/auth/register/start", {}, door, guest.token))).status, 403);
+      const made = await (await handler(atDoor("/auth/register/start", {}, door))).json();
+      assertEquals((await serve(atDoor("/auth/register/verify", { state: made.state, response: fresh.register(made.challenge, `https://${door}`) }, door))).status, 403);
+
+      // The passkeys, as an account's ways in enrol them; the owner's account
+      // linked to the admitted identity, a stranger's to none.
+      const owner = await account();
+      const stranger = await enroll(await passkey());
+      await sql`INSERT INTO mecha_auth.identity_link (provider, issuer, sub, user_id, email)
+        VALUES ('google', 'https://accounts.google.com', 'g-enrolled', ${owner.user.id}::uuid, 'owner@example.test')`;
+      const login = async (key: Awaited<ReturnType<typeof passkey>>) => {
+        const begun = await (await serve(atDoor("/auth/login/start", {}, door))).json();
+        return serve(atDoor("/auth/login/verify", { state: begun.state, response: await key.login(begun.challenge, `https://${door}`, { counter: 7 }) }, door));
+      };
+      const signedIn = await login(owner.key);
+      assertEquals(signedIn.status, 200, await signedIn.clone().text());
+      assertEquals((await signedIn.json()).user.id, owner.user.id);
+      assertEquals((await login(stranger.key)).status, 403);
+      const verify = (token: string) => serve(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${token}` } }));
+      const user = { id: owner.user.id, handle: owner.user.handle };
+      assertEquals((await verify(await issueUserToken(user, { signin: { method: "passkey" } }))).status, 204);
+      // The link admits the passkey that would remain: removing it from the
+      // account's ways would leave the owner no way back in.
+      const unlink = await serve(atDoor("/auth/ways/remove", { kind: "provider", provider: "google", issuer: "https://accounts.google.com", sub: "g-enrolled" }, door, undefined, owner.jar, `https://${door}`));
+      assertEquals([unlink.status, await unlink.json()], [409, { error: "the link that admits this account's passkeys" }]);
+      assertEquals((await sql`SELECT 1 FROM mecha_auth.identity_link WHERE sub = 'g-enrolled'`).length, 1);
+      await sql`DELETE FROM mecha_auth.identity_link WHERE sub = 'g-enrolled'`;
+      assertEquals((await verify(await issueUserToken(user, { signin: { method: "passkey" } }))).status, 403);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+    }
+  },
+});
+
 async function mint(table: string) {
   const user = await sql`INSERT INTO app_user (id, handle)
     VALUES (gen_random_uuid(), ${"gk-" + crypto.randomUUID().slice(0, 8)}) RETURNING id, handle`;

@@ -7,6 +7,8 @@ import postgres from "postgres";
 import {
   type AdminPolicy,
   type AuthDb,
+  type Passkeys,
+  passkeysOf,
   authCore,
   type Query,
   type RecoveryConfig,
@@ -558,6 +560,7 @@ const ELECTRIC_URL = Deno.env.get("ELECTRIC_URL");
 export type AuthHandlerOptions = {
   accountsOnly?: boolean;
   admission?: boolean;
+  passkeys?: Passkeys;
   eventsUrl?: string;
   admin?: AdminPolicy;
   rpId?: string;
@@ -591,6 +594,7 @@ export function coreFor(opts: AuthHandlerOptions) {
   return authCore({
     accountsOnly: opts.accountsOnly ?? ACCOUNTS_ONLY,
     admission: opts.admission ?? ADMISSION,
+    passkeys: opts.passkeys ?? PASSKEYS,
     db: authDb,
     publishFlagEvent: async (event) => {
       const response = await (opts.fetcher ?? fetch)(new URL("/audit", opts.eventsUrl ?? required("AUTH_EVENTS_URL")), {
@@ -614,6 +618,7 @@ export function coreFor(opts: AuthHandlerOptions) {
 
 const ADMISSION = Deno.env.get("AUTH_ADMISSION") === "true";
 const ACCOUNTS_ONLY = Deno.env.get("AUTH_ACCOUNTS_ONLY") === "true";
+const PASSKEYS = passkeysOf(Deno.env.get("AUTH_PASSKEYS"));
 const core = coreFor({});
 export const { links, tickets, issueUserToken } = core;
 

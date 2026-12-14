@@ -9,7 +9,7 @@
 // /electric/v1/shape.
 import type { PGlite } from '@electric-sql/pglite'
 import { createRestHandler, scopeSql, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
-import { type AdminPolicy, type AuthDb, authCore, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
+import { type AdminPolicy, type AuthDb, authCore, type Passkeys, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
 import {
   androidOrigins,
   STACK_ISSUER,
@@ -31,6 +31,7 @@ export interface EdgeClusterConfig {
   armFlagAudit?: () => Promise<void>
   publishFlagEvent?: (event: Row) => Promise<void>
   admission?: boolean
+  passkeys?: Passkeys
   accountsOnly?: boolean
   admin?: AdminPolicy
   db: PGlite
@@ -310,6 +311,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const auth = authCore({
     db: authDb,
     admission: cfg.admission,
+    passkeys: cfg.passkeys,
     accountsOnly,
     admin: cfg.admin,
     publishFlagEvent: cfg.publishFlagEvent,

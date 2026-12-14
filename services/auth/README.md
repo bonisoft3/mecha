@@ -73,6 +73,9 @@ names its account (a resident key).
   account is held, the passkey being proven, for the reader to take or leave.
 - A registration's challenge is spent with the account it makes, and stays
   spent after that account is deleted: one answer makes one account, once.
+- `AUTH_PASSKEYS=enrolled` refuses both (403): a passkey then makes no account
+  and promotes no guest, and is a way in only once an account adds it at
+  [Ways in](#ways-in). Unset or `signup`, the above.
 - `POST /auth/rename {name}` with a session renames its account, guest or
   person: the handle's name changes and its suffix stays (400, 409 as above),
   and the session comes back issued again as it was signed in and until it

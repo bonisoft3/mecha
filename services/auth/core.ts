@@ -114,9 +114,25 @@ export function resolveRecoveryConfig(opts: {
 }
 
 class AdmissionDenied extends Error {}
+/** A link's removal that would leave the account's passkeys unadmitted. */
+class StrandsPasskeys extends Error {}
+
+/** What a passkey may do: make an account and sign into it (`signup`), or
+ * only sign into an account it was enrolled in from its ways in
+ * (`enrolled`), an app whose accounts come from its providers. */
+export type Passkeys = "signup" | "enrolled";
+
+export function passkeysOf(raw: string | undefined): Passkeys {
+  if (raw === undefined || raw === "" || raw === "signup") return "signup";
+  if (raw === "enrolled") return "enrolled";
+  throw new Error(`AUTH_PASSKEYS is ${JSON.stringify(raw)}, not signup or enrolled`);
+}
+
+const ENROLLED_ONLY = "a passkey here is enrolled from an account's ways in";
 
 export type AuthCoreConfig = {
   admission?: boolean;
+  passkeys?: Passkeys;
   accountsOnly?: boolean;
   db: AuthDb;
   secret: string;
@@ -454,17 +470,34 @@ export function authCore(cfg: AuthCoreConfig) {
     return allNotified;
   }
 
-  async function admitted(proof: Proof, query: Query = db.query): Promise<boolean> {
+  /** Whether the app admits `user` signed in as `proof` says. A passkey or a
+   * recovery code proves an account, not an identity elsewhere, so its
+   * evidence names the account and the providers linked to it, which an app
+   * admitting a provider's identity admits it by. */
+  async function admitted(user: string | null, proof: Proof, query: Query = db.query): Promise<boolean> {
     if (accountsOnly && proof.acr === GUEST_ACR) return false;
     if (!cfg.admission) return true;
     if (!proof.signin) return false;
-    const [row] = await query("SELECT mecha_auth.admit_session($1::text::jsonb) AS admitted", [JSON.stringify(proof.signin)]);
+    let evidence: Row = proof.signin;
+    if (user !== null && (proof.signin.method === "passkey" || proof.signin.method === "recovery_code")) {
+      const links = await query(
+        `select provider, issuer, sub, email from mecha_auth.identity_link
+           where user_id = $1::uuid order by provider, issuer, sub`,
+        [user],
+      );
+      evidence = {
+        ...proof.signin,
+        account: user,
+        links: links.map((l) => ({ provider: l.provider, issuer: l.issuer, sub: l.sub, ...(l.email ? { email: l.email } : {}) })),
+      };
+    }
+    const [row] = await query("SELECT mecha_auth.admit_session($1::text::jsonb) AS admitted", [JSON.stringify(evidence)]);
     return row.admitted === true;
   }
 
   async function accountStatus(claims: Row | null): Promise<401 | 403 | 204> {
     if (!isSession(claims) || claims.iss !== STACK_ISSUER) return 401;
-    if (claims.acr === GUEST_ACR || claims.guest === true || !(await admitted(proofOf(claims)))) return 403;
+    if (claims.acr === GUEST_ACR || claims.guest === true || !(await admitted(claims.sub as string, proofOf(claims)))) return 403;
     const [row] = await db.query(
       `SELECT EXISTS (SELECT 1 FROM mecha_auth.webauthn_credential WHERE user_id = $1::uuid)
            OR EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE user_id = $1::uuid) AS registered`, [claims.sub]);
@@ -473,14 +506,14 @@ export function authCore(cfg: AuthCoreConfig) {
 
   const account = async (claims: Row | null) => (await accountStatus(claims)) === 204;
 
-  async function admit(proof: Proof) {
-    if (!(await admitted(proof))) throw new AdmissionDenied();
+  async function admit(user: string | null, proof: Proof, query: Query = db.query) {
+    if (!(await admitted(user, proof, query))) throw new AdmissionDenied();
   }
 
   /** A session for `user`, signed in as `proof` says, until `exp`, issued as
    * the stack (the database floor acts only on the stack's tokens). */
   async function issueUserToken(user: Person, proof: Proof, exp = now() + USER_TOKEN_TTL_S) {
-    await admit(proof);
+    await admit(user.id, proof);
     return sign(sessionClaims(STACK_ISSUER, user, proof, exp));
   }
 
@@ -699,7 +732,7 @@ export function authCore(cfg: AuthCoreConfig) {
     });
   }
 
-  const device = deviceSession({ secret, origin: cfg.origin, still, admitted, issue: (user, proof) => issueUserToken(user, proof) });
+  const device = deviceSession({ secret, origin: cfg.origin, still, admitted: (user, proof) => admitted(user, proof), issue: (user, proof) => issueUserToken(user, proof) });
 
   // --- Ways in: an account's, added and removed while signed in -----------
   //
@@ -893,7 +926,23 @@ export function authCore(cfg: AuthCoreConfig) {
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
     const events: SecurityNotification[] = [];
-    const outcome = await db.tx(async (q) => {
+    let outcome: string;
+    try {
+      outcome = await removing(own, body, events);
+    } catch (e) {
+      if (!(e instanceof StrandsPasskeys)) throw e;
+      return jsonError(409, "the link that admits this account's passkeys");
+    }
+    if (outcome === "revoked") return jsonError(401, "not signed in");
+    if (outcome === "none") return jsonError(404, "no such way in");
+    if (outcome === "current") return jsonError(409, "the way this device signed in by");
+    if (outcome === "last") return jsonError(409, "the last way in");
+    await dispatchNotifications(events);
+    return json(200, { removed: true });
+  }
+
+  function removing(own: Owner, body: Row, events: SecurityNotification[]) {
+    return db.tx(async (q) => {
       const authz = await authorize(q, own.user.id, own, true, true);
       if (!authz.ok) return "revoked";
       const listed = await waysOf(q, own.user.id);
@@ -909,10 +958,16 @@ export function authCore(cfg: AuthCoreConfig) {
       if (remainingUsable.length === 0) return "last";
       if (target.kind === "passkey") await q("delete from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [target.id, own.user.id]);
       else {
+        // An app admitting passkeys by the account's links would refuse them
+        // once the link that admits them goes; the removal rolls back.
+        const asPasskey: Proof = { signin: { method: "passkey" } };
+        const guarded = cfg.admission === true && listed.some((w) => w.kind === "passkey");
+        const before = guarded && await admitted(own.user.id, asPasskey, q);
         await q(
           "delete from mecha_auth.identity_link where issuer = $1 and sub = $2 and user_id = $3::uuid",
           [target.issuer, target.sub, own.user.id],
         );
+        if (before && !(await admitted(own.user.id, asPasskey, q))) throw new StrandsPasskeys();
       }
       events.push(
         await recordEvent(
@@ -929,12 +984,6 @@ export function authCore(cfg: AuthCoreConfig) {
       await completeRecovery(q, own.user.id, authz.readyRecoveryId, own.way, events);
       return "removed";
     });
-    if (outcome === "revoked") return jsonError(401, "not signed in");
-    if (outcome === "none") return jsonError(404, "no such way in");
-    if (outcome === "current") return jsonError(409, "the way this device signed in by");
-    if (outcome === "last") return jsonError(409, "the last way in");
-    await dispatchNotifications(events);
-    return json(200, { removed: true });
   }
 
   /** Mint a fresh batch of single-use recovery codes, revoking any previous
@@ -1015,7 +1064,6 @@ export function authCore(cfg: AuthCoreConfig) {
     const body = await readBody(req);
     if (!body || typeof body.code !== "string") return jsonError(400, "recovery code required");
     const proof = recoveryCodeProof(now());
-    await admit(proof);
     const normalized = normalizeRecoveryCode(body.code);
     if (normalized.length < 8) return jsonError(401, "invalid recovery code");
     const codeHash = await hashRecoveryCode(normalized);
@@ -1031,6 +1079,8 @@ export function authCore(cfg: AuthCoreConfig) {
       const userId = row.user_id as string;
       const [u] = await q("select handle from app_user where id = $1::uuid", [userId]);
       if (!u) return null;
+      // Refused, the code stays unspent with the rollback.
+      await admit(userId, proof, q);
       const [rem] = await q(
         `select count(*)::int as remaining from mecha_auth.recovery_code
            where user_id = $1::uuid and used_at is null and revoked_at is null`,
@@ -1409,7 +1459,7 @@ export function authCore(cfg: AuthCoreConfig) {
         return null;
       }
       if (row.revoked_at !== null || row.expired || row.proof === null || row.way === null) return null;
-      if (!(await admitted(row.proof as Proof, q))) throw new AdmissionDenied();
+      await admit(row.user_id as string, row.proof as Proof, q);
       await q("update mecha_auth.auth_refresh_token set replaced_by = $1 where token_hash = $2", [nextHash, hash]);
       await q(
         `insert into mecha_auth.auth_refresh_token (token_hash, user_id, family_id, proof, way, expires_at)
@@ -1445,6 +1495,7 @@ export function authCore(cfg: AuthCoreConfig) {
   // --- Passkeys -----------------------------------------------------------
 
   async function registerStart(req: Request): Promise<Response> {
+    if (cfg.passkeys === "enrolled") return jsonError(403, ENROLLED_ONLY);
     const subject = await subjectOf(req);
     if (subject === "refused") return jsonError(401, "invalid token");
     const claims = subject.claims;
@@ -1488,6 +1539,7 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function registerVerify(req: Request): Promise<Response> {
+    if (cfg.passkeys === "enrolled") return jsonError(403, ENROLLED_ONLY);
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
     const st = await readState(body, "register");
@@ -1510,7 +1562,7 @@ export function authCore(cfg: AuthCoreConfig) {
     const userId = st.userId as string;
     const handle = st.handle as string;
     const proof = passkeyProof(userVerified, now());
-    await admit(proof);
+    await admit(userId, proof);
     // The challenge is spent with the account it makes, and outlives a
     // deletion of it: one answer makes one account, once.
     let made: "made" | "replayed" | "promoted";
@@ -1809,7 +1861,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (!spent) return jsonError(401, "authentication verification failed");
     const user = { id: cred.user_id as string, handle: cred.handle as string };
     const proof = passkeyProof(userVerified, now());
-    await admit(proof);
+    await admit(user.id, proof);
     const way: Way = { kind: "passkey", credential: cred.id as string };
     // The account is held with the refusal: the passkey is proven, and
     // switching to it at /auth/session/switch needs no second ceremony.
@@ -1824,7 +1876,7 @@ export function authCore(cfg: AuthCoreConfig) {
 
   async function guest(req: Request): Promise<Response> {
     const proof = guestProof(now());
-    await admit(proof);
+    await admit(null, proof);
     // Any origin may mint a guest for its own token; only the door's own is
     // given this browser's cookie (session.ts), and only when it asks: a page
     // minting ahead of the reader (`cookie: false`) adopts the guest once it
@@ -1980,7 +2032,7 @@ export function authCore(cfg: AuthCoreConfig) {
     providers: cfg.providers,
     links,
     device,
-    admit: cfg.admission ? admit : undefined,
+    admit: cfg.admission ? (proof: Proof) => admit(null, proof) : undefined,
     issue: nativeSession,
     tickets,
     nativeSchemes: cfg.nativeSchemes,

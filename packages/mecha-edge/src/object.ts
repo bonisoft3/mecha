@@ -74,6 +74,7 @@ export interface EdgeEnv {
 
 export interface EdgeOptions {
   admission?: boolean
+  passkeys?: EdgeClusterConfig['passkeys']
   accountsOnly?: boolean
   admin?: EdgeClusterConfig['admin']
   recovery?: EdgeClusterConfig['recovery']
@@ -127,7 +128,7 @@ const earliest = (...times: (number | null)[]): number | null => {
   return min
 }
 
-export function edgeObject({ assets, tables, schema, admission, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, flags, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
+export function edgeObject({ assets, tables, schema, admission, passkeys, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, flags, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
   if (compute?.physicalSnapshots && !compute.reader) throw new Error('physical snapshots require an immutable reader owner')
   // pgl_step reaches the step through the isolate: one set of machines per Worker.
   installHostStep(machines, functions, flagHost())
@@ -222,7 +223,7 @@ export function edgeObject({ assets, tables, schema, admission, accountsOnly, ad
             if (!this.env.EVENTS) throw new Error('flag audit needs the events stream')
             await this.env.EVENTS.send([{ ...event, received_at: new Date().toISOString() }])
           },
-          db, tables, schema, admission, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
+          db, tables, schema, admission, passkeys, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
           recovery: resolvedRecovery,
           androidApkKeyHashes: env('ANDROID_APK_KEY_HASHES'),
           nativeSchemes: env('NATIVE_SCHEMES'),

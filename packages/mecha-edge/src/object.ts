@@ -74,7 +74,6 @@ export interface EdgeEnv {
 
 export interface EdgeOptions {
   admission?: boolean
-  passkeys?: EdgeClusterConfig['passkeys']
   accountsOnly?: boolean
   admin?: EdgeClusterConfig['admin']
   recovery?: EdgeClusterConfig['recovery']
@@ -128,7 +127,7 @@ const earliest = (...times: (number | null)[]): number | null => {
   return min
 }
 
-export function edgeObject({ assets, tables, schema, admission, passkeys, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, flags, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
+export function edgeObject({ assets, tables, schema, admission, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, flags, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
   if (compute?.physicalSnapshots && !compute.reader) throw new Error('physical snapshots require an immutable reader owner')
   // pgl_step reaches the step through the isolate: one set of machines per Worker.
   installHostStep(machines, functions, flagHost())
@@ -195,13 +194,15 @@ export function edgeObject({ assets, tables, schema, admission, passkeys, accoun
           const v = (this.env as unknown as Record<string, unknown>)[name]
           return typeof v === 'string' ? v : undefined
         }
-        // The deployment's section turns its providers on, as the auth
-        // service's does; one without the settings to sign in through it
+        // The deployment's section turns its providers on and says what a
+        // passkey may do, as the auth service's does; one without the settings to sign in through it
         // refuses the object's start (providersFrom), and the release writes
         // each setting the program gives (bundle/edge.ts).
         const deployment = edgeDeployment(config, this.env as unknown as Record<string, unknown>)
         const strings = Object.fromEntries(Object.entries(this.env).filter(([, v]) => typeof v === 'string')) as Record<string, string>
-        const providers = providersFrom(env, identityOf(deployment, strings) ?? { providers: [] })
+        const identity = identityOf(deployment, strings) ?? { providers: [] }
+        const providers = providersFrom(env, identity)
+        const passkeys = identity.passkeys ?? 'signup'
         const resolvedRecovery = resolveRecoveryConfig({
           envDelay: env('AUTH_RECOVERY_DELAY_S'),
           envCodes: env('AUTH_RECOVERY_CODES'),

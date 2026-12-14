@@ -166,5 +166,5 @@ Deno.test("a deployment's broker expands from the environment and is refused nam
     assertEquals(e.message.includes(value), false);
   }
   assertThrows(() => identityOf(brokered, {}), Error, "BROKER is not set (deployment staging's identity.broker)");
-  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?}");
+  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?, passkeys?: \"enrolled\"}");
 });

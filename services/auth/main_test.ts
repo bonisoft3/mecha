@@ -504,6 +504,9 @@ Deno.test({
       RETURN (e->>'method' = 'provider' AND e->>'issuer' = 'https://accounts.google.com' AND e->>'sub' = 'g-enrolled')
         OR (e->>'method' = 'passkey' AND e->'links' @> '[{"issuer": "https://accounts.google.com", "sub": "g-enrolled"}]')`;
     try {
+      // The terminal draws its sign-in by the deployment's mode, as the service says.
+      assertEquals((await (await serve(new Request("http://auth/auth/oidc"))).json()).passkeys, "enrolled");
+      assertEquals((await (await handler(new Request("http://auth/auth/oidc"))).json()).passkeys, "signup");
       const fresh = await passkey();
       const start = await serve(atDoor("/auth/register/start", {}, door));
       assertEquals(start.status, 403);

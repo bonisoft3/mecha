@@ -315,6 +315,9 @@ export type Config = {
   /** The door this request came through, which the provider redirects back to. */
   origin: (req: Request) => string;
   providers: Record<string, Provider>;
+  /** What a passkey may do here, which the terminal draws its sign-in by;
+   * unstated, it signs up. */
+  passkeys?: "signup" | "enrolled";
   links: Links;
   admit?: (proof: Proof) => Promise<void>;
   device: Device;
@@ -1208,7 +1211,7 @@ go.addEventListener("click", async () => {
     // A provider signing in by credential names the client its button asks with.
     if (req.method === "GET" && path === PREFIX) {
       const credential = Object.fromEntries(Object.entries(cfg.providers).filter(([, p]) => p.credential).map(([name, p]) => [name, p.client]));
-      return Promise.resolve(Response.json({ providers: Object.keys(cfg.providers), credential }, { headers: { "cache-control": "no-store" } }));
+      return Promise.resolve(Response.json({ providers: Object.keys(cfg.providers), credential, passkeys: cfg.passkeys ?? "signup" }, { headers: { "cache-control": "no-store" } }));
     }
     if (req.method === "POST" && path === `${PREFIX}/session`) return nativeSession(req);
     const m = /^\/auth\/oidc\/([a-z][a-z0-9]*)\/(start|callback|manage|nonce|credential|button|button\.js|client-metadata\.json)$/.exec(path);

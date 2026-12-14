@@ -122,12 +122,6 @@ class StrandsPasskeys extends Error {}
  * (`enrolled`), an app whose accounts come from its providers. */
 export type Passkeys = "signup" | "enrolled";
 
-export function passkeysOf(raw: string | undefined): Passkeys {
-  if (raw === undefined || raw === "" || raw === "signup") return "signup";
-  if (raw === "enrolled") return "enrolled";
-  throw new Error(`AUTH_PASSKEYS is ${JSON.stringify(raw)}, not signup or enrolled`);
-}
-
 const ENROLLED_ONLY = "a passkey here is enrolled from an account's ways in";
 
 export type AuthCoreConfig = {
@@ -2030,6 +2024,7 @@ export function authCore(cfg: AuthCoreConfig) {
     secret,
     origin: cfg.origin,
     providers: cfg.providers,
+    passkeys: cfg.passkeys ?? "signup",
     links,
     device,
     admit: cfg.admission ? (proof: Proof) => admit(null, proof) : undefined,

@@ -219,7 +219,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
       if (req.method === 'POST' && path === '/auth/shape') return await shapeToken(req)
       if (req.method === 'GET' && path === '/auth/whoami') return json(200, user)
       // The browser tier turns no provider on: a page signs in as a guest.
-      if (req.method === 'GET' && path === '/auth/oidc') return json(200, { providers: [], credential: {} })
+      if (req.method === 'GET' && path === '/auth/oidc') return json(200, { providers: [], credential: {}, passkeys: 'signup' })
       // Browser-tier sessions live solely in memory with no cookie handoff.
       if (req.method === 'POST' && (path === '/auth/session/adopt' || path === '/auth/signout')) return new Response(null, { status: 204 })
       if (path.startsWith('/crud/')) return await crud(req)

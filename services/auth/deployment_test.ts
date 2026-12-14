@@ -1,6 +1,8 @@
 // deno-lint-ignore no-import-prefix
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.13";
-import { deploymentProviders } from "./deployment.ts";
+import { deploymentIdentity } from "./deployment.ts";
+
+const deploymentProviders = async (env: Record<string, string>) => (await deploymentIdentity(env)).providers;
 
 // The program's settings, as the cluster hands them to the auth service: the
 // program's broker in Google's place, the Ory broker's own client for email.
@@ -49,4 +51,22 @@ Deno.test("a node runtime's providers and broker are its deployment's section's"
 // so one auth service had two sources of providers; config.json is the one.
 Deno.test("an auth service told no config.json refuses to start", async () => {
   await assertRejects(() => deploymentProviders({ ...PROGRAM, PRONTO_DEPLOYMENT: "dev" }), Error, "PRONTO_CONFIG is not set");
+});
+
+// The dev stack signs up with passkeys where a release enrolls them, so the
+// mode is the deployment's, not the program's: one image runs both.
+Deno.test("a deployment's passkeys mode is its section's, signup where it states none", async () => {
+  const path = await written({
+    dev: { tier: "dev", target: "compose", identity: { providers: [] } },
+    live: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "enrolled" } },
+    alone: { tier: "production", target: "k8s", identity: { providers: [], passkeys: "enrolled" } },
+    odd: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "off" } },
+  });
+  const at = (name: string) => deploymentIdentity({ ...PROGRAM, PRONTO_CONFIG: path, PRONTO_DEPLOYMENT: name });
+  assertEquals((await at("dev")).passkeys, "signup");
+  assertEquals((await at("live")).passkeys, "enrolled");
+  await assertRejects(() => at("alone"), Error, "deployment alone's identity enrolls passkeys and offers no provider");
+  await assertRejects(() => at("odd"), Error, "deployment odd's identity is not {providers, broker?, passkeys?: \"enrolled\"}");
+  // A stack generated before the mode moved here would otherwise sign up where it enrolled.
+  await assertRejects(() => deploymentIdentity({ ...PROGRAM, PRONTO_CONFIG: path, PRONTO_DEPLOYMENT: "live", AUTH_PASSKEYS: "enrolled" }), Error, "AUTH_PASSKEYS is set, but the passkeys mode is the deployment's identity");
 });

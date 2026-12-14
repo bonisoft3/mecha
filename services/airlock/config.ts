@@ -102,21 +102,24 @@ export function expandedSink(effect: string, sink: Sink, env: { readonly [name: 
 
 /** What the deployment's section says of sign-in, its broker expanded from
  * `env` and held to an https origin without a path; none where the section
- * carries no identity. A refusal names the deployment and the setting, never
- * what the broker expanded to, which may be a secret's. */
-export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string } | undefined {
+ * carries no identity. `passkeys` is stated only where it is `enrolled`. A
+ * refusal names the deployment and the setting, never what the broker
+ * expanded to, which may be a secret's. */
+export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string; passkeys?: "enrolled" } | undefined {
   const id = deployment.section.identity as { [key: string]: unknown } | undefined;
   if (id === undefined) return undefined;
   const at = `deployment ${deployment.name}'s identity`;
-  const { providers, broker: template, ...rest } = object(id) ? id : { providers: undefined, broker: undefined };
+  const { providers, broker: template, passkeys, ...rest } = object(id) ? id : { providers: undefined, broker: undefined, passkeys: undefined };
   if (
     !object(id) || Object.keys(rest).length > 0 || !Array.isArray(providers) || !providers.every((p) => typeof p === "string") ||
-    (template !== undefined && typeof template !== "string")
-  ) throw new Error(`${at} is not {providers, broker?}: generate the app`);
-  if (template === undefined) return { providers: [...providers] };
+    (template !== undefined && typeof template !== "string") || (passkeys !== undefined && passkeys !== "enrolled")
+  ) throw new Error(`${at} is not {providers, broker?, passkeys?: "enrolled"}: generate the app`);
+  if (passkeys === "enrolled" && providers.length === 0) throw new Error(`${at} enrolls passkeys and offers no provider to make an account through: generate the app`);
+  const mode = passkeys === undefined ? {} : { passkeys: "enrolled" as const };
+  if (template === undefined) return { providers: [...providers], ...mode };
   const broker = expandString(template, env, `${at}.broker`);
   if (!ORIGIN.test(broker)) throw new Error(`${at}.broker expands to no https origin without a path`);
-  return { providers: [...providers], broker };
+  return { providers: [...providers], broker, ...mode };
 }
 
 /** A call's body to the AI gateway: the handler's, whose own tier routes it,

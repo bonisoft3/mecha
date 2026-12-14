@@ -8,7 +8,6 @@ import {
   type AdminPolicy,
   type AuthDb,
   type Passkeys,
-  passkeysOf,
   authCore,
   type Query,
   type RecoveryConfig,
@@ -40,7 +39,7 @@ import {
 import { authorizeStoredDocument } from "./blob-read.ts";
 import { type Provider } from "./oidc.ts";
 import { liveHandler } from "./live.ts";
-import { deploymentProviders } from "./deployment.ts";
+import { deploymentIdentity } from "./deployment.ts";
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, ENSURE_EFFECT_TRIGGER, EFFECT_STAMP_FUNCTION } from "./schema.ts";
 export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
 
@@ -122,7 +121,7 @@ const ORIGINS = Deno.env.get("WEBAUTHN_ORIGINS");
 const SITES = admittedOrigins(RP_ID, ORIGIN, ORIGINS);
 const ANDROID_ORIGINS = androidOrigins(Deno.env.get("ANDROID_APK_KEY_HASHES"));
 const NATIVE_SCHEMES = nativeSchemesFrom(Deno.env.get("NATIVE_SCHEMES"));
-const PROVIDERS = await deploymentProviders(Deno.env.toObject());
+const { providers: PROVIDERS, passkeys: PASSKEYS } = await deploymentIdentity(Deno.env.toObject());
 const ENV_RECOVERY = resolveRecoveryConfig({
   envDelay: Deno.env.get("AUTH_RECOVERY_DELAY_S"),
   envCodes: Deno.env.get("AUTH_RECOVERY_CODES"),
@@ -618,7 +617,6 @@ export function coreFor(opts: AuthHandlerOptions) {
 
 const ADMISSION = Deno.env.get("AUTH_ADMISSION") === "true";
 const ACCOUNTS_ONLY = Deno.env.get("AUTH_ACCOUNTS_ONLY") === "true";
-const PASSKEYS = passkeysOf(Deno.env.get("AUTH_PASSKEYS"));
 const core = coreFor({});
 export const { links, tickets, issueUserToken } = core;
 

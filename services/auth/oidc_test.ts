@@ -985,9 +985,9 @@ Deno.test("guest promotion on OIDC start validates unlinked guest tokens and pre
 
 Deno.test("the providers a deployment turns on are the ways in it tells the page, and none where it turns on none", async () => {
   const on = await setup();
-  assertEquals(await (await on.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: {} });
+  assertEquals(await (await on.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: {}, passkeys: "signup" });
   const off = await setup({}, memory(), ORIGIN, undefined, { providers: [] });
-  assertEquals(await (await off.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: [], credential: {} });
+  assertEquals(await (await off.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: [], credential: {}, passkeys: "signup" });
 });
 
 // Google's own button (Identity Services, FedCM where the browser has it)
@@ -1023,7 +1023,7 @@ Deno.test("credential admission sees only verified email and the hosted domain f
 
 Deno.test("a provider's button signs a person in by the ID token it hands the page, bound to the nonce this browser asked", async () => {
   const s = await setup(CREDENTIAL);
-  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: { google: "client-123" } });
+  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: { google: "client-123" }, passkeys: "signup" });
   const done = await credentialSignIn(s);
   assertEquals(done.status, 200);
   const back = jar(done);
@@ -1058,7 +1058,7 @@ Deno.test("a credential is refused unless it carries this browser's nonce, for t
 
 Deno.test("a provider signing in by redirect offers no credential route", async () => {
   const s = await setup();
-  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: {} });
+  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["google"], credential: {}, passkeys: "signup" });
   assertEquals(s.routes(new Request(`${ORIGIN}/auth/oidc/google/nonce`)), null);
 });
 
@@ -1313,7 +1313,7 @@ Deno.test("Bluesky names no client, issuer or secret of a deployment's, and offe
   assertThrows(() => providersFrom((n) => ({ ...BLUESKY, OIDC_BLUESKY_ENTRYWAY: "https://x.test:8443" })[n], BLUESKY_ON), Error, "is not https on 443");
   const s = await setupBluesky();
   assertEquals((await s.serve(new Request(`${ORIGIN}/auth/oidc/bluesky/start?return=native&scheme=snapcards`))).status, 400);
-  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["bluesky"], credential: {} });
+  assertEquals(await (await s.serve(new Request(`${ORIGIN}/auth/oidc`))).json(), { providers: ["bluesky"], credential: {}, passkeys: "signup" });
 });
 
 // Adding a way: the account is the device's own session's (core.ts's

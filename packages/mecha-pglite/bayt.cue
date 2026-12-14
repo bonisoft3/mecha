@@ -113,10 +113,24 @@ _build: bayt.#project & {
 						"test \"$(grep -c -F '} else throw e' \(_tree)/packages/pglite/src/pglite.ts)\" = 1",
 					], " && ")
 				}
+				// What the bundle is a function of, hashed before install adds
+				// node_modules: tsup's output varies between clean builds of the
+				// same inputs, so a published dist is held to this hash
+				// (test/dist-parity_test.ts), not to its bundle's bytes. One
+				// command per step: the image's sh has no pipefail.
 				"release": {
 					priority: -3
 					shell:    "sh"
-					dockerfile: do: "cp -R release \(_tree)/packages/pglite/release"
+					dockerfile: do: strings.Join([
+						"cp -R release \(_tree)/packages/pglite/release",
+						"cd \(_tree)",
+						"find . -type f -print0 > /tmp/inputs.files",
+						"LC_ALL=C sort -z /tmp/inputs.files > /tmp/inputs.sorted",
+						"xargs -0 sha256sum < /tmp/inputs.sorted > /tmp/inputs.manifest",
+						"echo '\(_node) \(_pnpm)' >> /tmp/inputs.manifest",
+						"sha256sum < /tmp/inputs.manifest > /tmp/inputs.sum",
+						"cut -c1-64 /tmp/inputs.sum > /tmp/inputs.sha256",
+					], " && ")
 				}
 				"pnpm": {
 					priority: -2
@@ -132,7 +146,7 @@ _build: bayt.#project & {
 				}
 				"builtin": {
 					shell: "sh"
-					dockerfile: do: "pnpm -C \(_tree) -r --filter @electric-sql/pglite... build && cp -R \(_tree)/packages/pglite/dist dist"
+					dockerfile: do: "pnpm -C \(_tree) -r --filter @electric-sql/pglite... build && cp -R \(_tree)/packages/pglite/dist dist && cp /tmp/inputs.sha256 dist/inputs.sha256"
 				}
 			}
 		}

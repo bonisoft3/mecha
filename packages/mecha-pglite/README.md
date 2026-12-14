@@ -78,8 +78,13 @@ locale opens that locale's `coll/*.res` too, and fails without it.
 `wasm.nu` builds at a fixed path, `/work/postgres-pglite`. Two clean builds
 (`--no-cache`) give byte-identical `wasm` outputs (`pglite.{js,wasm,data}`,
 `initdb.{js,wasm}`) and `icu-root.tgz`; upstream `@electric-sql/pglite`'s
-`tsup` bundler can reorder leading chunk `import` statements in `index.js` while
-leaving all chunk modules and exports identical.
+`tsup` bundler does not: chunk names, `import` order and declaration unions vary
+between clean builds of the same inputs. The `dist` stage writes
+`inputs.sha256` over what it bundles (upstream's patched tree, `wasm`'s
+`release/`, the pinned node and pnpm), and parity holds the bundle's `.js`,
+`.cjs`, `.map` and `.d.ts` files to that hash, their names to the same layout
+but for tsup's hashed ones, and every other file, `initdb.js` included, to its
+bytes.
 
 [`modules/`](modules) holds this package's own PostgreSQL modules, placed
 beside contrib's and linked into the backend by `wasm.nu`'s module table, never

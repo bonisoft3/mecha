@@ -23,13 +23,6 @@ await output(Deno.execPath(), ['install', '--frozen', '--config', `${here}../../
 await output(Deno.execPath(), ['install', '--frozen', '--config', `${here}../../services/airlock/deno.json`])
 await output(Deno.execPath(), ['install', '--frozen', '--config', `${here}../mecha-edge/deno.json`], { DENO_NO_PACKAGE_JSON: '1' })
 
-function freePort(): number {
-  const l = Deno.listen({ port: 0, hostname: '127.0.0.1' })
-  const { port } = l.addr as Deno.NetAddr
-  l.close()
-  return port
-}
-
 async function descendants(pid: number): Promise<number[]> {
   const r = await new Deno.Command('pgrep', { args: ['-P', String(pid)] }).output()
   const children = new TextDecoder().decode(r.stdout).split('\n').filter(Boolean).map(Number)
@@ -46,7 +39,6 @@ export interface Worker {
  * output in `<state>.log{,.err}`. */
 export async function startWorker(config: URL, state: string, companions: URL[] = []): Promise<Worker> {
   const dir = new URL('.', config).pathname
-  const port = freePort()
   const log = `${state}.log`
   let child: Deno.ChildProcess
   const terminate = async () => {
@@ -61,7 +53,7 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
     const out = await Deno.open(log, { write: true, create: true, truncate: true })
     const err = await Deno.open(`${log}.err`, { write: true, create: true, truncate: true })
     child = new Deno.Command(wrangler, {
-      args: ['dev', '--test-scheduled', '--config', config.pathname, ...companions.flatMap(c => ['--config', c.pathname]), '--port', String(port), '--inspector-port', String(freePort()), '--persist-to', state],
+      args: ['dev', '--test-scheduled', '--config', config.pathname, ...companions.flatMap(c => ['--config', c.pathname]), '--ip', '127.0.0.1', '--port', '0', '--inspector-port', '0', '--persist-to', state],
       env,
       cwd: dir,
       stdout: 'piped',
@@ -82,7 +74,8 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
     try {
       for await (const chunk of watch.pipeThrough(new TextDecoderStream(), { signal: timeout })) {
         seen += chunk
-        if (seen.includes('Ready on')) break
+        const ready = /Ready on (http:\/\/127\.0\.0\.1:[1-9]\d*)[^\r\n]*\r?\n/.exec(seen)
+        if (ready) return ready[1]
         if (seen.includes('[ERROR]') || seen.includes('Build failed')) {
           throw new Error(`wrangler dev build failed:\n${seen}`)
         }
@@ -91,10 +84,8 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
       await terminate()
       throw new Error(`wrangler dev failed to become ready: ${e}\n${seen}${await logs()}`)
     }
-    if (!seen.includes('Ready on')) {
-      await terminate()
-      throw new Error(`wrangler dev exited before ready${await logs()}`)
-    }
+    await terminate()
+    throw new Error(`wrangler dev exited before ready${await logs()}`)
   }
   const stop = async () => {
     const tree = await terminate()
@@ -104,6 +95,10 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
       await delay(100)
     }
   }
-  await start()
-  return { origin: `http://127.0.0.1:${port}`, restart: async () => { await stop(); await start() }, stop }
+  let origin = await start()
+  return {
+    get origin() { return origin },
+    restart: async () => { await stop(); origin = await start() },
+    stop,
+  }
 }

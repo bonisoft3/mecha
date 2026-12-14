@@ -10,6 +10,7 @@ import (
 	Pnpm "github.com/bonisoft3/bayt/stacks/pnpm"
 	cluster "github.com/bonisoft3/mecha:cluster"
 	ivm "github.com/bonisoft3/mecha/packages/incremental-views:incremental_views"
+	pljs "github.com/bonisoft3/mecha/services/database/pljs"
 )
 
 
@@ -77,7 +78,16 @@ _build: bayt.#project & {
 					{url: ivm.#Source.url, sha256: ivm.#Source.sha256, dest: "/src/", unpack: true},
 				]
 			}
-			cmd: "builtin": dockerfile: do: "nu wasm.nu /src/postgres-pglite-\(_postgresPglite.commit) release /src/pg_ivm-\(ivm.#Source.commit)"
+			cmd: {
+				// pljs edited into `plv8` by the recipe every tier shares, and the
+				// statement deadline only a single-threaded backend needs.
+				"pljs": {
+					priority: -1
+					shell:    "sh"
+					dockerfile: do: strings.Join([for s in (pljs.#Prepare & {dir: "/src/pljs"}).steps {s}, for s in (pljs.#Deadline & {dir: "/src/pljs"}).steps {s}], " && ")
+				}
+				"builtin": dockerfile: do: "nu wasm.nu /src/postgres-pglite-\(_postgresPglite.commit) release /src/pg_ivm-\(ivm.#Source.commit) /src/pljs"
+			}
 		}
 
 		// The TypeScript package over the wasm: pglite's own build, with
@@ -91,6 +101,18 @@ _build: bayt.#project & {
 				add: [_archive & {_repo: "pglite", _pin: _pglite}]
 			}
 			cmd: {
+				// PGlite's loop keeps only Postgres's own longjmp and drops any
+				// other exception, a host stack overflow included, leaving
+				// Postgres mid-statement behind an empty result. Rethrown, it
+				// reaches DataDirectory, which ends the object.
+				"rethrow": {
+					priority: -4
+					shell:    "sh"
+					dockerfile: do: strings.Join([
+						"perl -0pi -e 's/(mod\\._PostgresMainLongJmp\\(\\)\\n {10}\\})\\n/$1 else throw e\\n/' \(_tree)/packages/pglite/src/pglite.ts",
+						"test \"$(grep -c -F '} else throw e' \(_tree)/packages/pglite/src/pglite.ts)\" = 1",
+					], " && ")
+				}
 				"release": {
 					priority: -3
 					shell:    "sh"

@@ -181,9 +181,27 @@
         "defaultGlobs": null,
         "defaultExclude": null
       },
+      "name": "pljs",
+      "shell": "sh",
+      "dockerfile": {
+        "do": "git clone --depth 1 --branch v1.0.5 --recurse-submodules https://github.com/plv8/pljs.git /src/pljs && test \"$(git -C /src/pljs rev-parse HEAD)\" = 194c4d5bc8f7e3130f9b310607bc3c51b232cbdc && printf '%s\\n' '  JS_SetPropertyStr(ctx, global_obj, \"plv8\", JS_DupValue(ctx, pljs));' '  JS_SetPropertyStr(ctx, global_obj, \"print\", JS_Eval(ctx, \"(function(){})\", 14, \"<init>\", JS_EVAL_TYPE_GLOBAL));' > /src/pljs-alias.c && sed -i '/JS_SetPropertyStr(ctx, global_obj, \"pljs\", pljs);/r /src/pljs-alias.c' /src/pljs/src/functions.c && test \"$(grep -c -F '\"plv8\", JS_DupValue' /src/pljs/src/functions.c)\" = 1 && printf '%s\\n' 'static char *pljs_err;' 'static char *pljs_line(const char *s) { return s ? pnstrdup(s, strcspn(s, \"\\n\")) : \"execution error\"; }' > /src/pljs-errors.c && sed -i '\\|#include \"utils/rel.h\"|r /src/pljs-errors.c' /src/pljs/src/pljs.c && perl -0pi -e 's/errmsg\\(\"execution error\"\\),\\s*errdetail\\(\"%s\",\\s*(.+?)\\)\\)\\);/errmsg(\"%s\", pljs_line(pljs_err = $1)), errdetail(\"%s\", pljs_err ? pljs_err : \"\")));/g' /src/pljs/src/pljs.c && test \"$(grep -c -F 'pljs_err ? pljs_err' /src/pljs/src/pljs.c)\" = 6 && perl -pi -e 's/val\\.tag\\)/(long long)JS_VALUE_GET_TAG(val))/' /src/pljs/src/types.c && test \"$(grep -c -F '(long long)JS_VALUE_GET_TAG(val)' /src/pljs/src/types.c)\" = 1 && perl -pi -e 's/  signal\\(SIG(INT|TERM|ABRT), signal_handler\\);\\r?\\n//' /src/pljs/src/pljs.c && test \"$(grep -c -F 'signal(SIG' /src/pljs/src/pljs.c)\" = 0 && perl -pi -e 's/return \\(os_pending_signals >> SIGINT\\) & 1;/return QueryCancelPending || ProcDiePending;/' /src/pljs/src/pljs.c && test \"$(grep -c -F 'return QueryCancelPending || ProcDiePending;' /src/pljs/src/pljs.c)\" = 1 && rm /src/pljs-alias.c /src/pljs-errors.c && patch -d /src/pljs -p1 -i patches/01-shared-lib-build && patch -d /src/pljs -p1 -i patches/02-unicode-conflict && printf '%s\\n' 'comment = '\\''PL/JavaScript (v8 alias backed by QuickJS pljs)'\\''' 'default_version = '\\''1.0.5'\\''' 'module_pathname = '\\''$libdir/pljs'\\''' 'relocatable = false' 'schema = pg_catalog' 'superuser = true' 'trusted = true' > /src/pljs/plv8.control && sed 's/LANGUAGE pljs/LANGUAGE plv8/g' /src/pljs/pljs.sql > /src/pljs/plv8--1.0.5.sql && printf '%s\\n' '#include \"utils/timeout.h\"' '#include \"utils/timestamp.h\"' > /src/pljs-deadline.c && sed -i '\\|#include \"utils/rel.h\"|r /src/pljs-deadline.c' /src/pljs/src/pljs.c && rm /src/pljs-deadline.c && perl -pi -e 's/\\Qreturn QueryCancelPending || ProcDiePending;\\E/return QueryCancelPending || ProcDiePending || (get_timeout_active(STATEMENT_TIMEOUT) && GetCurrentTimestamp() >= get_timeout_finish_time(STATEMENT_TIMEOUT) && (InterruptPending = QueryCancelPending = true));/' /src/pljs/src/pljs.c && test \"$(grep -c -F 'get_timeout_finish_time(STATEMENT_TIMEOUT)' /src/pljs/src/pljs.c)\" = 1"
+      },
+      "stop": false
+    },
+    {
+      "srcs": {
+        "globs": [
+          "wasm.nu",
+          "host/**",
+          "modules/**"
+        ],
+        "exclude": [],
+        "defaultGlobs": null,
+        "defaultExclude": null
+      },
       "name": "builtin",
       "dockerfile": {
-        "do": "nu wasm.nu /src/postgres-pglite-b25720fc33b4ddac4ef808ff24f214561ce8c066 release /src/pg_ivm-b66487f7a6f8deee3998e858d773e19923e4bd4b"
+        "do": "nu wasm.nu /src/postgres-pglite-b25720fc33b4ddac4ef808ff24f214561ce8c066 release /src/pg_ivm-b66487f7a6f8deee3998e858d773e19923e4bd4b /src/pljs"
       },
       "shell": "exec",
       "stop": false

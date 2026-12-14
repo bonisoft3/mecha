@@ -4,8 +4,8 @@
 # build-pglite.sh configures, builds and installs Postgres (its steps 1-2,
 # unchanged); the backend is then linked again for workerd, with host/ linked
 # around upstream's objects rather than patched into its sources:
-#   - no dynamic linking: plpgsql, dict_snowball, unaccent, pg_ivm and the
-#     package's own modules are linked in, found by host/pgl_host.c's wrapped
+#   - no dynamic linking: plpgsql, dict_snowball, unaccent, pg_ivm, pljs
+#     (as `plv8`, over QuickJS) and the package's own modules are linked in, found by host/pgl_host.c's wrapped
 #     dlopen() through a generated pgl_static_modules table, and the FS
 #     bundle carries an empty placeholder .so for each (dfmgr stat()s the file
 #     before dlopen) and no other module;
@@ -18,11 +18,12 @@
 # The tree is built at a fixed path, /work/postgres-pglite, whatever directory
 # the sources unpack to, and removed with the install once the outputs are
 # copied.
-# Usage: nu wasm.nu <src> <out>
+# Usage: nu wasm.nu <src> <out> <pg_ivm> <pljs>, pljs prepared by
+# services/database/pljs's #Prepare.
 
 const TREE = '/work/postgres-pglite'
 const STATIC = '/work/static'
-const MODULES = [[name dir]; [plpgsql src/pl/plpgsql/src] [dict_snowball src/backend/snowball] [pgl_step contrib/pgl_step] [pg_ivm contrib/pg_ivm] [unaccent contrib/unaccent]]
+const MODULES = [[name dir]; [plpgsql src/pl/plpgsql/src] [dict_snowball src/backend/snowball] [pgl_step contrib/pgl_step] [pg_ivm contrib/pg_ivm] [pljs contrib/pljs] [unaccent contrib/unaccent]]
 # What the TypeScript side calls; nothing else is kept alive.
 const EXPORTS = [
   _main _malloc _free _fopen _fclose _fflush _pclose ___errno_location _strerror
@@ -55,6 +56,50 @@ export def upstream []: nothing -> record {
     | str join "\n" | save -f /work/steps.sh
   ^bash /work/steps.sh
   {cflags: (open ($STATIC | path join cflags) | words), prefix: (open ($STATIC | path join prefix) | str trim)}
+}
+
+# QuickJS's engine for pljs, without its libc (pljs uses none of it), as the
+# deps/quickjs/libquickjs.a pljs's Makefile expects: its objects sit under
+# the module's directory, so `modules` links them with pljs's own.
+# QuickJS's wasm mode is the bare EMSCRIPTEN macro, which emcc no longer
+# defines; that mode also drops the stack check, without which a runaway
+# recursion traps the instance instead of throwing, so it is restored, with
+# a limit V8's own stack outlasts.
+# One static link has one namespace: a global QuickJS shares with the
+# backend (unicode_normalize, both src/common's and libunicode's) binds both
+# callers to one definition, which native builds avoid by keeping QuickJS's
+# symbols local. Each shared name is renamed in QuickJS alone.
+export def quickjs [pljs: path, cflags: list<string>] {
+  let dir = $pljs | path join deps quickjs
+  let objs = $dir | path join wasm
+  mkdir $objs
+  let version = open ($dir | path join VERSION) | str trim
+  # The same mode counts every allocation as empty, so pljs.memory_limit
+  # never fires and a runaway allocation exhausts the instance instead.
+  let source = $dir | path join quickjs.c
+  let sized = open --raw $source | str replace "#elif defined(EMSCRIPTEN)\n    return 0;" "#elif defined(EMSCRIPTEN)\n    return malloc_usable_size((void *)ptr);"
+  if ($sized | str contains "return malloc_usable_size((void *)ptr);\n#elif defined(__linux__)") == false { error make {msg: 'QuickJS: no EMSCRIPTEN branch in js_def_malloc_usable_size'} }
+  $sized | save --force $source
+  let compile = {|renames: list<string>|
+    [quickjs dtoa libregexp libunicode cutils] | each {|c|
+      let o = $objs | path join $'($c).o'
+      ^emcc ...$cflags -O2 -fwrapv -D_GNU_SOURCE -DEMSCRIPTEN -DCONFIG_STACK_CHECK '-DJS_DEFAULT_STACK_SIZE=(256*1024)' -include malloc.h $'-DCONFIG_VERSION="($version)"' ...($renames | each {|n| $'-D($n)=qjs_($n)' }) -c -o $o ($dir | path join $'($c).c')
+      $o
+    }
+  }
+  let defined = {|files: list<string>| ^$env.LLVM_NM --defined-only -g ...$files | lines | parse --regex '^\S+ [A-Z] (?<s>\S+)$' | get s | uniq }
+  let backend = do $defined [
+    ...(glob $'($TREE)/src/backend/**/*.o')
+    ($TREE | path join src common libpgcommon_srv.a)
+    ($TREE | path join src port libpgport_srv.a)
+    ($TREE | path join pglite src pglitec pglitec.o)
+  ]
+  let shared = do $defined (do $compile []) | where {|n| $n in $backend } | sort
+  let built = do $compile $shared
+  let left = do $defined $built | where {|n| $n in $backend }
+  if ($left | is-not-empty) { error make {msg: $'QuickJS still shares globals with the backend: ($left | str join " ")'} }
+  print $'QuickJS globals renamed apart from the backend: ($shared | str join " ")'
+  ^emar rcs ($dir | path join libquickjs.a) ...$built
 }
 
 # Each module's objects rebuilt with its entry points renamed, so several
@@ -149,7 +194,7 @@ export def link [modules: table, cflags: list<string>, prefix: string, host: pat
     ...$preload -o pglite.js)
 }
 
-def main [src: path, out: path, ivm: path] {
+def main [src: path, out: path, ivm: path, pljs: path] {
   let out = $out | path expand
   let host = $env.FILE_PWD | path join host
   rm -rf /work
@@ -168,6 +213,16 @@ include $(top_builddir)/src/Makefile.global
 include $(top_srcdir)/contrib/contrib-global.mk' | save -f $ivmMake
   cp ...(glob ($TREE | path join contrib pg_ivm 'pg_ivm--*.sql')) ($built.prefix | path join share postgresql extension)
   cp ($TREE | path join contrib pg_ivm pg_ivm.control) ($built.prefix | path join share postgresql extension)
+  cp -r $pljs ($TREE | path join contrib pljs)
+  quickjs ($TREE | path join contrib pljs) $built.cflags
+  let pljsMake = $TREE | path join contrib pljs Makefile
+  open $pljsMake
+    | str replace 'PGXS := $(shell $(PG_CONFIG) --pgxs)' 'subdir = contrib/pljs
+top_builddir = ../..'
+    | str replace 'include $(PGXS)' 'include $(top_builddir)/src/Makefile.global
+include $(top_srcdir)/contrib/contrib-global.mk'
+    | save -f $pljsMake
+  cp ($pljs | path join plv8.control) ...(glob ($pljs | path join "plv8--*.sql")) ($built.prefix | path join share postgresql extension)
   # unaccent's dictionary reads its rules from tsearch_data when first used.
   cp ...(glob ($TREE | path join contrib unaccent 'unaccent--*.sql')) ($TREE | path join contrib unaccent unaccent.control) ($built.prefix | path join share postgresql extension)
   cp ($TREE | path join contrib unaccent unaccent.rules) ($built.prefix | path join share postgresql tsearch_data)

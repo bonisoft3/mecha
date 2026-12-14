@@ -148,6 +148,20 @@
         "defaultGlobs": null,
         "defaultExclude": null
       },
+      "name": "rethrow",
+      "shell": "sh",
+      "dockerfile": {
+        "do": "perl -0pi -e 's/(mod\\._PostgresMainLongJmp\\(\\)\\n {10}\\})\\n/$1 else throw e\\n/' /src/pglite-5ece6ad149d33607b2d72c8819af72a30baffff3/packages/pglite/src/pglite.ts && test \"$(grep -c -F '} else throw e' /src/pglite-5ece6ad149d33607b2d72c8819af72a30baffff3/packages/pglite/src/pglite.ts)\" = 1"
+      },
+      "stop": false
+    },
+    {
+      "srcs": {
+        "globs": [],
+        "exclude": [],
+        "defaultGlobs": null,
+        "defaultExclude": null
+      },
       "name": "release",
       "shell": "sh",
       "dockerfile": {

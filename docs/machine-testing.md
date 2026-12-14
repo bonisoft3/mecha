@@ -25,11 +25,12 @@ scripts, executes commands as `app_user`, and delivers timers through
 PGlite needs Mecha's `pgl_step` bridge to call reducers from PostgreSQL
 triggers; stock npm PGlite cannot do that. `workerdFactory` also runs
 `loadIncrementalViews` so restored COW snapshots load `pg_ivm` before any write.
-PGlite has no plv8, so its replay drops plv8 functions, fenced or not. A
-database function the app declares (`.pronto/functions.json`) is installed over
-the same bridge, as the edge tier installs it, so a guard or a trigger that
-calls one runs its module; a plv8 function written by hand has no module to
-install, and a call to it fails. pgroll
+The replay drops what a migration fences to the container tier, the engines of
+the app's database functions among them. A database function the app declares
+(`.pronto/functions.json`) is installed over the same bridge, as the edge tier
+installs it, so a guard or a trigger that calls one runs its module, and the
+bridge replaces a plv8 engine a migration released outside the fence. Any other
+plv8 function outside the fence runs on mecha-pglite's pljs. pgroll
 runs on neither host, so both start from an empty `pgroll.migrations`.
 By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no

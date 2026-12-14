@@ -1,7 +1,7 @@
 ---
 type: reference
 title: mecha's PGlite build
-description: "@electric-sql/pglite 0.5.17 relinked as one module: plpgsql, unaccent, pg_ivm and pgl_step linked in, no WebAssembly compiled at runtime, published as bonitao/mecha-pglite and pulled by digest."
+description: "@electric-sql/pglite 0.5.17 relinked as one module: plpgsql, unaccent, pg_ivm, pljs (as plv8) and pgl_step linked in, no WebAssembly compiled at runtime, published as bonitao/mecha-pglite and pulled by digest."
 ---
 
 # mecha's PGlite build
@@ -15,14 +15,29 @@ Stock PGlite does not load in workerd. It misdetects its environment, asks for
 callbacks (workerd: "Wasm code generation disallowed by embedder"), and re-arms
 an idle timer every 10 s that keeps an object awake. This build has none of
 those, and a page loads the same files: plpgsql, dict_snowball and unaccent (with its rules, for search that
-ignores accents, as the cluster's PostgreSQL offers) linked in, host callbacks
+ignores accents, as the cluster's PostgreSQL offers), pg_ivm, and pljs as the
+`plv8` language (from the recipe every tier shares, in
+[`pins.cue`](../../services/database/pljs/pins.cue)) linked in, host callbacks
 through trampolines compiled in, `-sENVIRONMENT=web`, a 16 MiB memory minimum,
 1 MiB linear heap growth, the IndexedDB filesystem a page keeps its data
 directory in, and no timer left pending between queries. Linear
 growth limits unused WASM allocation at the cost of more frequent growth
 operations; it does not cap the heap.
 
-Upstream's sources build as published. [`host/`](host) is linked around them
+plv8 differs from the cluster's in four ways. Its recursion limit is
+256 KiB, not 1 MiB. `statement_timeout` stops a script by polling its
+deadline, since nothing interrupts PGlite's one thread; deployed on
+Cloudflare, whose clock stands still while a request computes, the Worker's
+CPU limit stops it instead. [pglite-workerd](../pglite-workerd/README.md)
+sets `pljs.memory_limit` to 64 MB, pljs's minimum, not 512 MB, so a runaway
+allocation fails its statement inside Cloudflare's 128 MB isolate. A host
+stack overflow, which a deep recursion through QuickJS's C reaches before its
+own check, fails the statement, and pglite-workerd ends the object, which
+reopens from storage.
+
+Upstream's sources build as published, but for one edit: PGlite's loop
+rethrows the exceptions it would drop, so the object can end (`bayt.cue`'s
+`rethrow`). [`host/`](host) is linked around them
 instead of patched into them, so an upgrade changes pins, not hunks:
 [`pgl_host.c`](host/pgl_host.c) holds the trampolines, the wrapped `dlopen`,
 `dlsym` and `dlclose` that find the linked modules, and the wrapped

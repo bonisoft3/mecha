@@ -1,7 +1,7 @@
 import { attachNative } from "./native.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { readCorpus } from "./cases.ts";
-import { installEngines } from "../mecha-edge/src/machines.ts";
+import { engineBridge, functionBridge, installEngines } from "../mecha-edge/src/machines.ts";
 import { readRootWitnesses } from "./app.ts";
 import { batterySeed } from "./seed.ts";
 import { coverRow, type SqlRowCoverage } from "./app-row.ts";
@@ -26,26 +26,37 @@ export type SqlAppReport = {
 	unsupported: { machine: string; reason: string }[];
 };
 
-// A migration released before the emitter fenced its plv8 definitions keeps
-// the bytes a live database ran. PGlite has no plv8, and the proof installs its
-// own engines over the migrated schemas, so it replays without them.
-// What goes with them goes too: the extension they are written in, and a
-// grant on a function that is no longer there.
-const PLV8_FUNCTION =
-	/^CREATE (?:OR REPLACE )?FUNCTION (\S+?)\([^;]*?\bLANGUAGE plv8\b[^;$]*?\bAS (\$\w*\$)[\s\S]*?\2;[ \t]*(?:\r?\n|$)/gm;
-const PLV8_EXTENSION =
-	/^CREATE EXTENSION (?:IF NOT EXISTS )?plv8\b[^;]*;[ \t]*(?:\r?\n|$)/gm;
-const FUNCTION_GRANT =
-	/^(?:REVOKE|GRANT)\b[^;]*?\bON FUNCTION (\S+?)\([^;]*;[ \t]*(?:\r?\n|$)/gm;
+/** Replace, in place, the plv8 definitions standing where the proof installs
+ * its bridge: a migration released before the emitter fenced its engines
+ * carries the engine of its day, and the proof checks the one the app declares
+ * now. Runs after installEngines, which skips a signature already held. */
+export async function unbridge(
+	d: Parameters<typeof installEngines>[0],
+	machines: string[],
+	functions: string[],
+): Promise<void> {
+	const bridges = [
+		...machines.map((name) => [`hybrid_${name}.engine(jsonb)`, engineBridge(name)]),
+		...functions.map((name) => [`pronto_functions.${name}(jsonb)`, functionBridge(name)]),
+	];
+	for (const [signature, bridge] of bridges) {
+		const { rows } = await d.query(
+			"SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure($1) AND l.lanname = 'plv8'",
+			[signature],
+		);
+		if (rows.length) await d.exec(`CREATE OR REPLACE ${bridge}`);
+	}
+}
 
-/** The SQL the PGlite proof replays: the browser tier without plv8 functions. */
-export const pgliteReplay = (sql: string) => {
-	const dropped = new Set<string>();
-	return browserTier(sql)
-		.replace(PLV8_FUNCTION, (_all, name: string) => (dropped.add(name), ""))
-		.replace(PLV8_EXTENSION, "")
-		.replace(FUNCTION_GRANT, (all, name: string) => dropped.has(name) ? "" : all);
-};
+/** A replayed migration's SQL, with plv8 created first when the migration
+ * writes plv8 but leaves its CREATE EXTENSION to a step fenced to the
+ * cluster's tier. */
+export async function replay(d: { exec(sql: string): Promise<unknown> }, sql: string): Promise<void> {
+	if (/\bLANGUAGE\s+plv8\b/i.test(sql) && !/\bCREATE\s+EXTENSION\b[^;]*\bplv8\b/i.test(sql)) {
+		await d.exec("CREATE EXTENSION IF NOT EXISTS plv8");
+	}
+	await d.exec(sql);
+}
 
 export async function checkSqlApp(
 	app: string,
@@ -156,7 +167,7 @@ export async function checkSqlApp(
 				throw new Error(`migration ${script.name} cannot run on PGlite`);
 			}
 			await db.use((d) =>
-				d.exec(options.native ? script.sql : pgliteReplay(script.sql))
+				options.native ? d.exec(script.sql) : replay(d, browserTier(script.sql))
 			);
 			// Some later migrations invoke the reducer; install its bridge as soon
 			// as that migration has created its schema.
@@ -177,13 +188,15 @@ export async function checkSqlApp(
 				const held = await db.use((d) =>
 					d.query("SELECT 1 FROM pg_namespace WHERE nspname='pronto_functions'")
 				);
-				await pglite.use((d) =>
-					installEngines(
+				const bridged = held.rows.length ? Object.keys(functions) : [];
+				await pglite.use(async (d) => {
+					await installEngines(
 						d,
 						Object.fromEntries(presentNames.map((name) => [name, {}])),
-						held.rows.length ? Object.keys(functions) : [],
-					)
-				);
+						bridged,
+					);
+					await unbridge(d, presentNames, bridged);
+				});
 			}
 		}
 		// Both hosts execute the emitted reducer against the migrated protocol.

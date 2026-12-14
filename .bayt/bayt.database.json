@@ -89,6 +89,11 @@
           "action": "rebuild",
           "path": "../tests/009_pljs_unicode.sql",
           "target": "/docker-entrypoint-initdb.d"
+        },
+        {
+          "action": "rebuild",
+          "path": "../tests/010_pljs_cancel.sql",
+          "target": "/docker-entrypoint-initdb.d"
         }
       ]
     }
@@ -112,7 +117,8 @@
           "services/database/migrations/006_conduit_publication.sql",
           "services/database/007_identity.sql",
           "tests/008_validation_smoke.sql",
-          "tests/009_pljs_unicode.sql"
+          "tests/009_pljs_unicode.sql",
+          "tests/010_pljs_cancel.sql"
         ],
         "dst": "/docker-entrypoint-initdb.d/",
         "link": true,
@@ -232,7 +238,8 @@
       "services/database/migrations/006_conduit_publication.sql",
       "services/database/007_identity.sql",
       "tests/008_validation_smoke.sql",
-      "tests/009_pljs_unicode.sql"
+      "tests/009_pljs_unicode.sql",
+      "tests/010_pljs_cancel.sql"
     ],
     "exclude": []
   },
@@ -330,6 +337,7 @@
           "services/database/007_identity.sql",
           "tests/008_validation_smoke.sql",
           "tests/009_pljs_unicode.sql",
+          "tests/010_pljs_cancel.sql",
           "services/database/rls/rls.sql",
           "services/database/role_passwords.sh",
           "services/ticker/schedule.sql",

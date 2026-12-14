@@ -26,6 +26,9 @@ export const SETTINGS: Record<string, string> = {
   maintenance_work_mem: '8MB',
   temp_buffers: '1MB',
   wal_buffers: '256kB',
+  // QuickJS's heap (MB), pljs's minimum: an isolate's 128 MB holds it with
+  // PostgreSQL's and the Worker's.
+  'pljs.memory_limit': '64',
 }
 const INITIAL_MEMORY = 16 * 2 ** 20
 
@@ -40,8 +43,8 @@ export class DataDirectory {
   #physical: PhysicalSnapshots | null = null
   readonly #compression: StorageCompression
 
-  constructor(storage: DurableObjectStorage, private readonly format: StorageFormat | undefined, private readonly abortOnFilesystemError: (error: unknown) => never) {
-    if (typeof abortOnFilesystemError !== 'function') throw new Error('filesystem failures require an object abort handler')
+  constructor(storage: DurableObjectStorage, private readonly format: StorageFormat | undefined, private readonly abortObject: (error: unknown) => never) {
+    if (typeof abortObject !== 'function') throw new Error('engine and filesystem failures require an object abort handler')
     this.#storage = storage
     storage.sql.exec('CREATE TABLE IF NOT EXISTS data_directory (key TEXT PRIMARY KEY, value TEXT NOT NULL)')
     this.#compression = new StorageCompression(storage)
@@ -104,7 +107,7 @@ export class DataDirectory {
     this.#opened = true
     this.#storage.sql.exec("DELETE FROM data_directory WHERE key='snapshot_restored'")
     const fs = this.#dir
-    fs.abortOnUnexpectedError(this.abortOnFilesystemError)
+    fs.abortOnUnexpectedError(this.abortObject)
     this.#db = PGlite.create({
       fs,
       pgliteWasmModule: assets.pgliteWasm,
@@ -114,6 +117,15 @@ export class DataDirectory {
       initialMemory: INITIAL_MEMORY,
       startParams: [...PGlite.defaultStartParams, ...Object.entries(SETTINGS).flatMap(([k, v]) => ['-c', `${k}=${v}`])],
       ...options,
+    }).then((db) => {
+      // Postgres answers its own errors in the protocol; anything thrown out
+      // of its loop (a host stack overflow, say) leaves the engine
+      // mid-statement, so the object ends.
+      const raw = db.execProtocolRawSync.bind(db)
+      db.execProtocolRawSync = (message) => {
+        try { return raw(message) } catch (error) { return this.abortObject(error) }
+      }
+      return db
     }).then(loadIncrementalViews)
     return this.#db
   }

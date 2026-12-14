@@ -107,7 +107,7 @@ export class Fixture extends DurableObject {
       try {
         return json((await db.query(sql)).rows)
       } catch (e) {
-        return json({ error: e instanceof Error ? e.message : String(e) }, 500)
+        return json({ error: e instanceof Error ? e.message : String(e), detail: (e as { detail?: string }).detail }, 500)
       }
     }
     if (path === '/exec') {

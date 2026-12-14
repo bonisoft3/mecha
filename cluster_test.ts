@@ -1031,6 +1031,25 @@ Deno.test("the appliance's extensions build once, against the appliance's own Po
   assert.ok(!build.includes("zig"), "a second toolchain");
 });
 
+// PGlite's Wasm build and PostgreSQL's native build each edited pljs: the
+// `plv8` language must mean the same source on every tier.
+Deno.test("one #Prepare edits pljs for every build", async () => {
+  const exported = async (expr: string) => {
+    const out = await new Deno.Command("cue", { args: ["export", "./services/database/pljs", "-e", expr], cwd: MECHA, stdout: "piped", stderr: "piped" }).output();
+    assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
+    return JSON.parse(new TextDecoder().decode(out.stdout)) as string[];
+  };
+  const prepare = await exported(`(#Prepare & {dir: "/x"}).steps`);
+  assert.match(prepare[0], /^git clone .*plv8\/pljs\.git \/x$/);
+  for (const s of ['"plv8", JS_DupValue', "pljs_err ? pljs_err", "JS_VALUE_GET_TAG(val)", "return QueryCancelPending || ProcDiePending", "patches/01-shared-lib-build", "patches/02-unicode-conflict"]) {
+    assert.ok(prepare.some((step) => step.includes(s)), `${s} missing from #Prepare`);
+  }
+  assert.match(prepare.at(-2)!, /> \/x\/plv8\.control$/);
+  assert.match(prepare.at(-1)!, /'s\/LANGUAGE pljs\/LANGUAGE plv8\/g' \/x\/pljs\.sql > \/x\/plv8--1\.0\.5\.sql$/);
+  const native = await exported(`(#Build & {pgConfig: "/pg/bin/pg_config"}).steps`);
+  assert.deepEqual(native.slice(0, prepare.length), await exported(`(#Prepare & {dir: "/tmp/pljs"}).steps`));
+});
+
 // The published extensions image was its build stage: the toolchain every
 // appliance pulled to copy two libraries and their extension files.
 Deno.test("the published extensions image holds the extensions alone", async () => {

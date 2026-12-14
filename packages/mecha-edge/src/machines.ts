@@ -58,6 +58,14 @@ export class ProtocolMismatch extends Error {
  * it. A machine the migrations do not declare has no schema to hold one. A
  * machine that declares its protocol is held to the one its schema was built
  * under before anything is created, so a refusal moves nothing. */
+/** A machine's engine as the bridge to its host step, after CREATE. */
+export const engineBridge = (name: string) =>
+  `FUNCTION hybrid_${name}.engine(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $engine$ SELECT public.pgl_step('${name}', input) $engine$;`
+
+/** A declared database function as the bridge to its host module, after CREATE. */
+export const functionBridge = (name: string) =>
+  `FUNCTION pronto_functions.${name}(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $engine$ SELECT public.pgl_step('fn:${name}', input) $engine$;`
+
 export async function installEngines(db: PGlite, machines: Record<string, Pick<EdgeMachine, 'protocol'>>, functions: string[] = [], flags = false): Promise<void> {
   const declared = Object.entries(machines)
   if (declared.length === 0 && functions.length === 0 && !flags) return
@@ -88,7 +96,7 @@ export async function installEngines(db: PGlite, machines: Record<string, Pick<E
   for (const [name] of declared) {
     if (await present(`hybrid_${name}.engine(jsonb)`)) continue
     statements.push(
-      `CREATE FUNCTION hybrid_${name}.engine(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $engine$ SELECT public.pgl_step('${name}', input) $engine$;`,
+      `CREATE ${engineBridge(name)}`,
       `REVOKE ALL ON FUNCTION hybrid_${name}.engine(jsonb) FROM PUBLIC;`,
     )
   }
@@ -96,7 +104,7 @@ export async function installEngines(db: PGlite, machines: Record<string, Pick<E
     if (!NAME.test(name)) throw new Error(`invalid function name ${name}`)
     if (await present(`pronto_functions.${name}(jsonb)`)) continue
     statements.push(
-      `CREATE FUNCTION pronto_functions.${name}(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $engine$ SELECT public.pgl_step('fn:${name}', input) $engine$;`,
+      `CREATE ${functionBridge(name)}`,
       `REVOKE ALL ON FUNCTION pronto_functions.${name}(jsonb) FROM PUBLIC;`,
     )
   }

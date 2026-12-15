@@ -3,6 +3,7 @@ import {
 	canonicalEqual,
 	corpusKey,
 	type EventCases,
+	reducerCase,
 	type ReplayPlanner,
 	type TestCase,
 } from "./cases.ts";
@@ -22,7 +23,7 @@ export function verifySqlReplayCorpus(
 	const pins = new Map<string, TestCase>();
 	const machines = new Set<string>();
 	for (const pin of corpus) {
-		if (pin.initial.environment === undefined) continue;
+		if (reducerCase(pin)) continue;
 		if (pin.version !== 1) {
 			throw Error(`unsupported corpus version ${pin.version}`);
 		}

@@ -280,7 +280,11 @@ Deno.test("SQL replay retains authored histories, pinned observations and untrac
 		machine: "counter",
 		roots: [{ coverage: { cases: [] } }, root],
 	}];
-	verifySqlReplayCorpus([generated, sqlPin], source);
+	const reducerPin = {
+		...generated,
+		initial: { ...observation, environment: { now: 42, entropy: "", viewers: ["owner"] } },
+	};
+	verifySqlReplayCorpus([generated, reducerPin, sqlPin], source);
 	assert.throws(
 		() => verifySqlReplayCorpus([sqlPin], []),
 		/missing a pinned history/,

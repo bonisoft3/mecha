@@ -1024,6 +1024,12 @@ export async function shrinkFailure(
 	return { steps: bestSteps, stimulus: bestStimulus, error: bestError };
 }
 
+// ReducerSession records viewers; SqlSession records actors and RowSession a role.
+export function reducerCase(entry: TestCase): boolean {
+	const env = entry.initial.environment;
+	return env === undefined || Array.isArray((env as { viewers?: unknown } | null)?.viewers);
+}
+
 /** Reads mandatory concrete TestCases pinned in tests/mecha-corpus.json, or [] if absent. */
 export async function readCorpus(appDir: string): Promise<TestCase[]> {
 	const path = `${appDir}/tests/mecha-corpus.json`;

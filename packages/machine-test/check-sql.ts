@@ -6,7 +6,7 @@ import { attachNative } from "./native.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { installCommandTracing, type CommandTracing } from "./composed-commands.ts";
 import { sqlReplayPlanner, verifySqlReplayCorpus } from "./sql-replay-planner.ts";
-import { canonicalEqual, type Coverage, readCorpus } from "./cases.ts";
+import { canonicalEqual, type Coverage, readCorpus, reducerCase } from "./cases.ts";
 import { engineBridge, functionBridge, installEngines } from "../mecha-edge/src/machines.ts";
 import { readRootWitnesses } from "./app.ts";
 import { batterySeed } from "./seed.ts";
@@ -347,8 +347,10 @@ export async function checkSqlApp(
 		if (options.native && options.replay) {
 			verifySqlReplayCorpus(corpus, [...options.replay.reports, ...options.replay.rowReports]);
 		}
+		const sqlCorpus = (name: string) =>
+			corpus.filter((entry) => entry.machine === name && !reducerCase(entry));
 		const planReplay = (name: string) => options.native && options.replay
-			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), inputs.reducerCases?.[name])
+			? sqlReplayPlanner(sqlCorpus(name), inputs.reducerCases?.[name])
 			: undefined;
 		const full = integerBudget?.fuel === Number.MAX_SAFE_INTEGER;
 		const reports = [];
@@ -384,9 +386,7 @@ export async function checkSqlApp(
 						replay,
 						seed: options.seed,
 						ephemeralFork,
-						corpus: corpus.filter((entry) =>
-							entry.machine === name && entry.initial.environment !== undefined
-						),
+						corpus: sqlCorpus(name),
 						execute: !options.native && !options.replay
 							? (input) => Promise.resolve(machines[name](input))
 							: undefined,
@@ -418,9 +418,7 @@ export async function checkSqlApp(
 					replay,
 					integerBudget?.seed ?? options.seed,
 					ephemeralFork,
-					corpus.filter((entry) =>
-						entry.machine === name && entry.initial.environment !== undefined
-					),
+					sqlCorpus(name),
 					planReplay(name),
 					tracing.get(name),
 					guards.root,

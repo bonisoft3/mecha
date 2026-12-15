@@ -1,5 +1,5 @@
 import { readRootWitnesses } from "./app.ts";
-import { readCorpus } from "./cases.ts";
+import { readCorpus, reducerCase } from "./cases.ts";
 import { batterySeed } from "./seed.ts";
 import { reportJson } from "./history.ts";
 import { dirname, resolve } from "node:path";
@@ -46,7 +46,7 @@ export async function checkApp(
 					seed,
 					cases: inputs.reducerCases?.[name],
 					corpus: corpus.filter((entry) =>
-						entry.machine === name && entry.initial.environment === undefined
+						entry.machine === name && reducerCase(entry)
 					),
 				},
 			),

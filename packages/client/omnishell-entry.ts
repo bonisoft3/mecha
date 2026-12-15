@@ -13,6 +13,7 @@ export {
 	BTreeIndex,
 	createCollection,
 	createLiveQueryCollection,
+	toArray,
 	eq,
 	gt,
 	gte,

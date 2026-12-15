@@ -13,7 +13,7 @@ export type {
 } from "./types.js"
 // The incremental-view-maintenance surface, re-exported so a consumer reaches
 // it through this package rather than reaching around it into @tanstack/db.
-export { createLiveQueryCollection, liveQueryCollectionOptions } from "@tanstack/db"
+export { createLiveQueryCollection, liveQueryCollectionOptions, toArray } from "@tanstack/db"
 // The predicate vocabulary a live query is built from — what a PostgREST
 // filter translates into.
 export { and, eq, gt, gte, inArray, isNull, isUndefined, lt, lte, not, or } from "@tanstack/db"

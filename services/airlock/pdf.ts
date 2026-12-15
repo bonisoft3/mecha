@@ -7,7 +7,8 @@ import { PDFDocument } from "@pdfme/pdf-lib";
 // saved without pausing between objects, since that pause is a timer.
 
 type Page = { jpeg: Uint8Array; x: number; y: number; width: number; height: number };
-type Spec = { size: { width: number; height: number }; title?: string; pages: Page[] };
+type Size = { width: number; height: number };
+type Spec = { size: Size; trim?: Size; title?: string; pages: Page[] };
 
 const finite = (v: unknown): v is number => typeof v === "number" && Number.isFinite(v);
 const positive = (v: unknown): v is number => finite(v) && v > 0;
@@ -16,8 +17,11 @@ const positive = (v: unknown): v is number => finite(v) && v > 0;
  * clipped by the page, so one image can give several pages, a face each.
  * The same bytes are embedded once. */
 async function fromJpegs(spec: Spec): Promise<Uint8Array> {
-  const { size, title, pages } = spec ?? ({} as Spec);
+  const { size, trim, title, pages } = spec ?? ({} as Spec);
   if (!positive(size?.width) || !positive(size?.height)) throw new TypeError("Pdf.fromJpegs: size is {width, height} in points");
+  if (trim !== undefined && (!positive(trim?.width) || !positive(trim?.height) || trim.width > size.width || trim.height > size.height)) {
+    throw new TypeError("Pdf.fromJpegs: trim must fit inside the page");
+  }
   if (title !== undefined && typeof title !== "string") throw new TypeError("Pdf.fromJpegs: title is a string");
   if (!Array.isArray(pages) || pages.length === 0) throw new TypeError("Pdf.fromJpegs: pages is a non-empty list");
   const doc = await PDFDocument.create({ updateMetadata: false });
@@ -29,7 +33,12 @@ async function fromJpegs(spec: Spec): Promise<Uint8Array> {
     if (!finite(x) || !finite(y) || !positive(width) || !positive(height)) throw new TypeError(`Pdf.fromJpegs: page ${i} is {jpeg, x, y, width, height} in points`);
     let image = embedded.get(jpeg);
     if (image === undefined) embedded.set(jpeg, image = await doc.embedJpg(jpeg));
-    doc.addPage([size.width, size.height]).drawImage(image, { x, y, width, height });
+    const sheet = doc.addPage([size.width, size.height]);
+    if (trim) {
+      sheet.setBleedBox(0, 0, size.width, size.height);
+      sheet.setTrimBox((size.width - trim.width) / 2, (size.height - trim.height) / 2, trim.width, trim.height);
+    }
+    sheet.drawImage(image, { x, y, width, height });
   }
   return await doc.save({ objectsPerTick: Infinity });
 }

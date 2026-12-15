@@ -1,5 +1,5 @@
 import { assertEquals, assertRejects } from "@std/assert";
-import { PDFDocument } from "@pdfme/pdf-lib";
+import { PDFDocument, PDFName } from "@pdfme/pdf-lib";
 import { Cage, compile } from "./workers.ts";
 
 // A whole 1×1 JPEG: its start-of-frame names the size pdf-lib reads.
@@ -59,6 +59,19 @@ Deno.test("the same pages write the same bytes, a second apart", async () => {
 	assertEquals(doc.getPageCount(), 2);
 	assertEquals(doc.getPage(1).getSize(), { width: 100, height: 50 });
 	assertEquals([doc.getTitle(), doc.getModificationDate(), doc.getCreationDate()], ["Deck", undefined, undefined]);
+});
+
+Deno.test("finished size sets an inset trim and full bleed on both faces", async () => {
+	const withTrim = (width: number) => twoFaces.replace("title:", `trim:{width:${width},height:44},title:`);
+	const doc = await PDFDocument.load(Uint8Array.from(await run(withTrim(90)) as number[]));
+	for (const page of doc.getPages()) {
+		assertEquals(page.node.has(PDFName.of("BleedBox")), true);
+		assertEquals(page.getBleedBox(), page.getMediaBox());
+		assertEquals(page.getTrimBox(), { x: 5, y: 3, width: 90, height: 44 });
+	}
+	for (const invalid of [0, 101]) {
+		await assertRejects(() => run(withTrim(invalid)), Error, "trim must fit");
+	}
 });
 
 Deno.test("Pdf refuses what is not JPEG pages", async () => {

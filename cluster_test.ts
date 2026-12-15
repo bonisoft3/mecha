@@ -27,7 +27,7 @@ const cluster = (state: Partial<State>, capabilities: Record<string, unknown>, m
   const given: State = { migrations: [], pipelines: [], schedules: [], computations: [], ...state };
   // Effects name their sinks in a consumer's config.json.
   const config = state.effects?.length ? { config: "config.json" } : {};
-  return `#Cluster & {meta: {app: "t", images: [string]: name: "img", bounds: {authStatementMs: 5000, tickerCallMs: 35000}} & ${JSON.stringify({ ...config, ...meta })}, state: ${JSON.stringify(given)}, capabilities: ${JSON.stringify(capabilities)}}`;
+  return `#Cluster & {meta: {app: "t", images: [string]~(Image,_): name: Image, bounds: {authStatementMs: 5000, tickerCallMs: 35000}} & ${JSON.stringify({ ...config, ...meta })}, state: ${JSON.stringify(given)}, capabilities: ${JSON.stringify(capabilities)}}`;
 };
 
 /** `field` of a cluster given `state` and `capabilities`, as `cue export` answers it. */
@@ -263,13 +263,12 @@ Deno.test("an effect places the airlock and its daprd, and the ticker and clock 
     { srcs: ["config.json"], dst: "/airlock/config.json" },
     { srcs: ["effects/probe.js"], dst: "/airlock/effects/probe.js" },
   ]);
-  // The daprd holds mecha's bindings-only allowlist and runs under it, on the
-  // airlock's image, which renders the running deployment's endpoints from
-  // the configuration it was built with before daprd starts.
-  assert.deepEqual(t["airlock-mesh"].dockerfile.copy?.map(({ srcs, dst, from }) => ({ srcs, dst, from: from !== undefined })), [
-    { srcs: ["/daprd"], dst: "/daprd", from: true },
-    { srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml", from: true },
-    { srcs: ["config.json"], dst: "/airlock/config.json", from: false },
+  // The Deno base lacks system roots, so daprd needs its mesh image's CA bundle for HTTPS sinks.
+  assert.deepEqual(t["airlock-mesh"].dockerfile.copy, [
+    { srcs: ["/daprd"], dst: "/daprd", from: { name: "mesh" } },
+    { srcs: ["/etc/ssl/certs/ca-certificates.crt"], dst: "/etc/ssl/certs/ca-certificates.crt", from: { name: "mesh" } },
+    { srcs: ["/app/airlock/dapr.yaml"], dst: "/dapr/config.yaml", from: { name: "airlock" } },
+    { srcs: ["config.json"], dst: "/airlock/config.json" },
   ]);
   const meshStart = (t["airlock-mesh"].dockerfile.entrypoint ?? []).join(" ");
   assert.match(meshStart, /render\.ts \/airlock\/config\.json \/dapr\/airlock\/effects compose && exec \/daprd /);

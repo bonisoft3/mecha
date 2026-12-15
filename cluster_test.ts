@@ -684,9 +684,9 @@ Deno.test("a caller step on the electric password's digits is refused", async ()
 // An app that takes mecha's images by name builds on these pins in every
 // checkout, so one that could move under it, without a release version and
 // a digest, is refused.
-async function pinOf(pin: string) {
+async function pinOf(pin: string, service = "database") {
   const out = await new Deno.Command("cue", {
-    args: ["export", ".:cluster", "-e", `(#Published & {database: ${JSON.stringify(pin)}}).database`],
+    args: ["export", ".:cluster", "-e", `(#Published & {${service}: ${JSON.stringify(pin)}}).${service}`],
     cwd: MECHA,
     stdout: "piped",
     stderr: "piped",
@@ -733,9 +733,16 @@ Deno.test("a pin under a key that names no image is refused", async () => {
   assert.equal(out.success, false);
 });
 
-// The release builds what the pins name: one list, read twice.
+Deno.test("a lake pin must name the lake image", async () => {
+  const lake = await pinOf(`bonitao/mecha-lake:0.2.0@${digest}`, "lake");
+  assert.equal(lake.ok, true, lake.stderr);
+  const wrong = await pinOf(`bonitao/mecha-compute:0.2.0@${digest}`, "lake");
+  assert.equal(wrong.ok, false);
+  assert.match(wrong.stderr, /lake: invalid value/);
+});
+
 Deno.test("the release builds exactly the published images", async () => {
-  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "#Images"], cwd: MECHA, stdout: "piped" }).output();
+  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "[for s in #Images {s}, for s in #EventsImages {s}]"], cwd: MECHA, stdout: "piped" }).output();
   assert.equal(out.success, true);
   const images: string[] = JSON.parse(new TextDecoder().decode(out.stdout));
   const cd = await Deno.readTextFile(`${MECHA}.github/workflows/cd.yml`);

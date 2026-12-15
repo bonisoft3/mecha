@@ -82,16 +82,14 @@ jobs:
           GITHUB_TOKEN: ${{ github.token }}
         run: mise exec github:denoland/deno@v2.9.7 -- deno test --frozen --allow-read --allow-write --allow-env --allow-net --allow-run --allow-sys=ca integrate_test.ts transport_test.ts tls_test.ts
 
-  # The service images an app takes by name rather than building them: one leg
-  # per image target, pushed with the version on a tag. Each prints its pin line for
-  # published.cue, committed after the release. The list is #Images there.
+  # One pin per service in #Images and #EventsImages for Pronto's clusters/mecha.cue.
   images:
     needs: mail-contract
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
-        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite, duckdb-workerd]
+        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, activepieces, pglite, duckdb-workerd, lake]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

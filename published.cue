@@ -2,16 +2,12 @@ package cluster
 
 import "strings"
 
-// The service images mecha builds, by service. Its release builds and pushes
-// each (cd.yml's matrix lists the same) and prints each one's pin. A consumer
-// pins what it builds on: pronto holds the pins (clusters/mecha.cue), checked
-// against #Published.
+// Pronto pins every core image in clusters/mecha.cue.
 #Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite", "duckdb-workerd"]
 
-// The images only a cluster that keeps events runs (#Cluster.state.events),
-// built from mecha's sources; a consumer names them for such a cluster alone,
-// so every other app's build is what it was before they existed.
+// Only clusters with events need these images. Their pins are optional.
 #EventsImages: ["lake"]
+let releaseImages = [for s in #Images {s}, for s in #EventsImages {s}]
 
 // Those built from mecha's sources, which a consumer that builds them from a
 // checkout carries as each target's srcs view (bayt.cue holds this to the
@@ -43,8 +39,8 @@ import "strings"
 // the key (libraries_mecha-<service>-image).
 #Pin: =~"^bonitao/mecha-[a-z0-9-]+:[0-9]+\\.[0-9]+\\.[0-9]+(-[0-9A-Za-z.]+)?@sha256:[0-9a-f]{64}$"
 #Published: {
-	[!~"^(\(strings.Join(#Images, "|")))$"]~(K,_): error("\(K): field not allowed")
-	for s in #Images {(s)?: #Pin & strings.HasPrefix("bonitao/mecha-\(s):")}
+	[!~"^(\(strings.Join(releaseImages, "|")))$"]~(K,_): error("\(K): field not allowed")
+	for s in releaseImages {(s)?: #Pin & strings.HasPrefix("bonitao/mecha-\(s):")}
 }
 
 // The published PGlite build that packages/mecha-pglite's `build` verb and

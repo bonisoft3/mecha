@@ -513,3 +513,13 @@ by the earlier delivery and then by the program, wherever that took it,
 deletion included, and the delivery is done. Only a row still in the state
 under this key refuses: its move was refused. The manifest carries each
 effect's `key` fields for this.
+
+**A refused move is the program's fault, never the effect's.** The outcome is
+what the sink answered, written once and never rewritten, and `onDone` or
+`onError` follows from it alone. A move the database refuses (an action of the
+program's raising, or a trigger suppressing it) leaves the row in its invoking
+state, logs the refusal, and records it on the ledger row as `refused`
+(`{at, sqlstate, message}`, `sqlstate` null for a suppressed move; `refusal`
+in [reentry.ts](reentry.ts)). Each later delivery applies the same outcome
+again, and the one that lands clears `refused`: a release that changes the
+program ends the fault, or an operator ends the invocation.

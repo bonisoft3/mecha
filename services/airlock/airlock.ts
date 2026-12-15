@@ -20,7 +20,7 @@
 import { run, type Runner, type Task } from "graphile-worker";
 import { EventEmitter } from "node:events";
 import pg from "pg";
-import { type Answer, type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step } from "./reentry.ts";
+import { type Answer, type Effect, LANDED_SQL, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, refusal, refusedSql, skipped, step } from "./reentry.ts";
 import { type Deployment, notDeployed } from "./config.ts";
 import { BreakerOpen, type Handler, type Transport } from "./handler.ts";
 import { type BlobStore, stowed } from "./blobs.ts";
@@ -161,13 +161,33 @@ async function settle(a: Airlock, key: string, l: { row: Record<string, unknown>
       client.release();
     }
   }
+  // Another delivery may have recorded first; its outcome is the one that moves.
+  const { rows: [recorded] } = await a.db.query("SELECT outcome FROM airlock.external_effect_ledger WHERE key = $1", [key]);
+  await move(a, key, l, effect, recorded.outcome as Outcome);
+}
+
+/** The machine moved by the recorded outcome. A move the database refuses is
+ * recorded on the ledger (reentry.ts refusal) and thrown; the outcome stands. */
+async function move(a: Airlock, key: string, l: { row: Record<string, unknown> }, effect: Effect, settled: Outcome): Promise<void> {
   const match = effect.row.map((c, i) => `${q(c)}::text = $${i + 4}`).join(" AND ");
   const keyed = ledgerKeySql(key.slice(0, key.indexOf(":")), effect);
   const args = [settled.target, effect.state, key, ...effect.row.map((c) => String(l.row[c]))];
-  const moved = await a.db.query(
-    `UPDATE ${q(effect.table)} SET ${q(effect.field)} = $1 WHERE ${q(effect.field)} = $2 AND ${keyed} = $3 AND ${match}`,
-    args,
-  );
+  const refuse = async (sqlstate: string | null, message: string) => {
+    console.error(`${key}: ${effect.table} ${JSON.stringify(l.row)} refused its move to ${settled.target}: ${message}`);
+    const awaiting = `${q(effect.table)} WHERE ${q(effect.field)} = $4 AND ${keyed} = $1 AND ${effect.row.map((c, i) => `${q(c)}::text = $${i + 5}`).join(" AND ")}`;
+    await a.db.query(refusedSql(awaiting), [key, sqlstate, message, ...args.slice(1, 2), ...args.slice(3)]);
+  };
+  let moved: pg.QueryResult;
+  try {
+    moved = await a.db.query(
+      `UPDATE ${q(effect.table)} SET ${q(effect.field)} = $1 WHERE ${q(effect.field)} = $2 AND ${keyed} = $3 AND ${match}`,
+      args,
+    );
+  } catch (e) {
+    const refused = refusal(e);
+    if (refused !== undefined) await refuse(refused.sqlstate, refused.message);
+    throw e;
+  }
   if (moved.rowCount !== 1) {
     // The guard holds a row in its invoking state until the outcome lands,
     // so a row still there under this key was not moved by this outcome; one
@@ -177,9 +197,12 @@ async function settle(a: Airlock, key: string, l: { row: Record<string, unknown>
     const { rows: [row] } = await a.db.query(
       `SELECT ${q(effect.field)} AS at, ${keyed} = $1 AS ours FROM ${q(effect.table)} WHERE ${where}`, [key, ...args.slice(3)]);
     if (row?.at === effect.state && row.ours) {
-      throw new Error(`${key}: ${effect.table} ${JSON.stringify(l.row)} stays in ${effect.state}: its move to ${settled.target} was refused`);
+      const message = `${key}: ${effect.table} ${JSON.stringify(l.row)} stays in ${effect.state}: its move to ${settled.target} was refused`;
+      await refuse(null, message);
+      throw new Error(message);
     }
   }
+  await a.db.query(LANDED_SQL, [key]);
 }
 
 /** The jobs Graphile gave up on: past every retry with no outcome (a delivery
@@ -423,7 +446,7 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
   if (a.deployment === undefined) throw new Error("the airlock is told no deployment: it settles by its sinks (config.ts)");
   const { rows: [schema] } = await a.db.query(`
     SELECT to_regprocedure('airlock.job_key(text)') IS NOT NULL AND count(*) FILTER (WHERE attname = 'input') = 1 AS supported,
-           count(*) FILTER (WHERE attname = 'entered_at') = 1 AS stamped
+           count(*) FILTER (WHERE attname IN ('entered_at', 'refused')) = 2 AS stamped
       FROM pg_attribute WHERE attrelid = 'airlock.external_effect_ledger'::regclass AND NOT attisdropped`);
   if (!schema.supported) throw new Error("Airlock requires the v1.32 ledger schema. Stop the workers and run the v1.32 Airlock upgrade first.");
   if (!schema.stamped) await a.db.query(LEDGER_RUN_SQL);

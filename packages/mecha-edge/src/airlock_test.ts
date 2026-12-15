@@ -956,6 +956,60 @@ Deno.test("a late answer moves only the invocation its key names, never the row'
   }
 })
 
+// Regression: an onDone action that raised (an ON CONFLICT DO UPDATE meeting
+// one row twice) refused the move, and only the airlock's own log said why.
+// The outcome is the sink's answer and stands; the refusal is the program's,
+// recorded beside it until a delivery lands the move.
+Deno.test('a move the program refuses keeps its outcome, records the refusal, and lands once the program takes it', async () => {
+  const db = await ledger(`${ONE_DRAFT}
+    CREATE FUNCTION refuse_done() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.status = 'done' THEN RAISE EXCEPTION 'ON CONFLICT DO UPDATE command cannot affect row a second time' USING ERRCODE = '21000'; END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER refuse_done BEFORE UPDATE ON generation_draft FOR EACH ROW EXECUTE FUNCTION refuse_done();
+  `)
+  try {
+    const { airlock, lines } = harness(db, { e: draft(3, () => ({ done: { rates: 2 } })) })
+    const done = { target: 'done', kind: 'done' as const, data: { rates: 2 }, reconciled: false }
+    await assert.rejects(airlock.answer('e:d1', 1, { outcome: done }), /cannot affect row a second time/)
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'drafting')
+    const ledgerRow = async () => (await db.query<{ outcome: unknown; refused: { sqlstate: string; message: string; at: string } | null }>(
+      "SELECT outcome, refused FROM airlock.external_effect_ledger WHERE key = 'e:d1'")).rows[0]
+    const refused = await ledgerRow()
+    assert.deepEqual(refused.outcome, done)
+    assert.equal(refused.refused?.sqlstate, '21000')
+    assert.equal(refused.refused?.message, 'ON CONFLICT DO UPDATE command cannot affect row a second time')
+    assert.ok(lines.some((l) => l.startsWith('e:d1: generation_draft {"id":"d1"} refused its move to done:')), lines.join('\n'))
+
+    await db.exec('DROP TRIGGER refuse_done ON generation_draft')
+    await airlock.answer('e:d1', 1, { outcome: done })
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'done')
+    assert.deepEqual(await ledgerRow(), { outcome: done, refused: null })
+  } finally {
+    await db.close()
+  }
+})
+
+// A trigger returning NULL suppresses the move without an error.
+Deno.test('a move a trigger suppresses is recorded as refused, with no SQLSTATE', async () => {
+  const db = await ledger(`${ONE_DRAFT}
+    CREATE FUNCTION suppress() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RETURN NULL; END $$;
+    CREATE TRIGGER suppress BEFORE UPDATE ON generation_draft FOR EACH ROW EXECUTE FUNCTION suppress();
+  `)
+  try {
+    const { airlock } = harness(db, { e: draft(3, () => ({ failed: {} })) })
+    await assert.rejects(airlock.answer('e:d1', 1, { outcome: { target: 'failed', kind: 'failed', data: {}, reconciled: false } }), /stays in drafting/)
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'drafting')
+    const { rows: [{ outcome, refused }] } = await db.query<{ outcome: unknown; refused: { sqlstate: string | null } }>(
+      "SELECT outcome, refused FROM airlock.external_effect_ledger WHERE key = 'e:d1'")
+    assert.deepEqual(outcome, { target: 'failed', kind: 'failed', data: {}, reconciled: false })
+    assert.equal(refused.sqlstate, null)
+  } finally {
+    await db.close()
+  }
+})
+
 // The lease owns the retry once it is committed: the job that sent it used to
 // throw on a failed send and stay behind as a dead job no sweep could see,
 // one more each lease for every key the queue refused.

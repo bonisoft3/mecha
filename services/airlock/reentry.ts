@@ -14,7 +14,7 @@ import { endowable } from "../compute/language.ts";
 /** The instant each run began, recorded as the ledger counts it and handed to
  * the handler as `sink.at`. Brought at the airlock's start, as read.ts's
  * journal is, so a retained edge database's recorded airlock.sql is unchanged. */
-export const LEDGER_RUN_SQL = "ALTER TABLE airlock.external_effect_ledger ADD COLUMN IF NOT EXISTS entered_at TIMESTAMPTZ";
+export const LEDGER_RUN_SQL = "ALTER TABLE airlock.external_effect_ledger ADD COLUMN IF NOT EXISTS entered_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS refused JSONB";
 
 /** What the program declared for an effect, as pronto emits it into
  * effects.json. */
@@ -95,6 +95,27 @@ export function outcome(effect: Effect, answer: Answer | "unknown", reconciled: 
   if ("failed" in answer) return { target: effect.onError, kind: "failed", data: answer.failed, reconciled };
   throw new Error("an absent answer is no outcome: the sink has no record, so the effect is issued");
 }
+
+/** A move the database refused, as the ledger records it beside the outcome:
+ * the program's fault, never the effect's, so the outcome stands and the row
+ * stays in its invoking state until a delivery lands it (after a release
+ * that changes the program) or an operator ends the invocation. Undefined for
+ * an error that is no server's answer, a socket's ECONNRESET or EPIPE. */
+export function refusal(e: unknown): { sqlstate: string; message: string } | undefined {
+  const { code, severity } = (e ?? {}) as { code?: unknown; severity?: unknown };
+  if (typeof severity !== "string" || typeof code !== "string") return undefined;
+  return { sqlstate: code, message: e instanceof Error ? e.message : String(e) };
+}
+
+/** Records a refusal on the ledger row, $1 its key: $2 its SQLSTATE (null
+ * where a trigger suppressed the move without an error), $3 its message.
+ * Only while `awaiting`, a FROM ... WHERE naming the row still in its
+ * invoking state under the key, holds: a delivery that landed the move since
+ * cleared the refusal, and a late one never writes it back. */
+export const refusedSql = (awaiting: string) =>
+  `UPDATE airlock.external_effect_ledger SET refused = jsonb_build_object('at', clock_timestamp(), 'sqlstate', $2::text, 'message', $3::text) WHERE key = $1 AND EXISTS (SELECT 1 FROM ${awaiting})`;
+/** Clears it once the outcome's move has landed. */
+export const LANDED_SQL = "UPDATE airlock.external_effect_ledger SET refused = NULL WHERE key = $1 AND refused IS NOT NULL";
 
 /** The outcome of a run whose precondition did not hold: done, skipped, and
  * no handler called. */

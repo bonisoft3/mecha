@@ -113,3 +113,32 @@ for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
     }
   });
 }
+
+for (const [command, file] of [["bash", "migrate.sh"], ["nu", "migrate.nu"]]) {
+  // Regression: pgroll recorded a session's CREATE TEMP TABLE as an inferred
+  // migration of pg_temp, so two loads at one moment named the same parent and
+  // one failed on history_is_linear.
+  pgTest(`${file} leaves a session's temporary objects out of pgroll's history`, async () => {
+    await using server = await postgres();
+    const dir = await Deno.makeTempDir();
+    const db = new pg.Client({ connectionString: server.url });
+    await db.connect();
+    try {
+      const booted = await new Deno.Command(command, {
+        args: [new URL(file, import.meta.url).pathname, dir, "00_initdb"],
+        env: { DATABASE_URL: `${server.url}?sslmode=disable`, REQUIRED_TABLES: "", LC_ALL: "C" },
+        stdout: "piped", stderr: "piped",
+      }).output();
+      assert.equal(booted.success, true, new TextDecoder().decode(booted.stderr));
+      const recorded = async () => (await db.query("SELECT schema FROM pgroll.migrations WHERE migration_type = 'inferred' ORDER BY created_at")).rows.map((r) => r.schema);
+      const before = await recorded();
+      await db.query("CREATE TEMP TABLE loading (id int, body text); CREATE INDEX ON loading (id); DROP TABLE loading");
+      assert.deepEqual(await recorded(), before);
+      await db.query("CREATE TABLE recorded_one (id int)");
+      assert.deepEqual(await recorded(), [...before, "public"]);
+    } finally {
+      await db.end();
+      await Deno.remove(dir, { recursive: true });
+    }
+  });
+}

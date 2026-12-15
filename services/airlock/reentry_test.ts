@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { type Effect, encodedBody, ledgerKeySql, outcome, parseManifest, skipped, step } from "./reentry.ts";
+import { type Effect, encodedBody, ledgerKeySql, outcome, parseManifest, refusal, skipped, step } from "./reentry.ts";
 
 const effect = (over: Partial<Effect> = {}): Effect => ({
   table: "payment",
@@ -124,4 +124,14 @@ Deno.test("a row's current key is spelled as the guard spells the ledger's", () 
   assertEquals(ledgerKeySql("draw", effect({ key: ["id"] })), `('draw:' || "id"::text)`);
   assertEquals(ledgerKeySql("draw", effect({ key: ["id", "run"] })), `('draw:' || jsonb_build_array("id"::text, "run"::text)::text)`);
   assertThrows(() => ledgerKeySql("draw'; --", effect()), Error, "DNS label");
+});
+
+Deno.test("a refusal is the server's answer, whatever its class; a socket error is none", () => {
+  for (const code of ["21000", "23514", "P0001", "40001", "42883"]) {
+    assertEquals(refusal(Object.assign(new Error(`refused ${code}`), { code, severity: "ERROR" })), { sqlstate: code, message: `refused ${code}` });
+  }
+  // Regression: a socket error's code (EPIPE is five capitals, as a SQLSTATE
+  // is) read as the database's refusal.
+  for (const code of ["ECONNRESET", "EPIPE"]) assertEquals(refusal(Object.assign(new Error(code), { code })), undefined, code);
+  assertEquals(refusal(new Error("connection reset")), undefined);
 });

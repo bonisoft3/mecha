@@ -9,7 +9,7 @@
 // machine here, in the object's database
 // ([[../../../docs/archive/2026-11-06-edge-airlock-dispatcher]]).
 import type { PGlite } from '@electric-sql/pglite'
-import { type Effect, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, skipped, step } from '../../../services/airlock/reentry.ts'
+import { type Effect, LANDED_SQL, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, refusal, refusedSql, skipped, step } from '../../../services/airlock/reentry.ts'
 import { type Deployment, notDeployed } from '../../../services/airlock/config.ts'
 import { Logger, runOnce } from 'graphile-worker'
 import type { EventEmitter } from 'node:events'
@@ -124,20 +124,47 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
       [key, JSON.stringify(settled)],
     )
     const { rows: [{ outcome: recorded }] } = await db.query<{ outcome: Outcome }>('SELECT outcome FROM airlock.external_effect_ledger WHERE key = $1', [key])
+    await move(key, rowKey, effect, recorded)
+  }
+
+  // A move the database refuses is recorded on the ledger and thrown; the
+  // outcome stands, as the container airlock does (services/airlock/airlock.ts
+  // move). Settles run serialized, so the column is brought here directly.
+  let refusable = false
+  async function move(key: string, rowKey: Record<string, unknown>, effect: Effect, recorded: Outcome): Promise<void> {
+    if (!refusable) {
+      await db.exec(LEDGER_RUN_SQL)
+      refusable = true
+    }
     // Only the invocation the ledger key names moves: a row back in the state
     // for another invocation is that one's, and a late answer leaves it there.
     const match = effect.row.map((c, i) => `${q(c)}::text = $${i + 4}`).join(' AND ')
     const keyed = ledgerKeySql(key.slice(0, key.indexOf(':')), effect)
     const args = [recorded.target, effect.state, key, ...effect.row.map((c) => String(rowKey[c]))]
-    const moved = await db.query(`UPDATE ${q(effect.table)} SET ${q(effect.field)} = $1 WHERE ${q(effect.field)} = $2 AND ${keyed} = $3 AND ${match}`, args)
+    const refuse = async (sqlstate: string | null, message: string) => {
+      log(`${key}: ${effect.table} ${JSON.stringify(rowKey)} refused its move to ${recorded.target}: ${message}`)
+      const awaiting = `${q(effect.table)} WHERE ${q(effect.field)} = $4 AND ${keyed} = $1 AND ${effect.row.map((c, i) => `${q(c)}::text = $${i + 5}`).join(' AND ')}`
+      await db.query(refusedSql(awaiting), [key, sqlstate, message, ...args.slice(1, 2), ...args.slice(3)])
+    }
+    let moved
+    try {
+      moved = await db.query(`UPDATE ${q(effect.table)} SET ${q(effect.field)} = $1 WHERE ${q(effect.field)} = $2 AND ${keyed} = $3 AND ${match}`, args)
+    } catch (e) {
+      const refused = refusal(e)
+      if (refused !== undefined) await refuse(refused.sqlstate, refused.message)
+      throw e
+    }
     if ((moved.affectedRows ?? 0) !== 1) {
       const where = effect.row.map((c, i) => `${q(c)}::text = $${i + 2}`).join(' AND ')
       const { rows: [row] } = await db.query<{ at: string; ours: boolean }>(
         `SELECT ${q(effect.field)} AS at, ${keyed} = $1 AS ours FROM ${q(effect.table)} WHERE ${where}`, [key, ...args.slice(3)])
       if (row?.at === effect.state && row.ours) {
-        throw new Error(`${key}: ${effect.table} ${JSON.stringify(rowKey)} stays in ${effect.state}: its move to ${recorded.target} was refused`)
+        const message = `${key}: ${effect.table} ${JSON.stringify(rowKey)} stays in ${effect.state}: its move to ${recorded.target} was refused`
+        await refuse(null, message)
+        throw new Error(message)
       }
     }
+    await db.query(LANDED_SQL, [key])
   }
 
   async function readDue(): Promise<void> {

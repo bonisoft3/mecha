@@ -1,5 +1,4 @@
-// The Cortex execution strategy the row strategy names and declines
-// (row-session.ts): a composed row chart's commands are its ordinary status
+// A composed row chart's commands are its ordinary status
 // arrows, the ones a write to the row's field answers; its facts and invoke
 // arrows fire inside the cascade and are no command. The commands are walked
 // as one postman tour over one row, each visit one UPDATE, each case the
@@ -57,16 +56,19 @@ export type ComposedRow = {
 	where?: Record<string, unknown>;
 };
 
+export function isCommandEvent(key: string) {
+	return key !== "always" && !key.startsWith("facts.") && !key.startsWith("invoke:") && !key.startsWith("after:");
+}
+
 export function composedRowCommands(machine: RowMachine): ComposedRowCommand[] {
 	if (!machine.cortex) {
 		throw new Error(`${machine.name} is not a composed row chart; the row strategy tours it`);
 	}
 	return reducerGraph(rowGraph(machine).spec).arrows
-		.filter((arrow) => !arrow.key.startsWith("facts.") && !arrow.key.startsWith("invoke:"))
-		.map((arrow) => {
-			if (!arrow.target) throw new Error(`${machine.name} command ${arrowId(arrow)} has no target`);
-			return { id: arrowId(arrow), from: arrow.state, to: arrow.target, key: arrow.key, index: arrow.index };
-		});
+		.filter(arrow => isCommandEvent(arrow.key))
+		.map(arrow => ({
+			id: arrowId(arrow), from: arrow.state, to: arrow.target ?? arrow.state, key: arrow.key, index: arrow.index,
+		}));
 }
 
 export function composedRowInventory(machine: RowMachine): ComposedRowInventory {
@@ -76,6 +78,12 @@ export function composedRowInventory(machine: RowMachine): ComposedRowInventory 
 		observable: declared.filter((command) => command.from !== command.to).map((command) => command.id),
 		unwitnessable: declared.filter((command) => command.from === command.to).map((command) => command.id),
 	};
+}
+
+export function composedCommandTour(machine: RowMachine, initial: string, seed?: string) {
+	const edges = composedRowCommands(machine).filter(command => command.from !== command.to)
+		.map(command => ({ id: command.id, from: command.from, to: command.to, action: command }));
+	return postman(initial, edges, 10, seed === undefined ? undefined : deriveStream(seed, "tour", machine.name));
 }
 
 /** The walk over the observable commands from the chart's initial state, one
@@ -90,13 +98,7 @@ export function composedRowWalk(
 	if (keys.length !== 1) {
 		throw new Error(`${row.table}: the trace keys a row by one column, got ${keys.length}`);
 	}
-	const observable = composedRowCommands(machine).filter((command) => command.from !== command.to);
-	const plan = postman(
-		machine.initial,
-		observable.map((command) => ({ id: command.id, from: command.from, to: command.to, action: command })),
-		10,
-		options.seed === undefined ? undefined : deriveStream(options.seed, "tour", machine.name),
-	);
+	const plan = composedCommandTour(machine, machine.initial, options.seed);
 	if (plan.unreachable.length) {
 		throw new Error(
 			`${machine.name}: commands unreachable from ${machine.initial}: ${plan.unreachable.map((edge) => edge.id).join(", ")}`,
@@ -139,7 +141,7 @@ export function composedRowWalk(
 			},
 		});
 	}
-	if (cases.length !== observable.length) {
+	if (cases.length !== composedRowInventory(machine).observable.length) {
 		throw new Error(`${machine.name}: the walk omitted an observable command`);
 	}
 	return cases;

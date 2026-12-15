@@ -1,3 +1,4 @@
+import { type Effect, ledgerKeySql, outcome as settleOutcome } from "../../services/airlock/reentry.ts";
 import type {
 	MachineSession,
 	Observation,
@@ -22,7 +23,7 @@ export type RowMachine = {
 			on?: Record<string, Choice | Choice[]>;
 			after?: Record<string, Choice | Choice[]>;
 			always?: Choice | Choice[];
-			invoke?: { onDone: Choice | Choice[]; onError: Choice | Choice[] };
+			invoke?: { src?: string; onDone: Choice | Choice[]; onError: Choice | Choice[] };
 		}
 	>;
 };
@@ -39,6 +40,7 @@ import {
 
 export function rowGraph(
 	machine: RowMachine,
+	effects: Record<string, Effect> = {},
 ): { spec: Reducer; unsupported: string[] } {
 	const spec: Reducer = {
 		name: machine.name,
@@ -49,9 +51,6 @@ export function rowGraph(
 		states: {},
 	};
 	const unsupported: string[] = [];
-	if (machine.cortex) {
-		unsupported.push("composed row chart requires a Cortex execution strategy");
-	}
 	if (!machine.states) {
 		unsupported.push("lifecycle handlers have no statechart to tour");
 	}
@@ -98,7 +97,17 @@ export function rowGraph(
 					"invoke:error": state.invoke.onError,
 				})
 			) {
-				for (const [index] of choices(value).entries()) {
+				if (value === undefined) continue;
+				const branches = choices(value);
+				const effect = effects[state.invoke.src ?? ""];
+				const target = kind === "invoke:done" ? effect?.onDone : effect?.onError;
+				if (effect?.state === name && effect.field === machine.field && branches.length === 1 && branches[0].target === target) {
+					if (spec.states[name].on[kind]) throw Error(`${machine.name}: reserved event ${kind}`);
+					spec.states[name].on[kind] = branches;
+					spec.events[kind] = { tier: "mecha", payload: { type: "object", fields: {} } };
+					continue;
+				}
+				for (const [index] of branches.entries()) {
 					unsupported.push(JSON.stringify([name, kind, index]));
 				}
 			}
@@ -135,6 +144,9 @@ export class RowSession implements MachineSession {
 		private readonly tables: string[] = [],
 		private readonly dirtyTables = false,
 		private readonly ephemeralFork = true,
+		private readonly traceCommands = false,
+		private readonly effects: Record<string, Effect> = {},
+		private lastReturnedPhase?: string,
 	) {}
 	async fork() {
 		return new RowSession(
@@ -147,6 +159,9 @@ export class RowSession implements MachineSession {
 			this.tables,
 			this.dirtyTables,
 			this.ephemeralFork,
+			this.traceCommands,
+			this.effects,
+			this.lastReturnedPhase,
 		);
 	}
 	/** Lightweight session branch backed by a rolled-back DB transaction when supported. */
@@ -163,6 +178,9 @@ export class RowSession implements MachineSession {
 			this.tables,
 			this.dirtyTables,
 			this.ephemeralFork,
+			this.traceCommands,
+			this.effects,
+			this.lastReturnedPhase,
 		);
 	}
 	async close() {
@@ -185,10 +203,9 @@ export class RowSession implements MachineSession {
 				Object.values(this.key),
 			)
 		);
-		if (result.rows.length !== 1) {
-			throw new Error("row witness does not select exactly one row");
-		}
-		const state = result.rows[0].row, phase = result.rows[0].phase;
+		const deletedFinal = !result.rows.length && this.lastReturnedPhase && this.spec.states[this.lastReturnedPhase]?.final;
+		if (result.rows.length !== 1 && !deletedFinal) throw Error("row witness does not select exactly one row");
+		const state = result.rows[0]?.row ?? null, phase = result.rows[0]?.phase ?? this.lastReturnedPhase;
 		if (typeof phase !== "string") {
 			throw new Error("machine phase is not a string");
 		}
@@ -292,13 +309,46 @@ export class RowSession implements MachineSession {
 				observation,
 			};
 		}
+		const invocation = Object.entries(this.effects).find(([, effect]) =>
+			effect.table === this.table && effect.field === this.field && effect.state === beforePhase
+		);
+		if (invocation && (stimulus.event === "invoke:done" || stimulus.event === "invoke:error") && this.spec.states[beforePhase]?.on[stimulus.event]) {
+			const [name, effect] = invocation;
+			const settled = settleOutcome(effect, stimulus.event === "invoke:done" ? { done: {} } : { failed: {} }, false);
+			const table = ident(this.table), field = ident(this.field);
+			const key = ledgerKeySql(name, effect);
+			const delivered = await this.db.use(db => db.transaction(async tx => {
+				const result = await tx.query(
+					`UPDATE airlock.external_effect_ledger SET outcome=$1::jsonb, settled_at=public.machine_clock()
+					 WHERE outcome IS NULL AND key=(SELECT ${key} FROM ${table} WHERE ${this.where(1)}) RETURNING key`,
+					[JSON.stringify(settled), ...Object.values(this.key)],
+				);
+				if (!result.rows.length) return false;
+				const moved = await tx.query<Record<string, string>>(`UPDATE ${table} SET ${field}=$1 WHERE ${field}=$2 AND ${this.where(2)} RETURNING ${field}`,
+					[settled.target, beforePhase, ...Object.values(this.key)]);
+				if (moved.rows.length !== 1) throw Error(`${name}: settled outcome did not move its row`);
+				return moved.rows[0][this.field];
+			}));
+			if (delivered) this.lastReturnedPhase = delivered;
+			const observation = await this.observe();
+			if (!delivered) return { kind: "rejected", reason: "no pending effect for this row", trace: [], observation };
+			if (observation.phase !== settled.target) throw Error(`${name}: settled outcome diverged from ${settled.target}`);
+			return { kind: "accepted", trace: [{ state: beforePhase, key: stimulus.event, index: 0, from: beforePhase, to: observation.phase }], observation };
+		}
 		const value = this.spec.states[beforePhase]?.on[stimulus.event];
 		const candidates = value === undefined
 			? []
 			: Array.isArray(value)
 			? value
 			: [value];
-		const index = (stimulus.payload as { candidate: number }).candidate;
+		const { candidate: index, set } = stimulus.payload as { candidate: number; set?: Record<string, number | string> };
+		const writes = Object.entries(set ?? {});
+		for (const [column, value] of writes) {
+			const valid = typeof value === "string" || (Number.isInteger(value) && value >= -2147483648 && value <= 2147483647);
+			if (column === this.field || Object.hasOwn(this.key, column) || !valid) {
+				throw Error(`invalid row command field ${column}`);
+			}
+		}
 		const target = candidates[index]?.target;
 		if (!target || target === beforePhase) {
 			return {
@@ -317,7 +367,7 @@ export class RowSession implements MachineSession {
 				target: t.target,
 			}))
 		).filter((t) => t.target === target);
-		if (owners.length !== 1) {
+		if (!this.traceCommands && owners.length !== 1) {
 			return {
 				kind: "rejected",
 				reason: "target aliases cannot identify a selected arrow",
@@ -328,12 +378,14 @@ export class RowSession implements MachineSession {
 		try {
 			await this.db.use((db) =>
 				db.transaction(async (tx) => {
+					if (this.traceCommands) await tx.exec("DELETE FROM machine_test.cortex_trace");
 					await tx.exec(`SET LOCAL ROLE ${ident(this.role)}`);
+					const assignments = [`${ident(this.field)}=$1`, ...writes.map(([col], i) => `${ident(col)}=$${i + 2}`)];
 					const updated = await tx.query(
-						`UPDATE ${ident(this.table)} SET ${ident(this.field)}=$1 WHERE ${
-							this.where(1)
+						`UPDATE ${ident(this.table)} SET ${assignments.join(",")} WHERE ${
+							this.where(1 + writes.length)
 						} RETURNING ${ident(this.field)}`,
-						[target, ...Object.values(this.key)],
+						[target, ...writes.map(([, value]) => value), ...Object.values(this.key)],
 					);
 					if (updated.rows.length !== 1) {
 						throw new Error("machine row update did not reach its witness");
@@ -353,6 +405,19 @@ export class RowSession implements MachineSession {
 			};
 		}
 		const observation = await this.observe();
+		if (this.traceCommands) {
+			const { rows } = await this.db.use(db => db.query<{ state: string; key: string; index: number; target: string }>(
+				`SELECT state,key,index,target FROM machine_test.cortex_trace
+				 WHERE relation::regclass=$1::regclass AND field=$2 AND row_key=(
+				   SELECT to_jsonb(t)->$3::text FROM ${ident(this.table)} t WHERE ${this.where(3)}
+				 ) ORDER BY id`,
+				[ident(this.table), this.field, Object.keys(this.key)[0], ...Object.values(this.key)],
+			));
+			const trace = rows.filter(r => this.spec.states[r.state]?.on[r.key]).map(r => ({
+				state: r.state, key: r.key, index: r.index, from: r.state, to: r.target,
+			}));
+			return { kind: "accepted", trace, observation };
+		}
 		if (observation.phase !== target) {
 			throw new Error("row transition needs an automatic-transition observer");
 		}

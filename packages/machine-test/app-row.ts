@@ -1,6 +1,12 @@
+import { rowBoundaries } from "./row-boundaries.ts";
+import type { BoundaryOptions, BoundaryResult } from "./boundary-pairs.ts";
+import { countEvidenceArrows, countGuardArrows, type GuardRoot } from "./guard-battery.ts";
+import { coverComposedCommands } from "./composed-commands.ts";
+import { composedRowInventory, isCommandEvent } from "./composed-row.ts";
 import {
 	arrowId,
 	type Coverage,
+	type ReplayPlanner,
 	coverReducer,
 	reducerGraph,
 	replayCoverage,
@@ -15,15 +21,12 @@ import {
 	RowSession,
 } from "./row-session.ts";
 
-type Entity = {
-	table: string;
-	durability?: string;
-	fields: { name: string; pk?: boolean }[];
-};
+import { ensureRow, type RowEntity } from "./row-fixture.ts";
 import { dirtyTrackerSql, identifier as ident } from "./sql.ts";
 
 export type SqlRowCoverage = {
 	machine: string;
+	generatedRoot?: string;
 	code: string;
 	declared: string[];
 	covered: string[];
@@ -32,22 +35,33 @@ export type SqlRowCoverage = {
 	unsupported: string[];
 	roots: {
 		key: Record<string, unknown>;
-		origin: "seed";
+		origin: "seed" | "generated";
 		coverage: Coverage;
+		commandBoundaries?: BoundaryResult[];
 	}[];
 };
 
 export async function coverRow(
 	base: TestDatabase,
 	machine: RowMachine,
-	entities: Record<string, Entity>,
+	entities: Record<string, RowEntity>,
 	code: string,
 	replay?: SqlRowCoverage,
 	seed?: string,
 	ephemeralFork = true,
 	corpus?: readonly TestCase[],
+	planReplay?: ReplayPlanner,
+	traceUnavailable: string | null = "no emitted Cortex command trace instrumentation",
+	guardRoot?: GuardRoot,
+	budget?: BoundaryOptions,
+	generateRoot = false,
+	effects: NonNullable<Parameters<typeof rowGraph>[1]> = {},
 ): Promise<SqlRowCoverage> {
-	const graph = rowGraph(machine);
+	const activeEffects = Object.fromEntries(Object.values(machine.states ?? {}).flatMap(state => {
+		const src = state.invoke?.src;
+		return src && effects[src] ? [[src, effects[src]]] : [];
+	}));
+	const graph = rowGraph(machine, activeEffects);
 	const declared = machine.states
 		? [
 			...reducerGraph(graph.spec).arrows.map(arrowId),
@@ -76,11 +90,11 @@ export async function coverRow(
 		unsupported: replay ? [...replay.unsupported] : graph.unsupported,
 		roots: [] as {
 			key: Record<string, unknown>;
-			origin: "seed";
+			origin: "seed" | "generated";
 			coverage: Coverage;
 		}[],
 	};
-	if (machine.cortex || !machine.states) {
+	if (!machine.states) {
 		result.gaps = declared;
 		return result;
 	}
@@ -95,16 +109,78 @@ export async function coverRow(
 		result.gaps = declared;
 		return result;
 	}
+	if (generateRoot || replay?.generatedRoot) {
+		const before = await base.use(db => db.query(`SELECT 1 FROM ${ident(entity.table)} LIMIT 1`));
+		if (!before.rows.length) {
+			const isolated = await base.fork();
+			try {
+				try {
+					await isolated.use(db => db.exec("CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$"));
+					await isolated.use(db => ensureRow(db, entities, entity, replay?.generatedRoot ?? seed ?? "root", [], { [machine.field]: machine.initial }));
+				} catch (error) {
+					result.errors.push(`generating ${entity.table}: ${String(error)}`);
+					result.gaps = declared;
+					return result;
+				}
+				const source = replay && { ...replay, generatedRoot: undefined };
+				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects);
+				report.generatedRoot = replay?.generatedRoot ?? seed ?? "root";
+				for (const root of report.roots) root.origin = "generated";
+				return report;
+			} finally {
+				await isolated.close();
+			}
+		}
+	}
+	let coverable = declared.length;
+	const traced = Boolean(machine.cortex);
+	if (traced) {
+		const inventory = composedRowInventory(machine);
+		const commands = new Set(inventory.declared);
+		coverable = inventory.observable.length;
+		result.unsupported = [...graph.unsupported];
+		const reason = pk.length > 1
+			? "Cortex command traces require a single-column primary key"
+			: traceUnavailable;
+		if (reason) {
+			result.unsupported.push(reason);
+			result.gaps = declared;
+			if (replay?.roots.some(root => root.coverage.cases.length)) result.errors.push(reason);
+			return result;
+		}
+		for (const node of Object.values(graph.spec.states)) {
+			delete node.after;
+			node.on = Object.fromEntries(Object.entries(node.on).filter(([key]) => isCommandEvent(key)));
+		}
+		if (declared.some(id => !commands.has(id))) result.unsupported.push("automatic arrows require separate delivery");
+		if (inventory.unwitnessable.length) result.unsupported.push("same-state command writes leave no trace");
+		if (!inventory.observable.length) {
+			result.gaps = declared;
+			return result;
+		}
+	}
 	const tables = Object.values(entities).filter((e) => e.durability === "server")
 		.map((e) => e.table);
 	const covered = new Set<string>();
+	async function recordRoot(key: Record<string, unknown>, root: RowSession, coverage: Coverage, recorded?: SqlRowCoverage["roots"][number]) {
+		const guards = await guardRoot?.(machine.name, key, code, root, coverage);
+		if (guards?.length) countGuardArrows(coverage, guards);
+		if (budget && recorded && !recorded.commandBoundaries) throw Error(`${machine.name}: missing command boundary inventory`);
+		const commandBoundaries = budget
+			? await rowBoundaries(machine, entity.cel?.enums ?? {}, pk, root, code,
+				recorded?.coverage ?? coverage, budget, recorded?.commandBoundaries)
+			: undefined;
+		if (commandBoundaries) countEvidenceArrows(coverage, commandBoundaries);
+		result.roots.push({ key, origin: "seed", coverage, ...(commandBoundaries && { commandBoundaries }) });
+		for (const arrow of coverage.covered) covered.add(arrow);
+	}
 	if (replay) {
 		result.errors.push(...replay.errors);
 		for (const recorded of replay.roots) {
 			const branch = await base.fork();
 			try {
 				const recordedNows = new Set(
-					recorded.coverage.cases.map((test) => {
+					[...recorded.coverage.cases, ...(recorded.commandBoundaries ?? []).flatMap(pair => pair.cases ?? [])].map((test) => {
 						const now =
 							(test.initial.environment as { now?: unknown } | undefined)?.now;
 						if (
@@ -137,19 +213,17 @@ export async function coverRow(
 					tables,
 					Boolean(tables.length),
 					ephemeralFork,
+					traced,
+					activeEffects,
 				);
 				const coverage = await replayCoverage(
 					graph.spec,
 					root,
 					recorded.coverage.cases,
 					{ machine: machine.name, code },
+					{ plan: planReplay },
 				);
-				result.roots.push({
-					key: recorded.key,
-					origin: "seed",
-					coverage,
-				});
-				for (const arrow of coverage.covered) covered.add(arrow);
+				await recordRoot(recorded.key, root, coverage, recorded);
 			} finally {
 				await branch.close();
 			}
@@ -166,7 +240,8 @@ export async function coverRow(
 		)
 	);
 	const pendingCorpus = [...(corpus ?? [])];
-	for (const key of rows.rows.slice(0, 16)) {
+	const rootLimit = generateRoot ? rows.rows.length : 16;
+	for (const key of rows.rows.slice(0, rootLimit)) {
 		const branch = await base.fork();
 		try {
 			await branch.use((db) => db.exec(rowClockSql()));
@@ -183,8 +258,12 @@ export async function coverRow(
 				tables,
 				Boolean(tables.length),
 				ephemeralFork,
+				traced,
+				activeEffects,
 			);
-			const coverage = await coverReducer(graph.spec, root, { code, seed });
+			const coverage = traced
+				? await coverComposedCommands(root, machine, code, seed)
+				: await coverReducer(graph.spec, root, { code, seed, budget: generateRoot ? Number.MAX_SAFE_INTEGER : undefined });
 			await runMatchingCorpusCases(
 				graph.spec,
 				root,
@@ -193,12 +272,11 @@ export async function coverRow(
 				coverage,
 				code,
 			);
-			result.roots.push({ key, origin: "seed", coverage });
-			for (const arrow of coverage.covered) covered.add(arrow);
+			await recordRoot(key, root, coverage);
 		} finally {
 			await branch.close();
 		}
-		if (covered.size === declared.length && !pendingCorpus.length) break;
+		if (covered.size === coverable && !pendingCorpus.length) break;
 	}
 	for (const _unmatched of pendingCorpus) {
 		result.errors.push(
@@ -206,7 +284,7 @@ export async function coverRow(
 		);
 	}
 	if (!rows.rows.length) result.unsupported.push("no seeded row to execute");
-	if (rows.rows.length > 16) {
+	if (rows.rows.length > rootLimit && covered.size < coverable) {
 		result.unsupported.push("seed row exploration limited to 16 roots");
 	}
 	result.covered = [...covered].sort();

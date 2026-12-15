@@ -215,6 +215,25 @@ async function solve(
 			? define(`case_${i}`, "Bool", "true")
 			: declare(`case_${i}`, "Bool")
 	);
+	// Independent boundary pairs of equal cost can be exchanged without
+	// affecting any other coverage. Equal scores favor the earlier case.
+	if (
+		input.workers === 1 && !forced.size && input.cases.length === input.obligations.length &&
+		input.cases.every((test, i) =>
+			test.steps.length === 1 && test.steps[0].key === test.id &&
+			test.covers.length === 1 && test.covers[0] === input.obligations[i].id
+		)
+	) {
+		const best = new Map<number, number>();
+		const order = input.obligations.map((item, i) => ({ i, weight: item.weight }));
+		for (const { i } of order.sort((a, b) => b.weight - a.weight)) {
+			const test = input.cases[i];
+			const cost = test.steps[0].fuel + test.checkFuel;
+			const previous = best.get(cost);
+			if (previous !== undefined) assert(`(=> ${selected[i]} ${selected[previous]})`);
+			best.set(cost, i);
+		}
+	}
 	const snapshots = new Map(built.candidates.map((node, i) => [
 		node.id,
 		declare(`snapshot_${i}`, "Bool"),
@@ -408,10 +427,7 @@ async function solve(
 	return { status: "sat", ...result };
 }
 
-export async function planNativeExecution(
-	executable: NativeZ3Executable,
-	input: ExecutionPlanInput,
-): Promise<NativeExecutionPlan> {
+export async function verifyNativeZ3(executable: NativeZ3Executable): Promise<void> {
 	if (!/^(\/|[A-Za-z]:[\\/])/.test(executable.path)) {
 		throw Error("native Z3 requires an absolute executable path");
 	}
@@ -434,9 +450,16 @@ export async function planNativeExecution(
 			`native Z3 version mismatch: expected ${executable.version}, got ${output}`,
 		);
 	}
+}
+
+export async function planNativeExecution(
+	executable: NativeZ3Executable,
+	input: ExecutionPlanInput,
+): Promise<NativeExecutionPlan> {
+	await verifyNativeZ3(executable);
 	const plan = await solve(executable.path, input);
 	return {
 		...plan,
-		solver: { backend: "native", executable: executable.path, version },
+		solver: { backend: "native", executable: executable.path, version: executable.version },
 	};
 }

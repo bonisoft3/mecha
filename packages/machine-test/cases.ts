@@ -98,7 +98,13 @@ export interface MachineSession {
 	fork(): Promise<MachineSession>;
 	close(): Promise<void>;
 }
+export type ReplayPlan = { indices: number[]; solver: string; fuel: number };
+export type ReplayPlanner = (
+	declared: readonly string[], cases: readonly TestCase[],
+) => Promise<ReplayPlan>;
+
 export type Coverage = {
+	replayPlan?: ReplayPlan;
 	seed?: string;
 	declared: string[];
 	covered: string[];
@@ -408,6 +414,15 @@ export async function coverReducer(
 	const covered = new Set<string>();
 	const budget = options.budget ?? 500;
 	const initial = await root.observe();
+	const timerRoutes = new Map<string, Recorded[]>();
+	const rememberTimers = (observation: Observation, steps: Recorded[]) => {
+		const first = Math.min(...observation.timers.map(timer => timer.at));
+		for (const timer of observation.timers) {
+			const known = timerRoutes.get(timer.event);
+			if (timer.at === first && (!known || steps.length < known.length)) timerRoutes.set(timer.event, steps);
+		}
+	};
+	rememberTimers(initial, []);
 	const plan = postman(initial.phase, graph.edges, 10, stream("tour"));
 	let session = await root.fork(), history: Recorded[] = [];
 	const save = () => {
@@ -497,6 +512,8 @@ export async function coverReducer(
 				if (outcome.kind === "rejected" && outcome.trace.length) {
 					throw new Error("refused step reported committed arrows");
 				}
+				const steps = [...history, { stimulus: input, outcome }];
+				if (outcome.kind === "accepted") rememberTimers(outcome.observation, steps);
 				for (const trace of outcome.trace) {
 					const id = arrowId(trace);
 					if (!report.declared.includes(id)) {
@@ -517,14 +534,14 @@ export async function coverReducer(
 						machine: spec.name,
 						code: options.code,
 						initial,
-						steps: [...history, { stimulus: input, outcome }],
+						steps,
 					});
 					continue;
 				}
 				await session.close();
 				session = attempt;
 				retained = true;
-				history = [...history, { stimulus: input, outcome }];
+				history = steps;
 				return outcome.trace.some((trace) =>
 					arrowId(trace) === arrowId(desired)
 				);
@@ -566,6 +583,17 @@ export async function coverReducer(
 			if ((await session.observe()).phase === visit.edge.from) {
 				await drive(visit.edge.action);
 			}
+		}
+		// A graph path can reach the same phase without arming its timer.
+		for (const arrow of graph.arrows) {
+			if (!arrow.key.startsWith("after:") || covered.has(arrowId(arrow))) continue;
+			const steps = timerRoutes.get(`xstate.after.${arrow.key.slice(6)}.${arrow.state}`);
+			if (!steps || report.attempts + steps.length >= budget) continue;
+			await reset();
+			const test = { version: 1 as const, machine: spec.name, code: options.code, initial, steps };
+			await replay(test, session, test, history);
+			report.attempts += steps.length;
+			await drive(arrow);
 		}
 		for (const edge of graph.edges) {
 			if (!covered.has(arrowId(edge.action)) && report.attempts < budget) {
@@ -612,7 +640,7 @@ export function canonicalEqual(left: unknown, right: unknown): boolean {
 
 export async function replay(
 	test: TestCase,
-	session: MachineSession,
+	session: Pick<MachineSession, "observe" | "step">,
 	identity: { machine: string; code: string },
 	executed?: Recorded[],
 ): Promise<void> {
@@ -717,7 +745,7 @@ export async function replayCoverage(
 	root: MachineSession,
 	cases: readonly TestCase[],
 	identity: { machine: string; code: string },
-	options: { minimal?: boolean } = {},
+	options: { minimal?: boolean; plan?: ReplayPlanner } = {},
 ): Promise<Coverage> {
 	const declared = reducerGraph(spec).arrows.map(arrowId);
 	const declaredSet = new Set(declared);
@@ -725,9 +753,12 @@ export async function replayCoverage(
 	const replayed: TestCase[] = [];
 	const failures: Coverage["failures"] = [];
 	let attempts = 0;
-	const selected = (options.minimal ?? true)
-		? selectReplayCases(spec, cases)
-		: cases;
+	const replayPlan = options.plan && cases.length
+		? await options.plan(declared, cases)
+		: undefined;
+	const selected = replayPlan
+		? replayPlan.indices.map((i) => cases[i])
+		: (options.minimal ?? true) ? selectReplayCases(spec, cases) : cases;
 	if (!selected.length) {
 		await root.observe();
 	}
@@ -774,6 +805,7 @@ export async function replayCoverage(
 		})),
 		failures,
 		cases: replayed,
+		...(replayPlan ? { replayPlan } : {}),
 		attempts,
 	};
 }
@@ -1093,7 +1125,7 @@ export async function runMatchingCorpusCases(
 	coverage.gaps = coverage.gaps.filter((gap) => !localCovered.has(gap.arrow));
 }
 
-const corpusKey = (testCase: TestCase) =>
+export const corpusKey = (testCase: TestCase) =>
 	JSON.stringify([
 		testCase.machine,
 		canonicalValue(testCase.initial),

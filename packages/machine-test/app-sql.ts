@@ -1,6 +1,10 @@
+import { integerBoundaries, type IntegerBoundary } from "./integer-boundaries.ts";
+import { countEvidenceArrows, countGuardArrows, type GuardRoot } from "./guard-battery.ts";
 import {
 	arrowId,
 	type Coverage,
+	type EventCases,
+	type ReplayPlanner,
 	coverFromCases,
 	coverReducer,
 	reducerGraph,
@@ -28,6 +32,7 @@ export type SqlMachineCoverage = {
 		origin: "seed" | "initializer";
 		witness?: RootWitness;
 		coverage: Coverage;
+		integerBoundaries?: IntegerBoundary[];
 	}[];
 	declared: string[];
 	covered: string[];
@@ -46,12 +51,16 @@ export async function coverSqlReducer(
 	options: {
 		roots?: RootWitness[];
 		budget?: number;
+		integerBudget?: { remaining: number; seed: string };
 		serverOnly?: boolean;
 		tables?: string[];
 		preRequest?: boolean;
 		timerRole?: string;
 		databaseCode?: string;
 		replay?: SqlMachineCoverage;
+		planReplay?: ReplayPlanner;
+		guardRoot?: GuardRoot;
+		cases?: EventCases;
 		execute?: Execute;
 		seed?: string;
 		ephemeralFork?: boolean;
@@ -178,22 +187,34 @@ export async function coverSqlReducer(
 				? await replayCoverage(spec, root, mode.cases, {
 					machine: spec.name,
 					code,
-				})
+				}, { plan: options.planReplay })
 				: mode.kind === "seed"
 				? await coverFromCases(spec, root, mode.cases, {
 					machine: spec.name,
 					code,
-				})
+				}, { minimal: !Object.keys(options.cases ?? {}).length })
 				: await coverReducer(spec, root, {
 					code,
 					actors: members.rows.map((m) => m.seat),
 					budget: options.budget,
 					seed: options.seed,
+					cases: options.cases,
 				});
 			if (!options.replay) {
 				await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, code);
 			}
-			result.roots.push({ ...candidate, coverage });
+			const guards = await options.guardRoot?.(spec.name, candidate.instance, code, root, coverage);
+			if (guards?.length) countGuardArrows(coverage, guards);
+			const recorded = options.replay?.roots[result.roots.length];
+			let boundaries: IntegerBoundary[] | undefined;
+			if (options.integerBudget) {
+				if (recorded && !recorded.integerBoundaries) throw Error("missing integer boundary inventory");
+				boundaries = await integerBoundaries(
+					spec, root, code, recorded?.coverage ?? coverage, options.integerBudget, recorded?.integerBoundaries,
+				);
+			}
+			if (boundaries) countEvidenceArrows(coverage, boundaries);
+			result.roots.push({ ...candidate, coverage, ...(boundaries && { integerBoundaries: boundaries }) });
 			for (const id of coverage.covered) covered.add(id);
 			return true;
 		} finally {
@@ -228,6 +249,7 @@ export async function coverSqlReducer(
 		if (!seeds.rows.length && spec.initialize && options.execute) {
 			const seedReport = await coverAppReducer(spec, artifact, options.execute, {
 				roots: options.roots,
+				cases: options.cases,
 				budget: options.budget,
 				seed: options.seed,
 			});
@@ -281,7 +303,7 @@ export async function coverSqlReducer(
 				if (
 					!pendingCorpus.length && (
 						covered.size === declared.length ||
-						(ran && candidate.origin === "initializer" && !options.roots)
+						(ran && candidate.origin === "initializer" && !options.roots && options.budget !== Number.MAX_SAFE_INTEGER)
 					)
 				) break;
 			}

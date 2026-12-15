@@ -1,6 +1,12 @@
+import { parseManifest } from "../../services/airlock/reentry.ts";
+import { boundaryBudget } from "./boundary-pairs.ts";
+import { appGuards } from "./app-guards.ts";
+import type { GuardEvidence, GuardDeclaration } from "./guard-battery.ts";
 import { attachNative } from "./native.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
-import { readCorpus } from "./cases.ts";
+import { installCommandTracing, type CommandTracing } from "./composed-commands.ts";
+import { sqlReplayPlanner, verifySqlReplayCorpus } from "./sql-replay-planner.ts";
+import { canonicalEqual, type Coverage, readCorpus } from "./cases.ts";
 import { engineBridge, functionBridge, installEngines } from "../mecha-edge/src/machines.ts";
 import { readRootWitnesses } from "./app.ts";
 import { batterySeed } from "./seed.ts";
@@ -18,6 +24,8 @@ import type { AppReducer, Artifact, RootWitness } from "./app.ts";
 
 export type SqlAppReport = {
 	version: number;
+	guardBoundaries?: GuardEvidence[];
+	integerBudget?: { fuel: number; seed: string };
 	host: string;
 	databaseCode: string;
 	rowReports: SqlRowCoverage[];
@@ -25,6 +33,32 @@ export type SqlAppReport = {
 	reports: SqlMachineCoverage[];
 	unsupported: { machine: string; reason: string }[];
 };
+
+type CoverageSummary = Pick<SqlRowCoverage, "machine" | "covered" | "errors"> & {
+	roots: { coverage: Pick<Coverage, "covered" | "failures"> }[];
+};
+
+export function checkReplayEvidence(source: CoverageSummary, replay: CoverageSummary): void {
+	for (const error of source.errors) {
+		if (!replay.errors.includes(error)) replay.errors.push(error);
+	}
+	const compare = (label: string, expected: string[], actual: string[]) => {
+		const observed = new Set(actual);
+		const missing = expected.filter((arrow) => !observed.has(arrow));
+		if (missing.length) replay.errors.push(`${label}: replay did not reproduce ${missing.join(", ")}`);
+	};
+	compare(source.machine, source.covered, replay.covered);
+	if (source.roots.length !== replay.roots.length) {
+		replay.errors.push(`replayed ${replay.roots.length} of ${source.roots.length} source roots`);
+	}
+	for (const [i, root] of source.roots.entries()) {
+		for (const failure of root.coverage.failures) {
+			replay.errors.push(`source root ${i}: ${failure.error}`);
+		}
+		const observed = replay.roots[i];
+		if (observed) compare(`root ${i}`, root.coverage.covered, observed.coverage.covered);
+	}
+}
 
 /** Replace, in place, the plv8 definitions standing where the proof installs
  * its bridge: a migration released before the emitter fenced its engines
@@ -63,8 +97,12 @@ export async function checkSqlApp(
 	pronto: string,
 	omnishell: string,
 	roots: Record<string, RootWitness[]> = {},
-	options: { native?: boolean; replay?: SqlAppReport; seed?: string } = {},
+	options: { native?: boolean; replay?: SqlAppReport; seed?: string; generatedFuelBudget?: number; offline?: boolean } = {},
 ): Promise<SqlAppReport> {
+	const storedBudget = options.replay?.integerBudget;
+	const integerBudget = options.replay && !storedBudget ? undefined :
+		boundaryBudget(storedBudget?.fuel ?? options.generatedFuelBudget, storedBudget?.seed ?? options.seed);
+	const allowance = integerBudget && { seed: integerBudget.seed, remaining: integerBudget.fuel };
 	const mecha = fileURLToPath(new URL("../../", import.meta.url));
 	const inputs = JSON.parse(
 		await Deno.readTextFile(`${app}/.pronto/check-inputs.json`),
@@ -146,7 +184,7 @@ export async function checkSqlApp(
 		close = host.close;
 	} else {
 		const factory = await workerdFactory(
-			await mechaPglite(`${app}/.pronto/development`),
+			await mechaPglite(`${app}/.pronto/development`, options.offline),
 			machines,
 			functions,
 		);
@@ -234,24 +272,28 @@ export async function checkSqlApp(
 				if (hash !== engine.sha256) {
 					throw new Error(`native engine digest mismatch for ${name}`);
 				}
-				const body =
-					/^CREATE OR REPLACE FUNCTION \S+\(input jsonb\) RETURNS jsonb LANGUAGE plv8 AS (\$mecha_*\$)([\s\S]*)\1;$/
-						.exec(engine.sql)?.[2];
-				if (body === undefined || !emittedSql?.includes(engine.sql)) {
-					throw new Error(
-						`emitted engines.sql does not match manifest engine for ${name}; regenerate the application`,
-					);
+				const functions = [...engine.sql.matchAll(
+					/^CREATE OR REPLACE FUNCTION (\w+\.\w+)\(input (text|jsonb)\) RETURNS \2 LANGUAGE (plv8|sql) AS (\$\w+\$)([\s\S]*?)\4;$/gm,
+				)];
+				const schema = `hybrid_${name}`;
+				const signatures = functions.map(([, fn, type, language]) => [fn, type, language]);
+				const wrapper = [schema + ".engine", "jsonb", "sql"];
+				const current = [[schema + ".engine_text", "text", "plv8"], wrapper];
+				const legacy = [[schema + ".engine", "jsonb", "plv8"]];
+				if (!emittedSql?.includes(engine.sql) ||
+					!canonicalEqual(signatures, current) && !canonicalEqual(signatures, legacy)) {
+					throw new Error(`emitted engines.sql does not match manifest engine for ${name}; regenerate the application`);
 				}
-				const installed = await db.use((d) =>
-					d.query<{ prosrc: string }>(
-						"SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure($1)",
-						[`hybrid_${name}.engine(jsonb)`],
-					)
-				);
-				if (installed.rows[0]?.prosrc !== body) {
-					throw new Error(
-						`installed native engine for ${name} diverges from manifest digest`,
+				for (const [, fn, type, , , body] of functions) {
+					const installed = await db.use((d) =>
+						d.query<{ prosrc: string }>(
+							"SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure($1)",
+							[fn + "(" + type + ")"],
+						)
 					);
+					if (installed.rows[0]?.prosrc !== body) {
+						throw new Error(`installed native engine for ${name} diverges from manifest digest`);
+					}
 				}
 			}
 		}
@@ -279,11 +321,12 @@ export async function checkSqlApp(
 			(b) => b.toString(16).padStart(2, "0"),
 		).join("");
 		if (options.replay) {
-			if (options.replay.version !== 1) {
+			if (![1, 2].includes(options.replay.version)) {
 				throw new Error(
 					`unsupported replay report version: ${options.replay.version}`,
 				);
 			}
+			if (options.replay.version === 2 && !storedBudget) throw Error("missing boundary budget");
 			if (options.replay.host !== "pglite-sql") {
 				throw new Error(
 					`unsupported replay host: ${options.replay.host}`,
@@ -295,7 +338,19 @@ export async function checkSqlApp(
 				);
 			}
 		}
+		const guards = appGuards(
+			(inputs.guardBoundaries ?? []).filter((g: GuardDeclaration) => !g.screen),
+			pronto,
+			options.replay ? options.replay.guardBoundaries ?? [] : undefined,
+		);
 		const corpus = await readCorpus(app);
+		if (options.native && options.replay) {
+			verifySqlReplayCorpus(corpus, [...options.replay.reports, ...options.replay.rowReports]);
+		}
+		const planReplay = (name: string) => options.native && options.replay
+			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), inputs.reducerCases?.[name])
+			: undefined;
+		const full = integerBudget?.fuel === Number.MAX_SAFE_INTEGER;
 		const reports = [];
 		const ephemeralFork = Boolean(options.native) ||
 			!(await db.use((d) => hasInstalledImmvs(d)));
@@ -317,6 +372,11 @@ export async function checkSqlApp(
 					artifacts[name],
 					{
 						roots: roots[name],
+						cases: inputs.reducerCases?.[name],
+						planReplay: planReplay(name),
+						guardRoot: guards.root,
+						integerBudget: allowance,
+						budget: full ? Number.MAX_SAFE_INTEGER : undefined,
 						tables,
 						preRequest: true,
 						timerRole: "service",
@@ -334,6 +394,15 @@ export async function checkSqlApp(
 				),
 			);
 		}
+		let tracing = new Map<string, string | null>();
+		if (Object.values(inputs.machines).some(machine => (machine as { cortex?: unknown }).cortex)) {
+			const { emitCortexCommandTracing } = await import(pathToFileURL(resolve(pronto, "cortex-coverage.ts")).href);
+			const emitted: CommandTracing = await emitCortexCommandTracing(app, pronto);
+			tracing = await db.use(d => installCommandTracing(d, emitted));
+		}
+		const effects = full && Object.keys(inputs.effects ?? {}).length
+			? parseManifest(await Deno.readTextFile(resolve(app, ".pronto/airlock/effects.json")))
+			: {};
 		const rowReports = [];
 		for (const name of Object.keys(inputs.machines).sort()) {
 			const replay = options.replay?.rowReports.find((r) => r.machine === name);
@@ -347,16 +416,38 @@ export async function checkSqlApp(
 					inputs.entities,
 					databaseCode,
 					replay,
-					options.seed,
+					integerBudget?.seed ?? options.seed,
 					ephemeralFork,
 					corpus.filter((entry) =>
 						entry.machine === name && entry.initial.environment !== undefined
 					),
+					planReplay(name),
+					tracing.get(name),
+					guards.root,
+					options.replay?.version === 1 ? undefined : allowance,
+					!options.replay && full,
+					effects,
 				),
 			);
 		}
+		if (options.replay) {
+			for (const [sources, results] of [
+				[options.replay.reports, reports],
+				[options.replay.rowReports, rowReports],
+			] as const) {
+				const byName = new Map<string, CoverageSummary>(results.map((r) => [r.machine, r]));
+				for (const source of sources) {
+					const result = byName.get(source.machine);
+					if (!result) throw Error(`unexpected replay machine ${source.machine}`);
+					checkReplayEvidence(source, result);
+					byName.delete(source.machine);
+				}
+			}
+		}
 		return {
-			version: 1,
+			version: options.replay?.version ?? 2,
+			guardBoundaries: guards.finish(),
+			...(integerBudget && { integerBudget }),
 			host: options.native ? "postgres-sql" : "pglite-sql",
 			databaseCode,
 			rowReports,
@@ -381,14 +472,18 @@ export function parseCheckSqlCliArgs(args: readonly string[]): {
 	output: string;
 	witnesses?: string;
 	native: boolean;
+	offline?: boolean;
 	replayPath?: string;
 } {
 	let native = false;
+	let offline = false;
 	let replayPath: string | undefined;
 	const positional: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg === "--native") {
+		if (arg === "--offline") {
+			offline = true;
+		} else if (arg === "--native") {
 			native = true;
 		} else if (arg.startsWith("--replay=")) {
 			replayPath = arg.slice("--replay=".length);
@@ -418,10 +513,11 @@ export function parseCheckSqlCliArgs(args: readonly string[]): {
 	const [app, pronto, omnishell, output, witnesses] = positional;
 	if (!app || !pronto || !omnishell || !output || positional.length > 5) {
 		throw new Error(
-			"usage: check-sql.ts <app> <pronto> <omnishell> <report.json> [root-witnesses.json] [--native] [--replay <report.json>] [--seed <seed>]",
+			"usage: check-sql.ts <app> <pronto> <omnishell> <report.json> [root-witnesses.json] [--offline] [--native] [--replay <report.json>] [--seed <seed>]",
 		);
 	}
-	return { app, pronto, omnishell, output, witnesses, native, replayPath };
+	if (offline && native) throw Error("--offline requires the PGlite host");
+	return { app, pronto, omnishell, output, witnesses, native, replayPath, ...(offline && { offline }) };
 }
 
 if (import.meta.main) {
@@ -433,6 +529,7 @@ if (import.meta.main) {
 			output,
 			witnesses,
 			native,
+			offline,
 			replayPath,
 		} = parseCheckSqlCliArgs(Deno.args);
 		const seed = batterySeed().seed;
@@ -444,22 +541,42 @@ if (import.meta.main) {
 			resolve(pronto),
 			resolve(omnishell),
 			await readRootWitnesses(resolve(app), witnesses),
-			{ seed, native, replay },
+			{ seed, native, replay, offline },
 		);
 		await Deno.mkdir(dirname(resolve(output)), { recursive: true });
 		await Deno.writeTextFile(output, reportJson(report));
-		for (const result of [...report.reports, ...report.rowReports]) {
+		const machines = [...report.reports, ...report.rowReports];
+		if (report.guardBoundaries?.length) console.error(`${report.host}: ${2 * report.guardBoundaries.length} guard boundary histories passed`);
+		if (native && replay) {
+			const plans = machines.flatMap(machine => machine.roots.flatMap(
+				root => root.coverage.replayPlan ? [root.coverage.replayPlan] : [],
+			));
+			const selected = plans.reduce((sum, plan) => sum + plan.indices.length, 0);
+			const fuel = plans.reduce((sum, plan) => sum + plan.fuel, 0);
+			console.error(plans.length
+				? `Z3 replay scheduled ${selected} histories across ${plans.length} roots (${fuel} fuel)`
+				: "Native replay had no recorded machine histories to schedule");
+		}
+		for (const result of machines) {
 			console.error(
 				`${result.machine}: ${result.covered.length}/${result.declared.length} arrows; ${result.gaps.length} gaps; ${
 					result.roots.reduce((n, root) => n + root.coverage.failures.length, 0)
-				} execution failures; ${result.errors.length} setup failures`,
+				} execution failures; ${result.errors.length} report errors`,
 			);
+			if (offline && report.integerBudget?.fuel === Number.MAX_SAFE_INTEGER && result.gaps.length) {
+				for (const id of result.gaps) console.error(`${result.machine}: uncovered ${id}`);
+				Deno.exitCode = 1;
+			}
+			for (const root of result.roots) {
+				for (const failure of root.coverage.failures) console.error(`${result.machine}: ${JSON.stringify(failure.stimulus)}: ${failure.error}`);
+			}
+			for (const error of result.errors) console.error(`${result.machine}: ${error}`);
 		}
 		for (const gap of report.unsupported) {
 			console.error(`${gap.machine}: ${gap.reason}`);
 		}
 		if (
-			[...report.reports, ...report.rowReports].some((r) =>
+			machines.some((r) =>
 				r.errors.length || r.roots.some((root) => root.coverage.failures.length)
 			)
 		) Deno.exitCode = 1;

@@ -46,10 +46,11 @@ export async function fetchMechaPglite(dest: string): Promise<void> {
 
 /** The pinned build under `root`, in a directory its digest names, fetched
  * when that directory is absent. Returns it as a directory URL. */
-export async function mechaPglite(root: string): Promise<URL> {
+export async function mechaPglite(root: string, offline = false): Promise<URL> {
   const digest = (await pin()).split('@sha256:')[1]
   const dest = path.resolve(root, `mecha-pglite-${digest.slice(0, 16)}`)
   if (!await exists(dest)) {
+    if (offline) throw new Error(`Missing pinned PGlite runtime at ${dest}; run sayt setup`)
     await Deno.mkdir(root, { recursive: true })
     // A concurrent caller may place the same digest first: its directory
     // stands, since it may already be reading from it.
@@ -61,6 +62,7 @@ export async function mechaPglite(root: string): Promise<URL> {
 }
 
 if (import.meta.main) {
-  if (Deno.args.length !== 1) throw new Error('usage: fetch.ts <dest>')
-  await fetchMechaPglite(Deno.args[0])
+  if (Deno.args.length === 2 && Deno.args[0] === '--prepare') await mechaPglite(Deno.args[1])
+  else if (Deno.args.length !== 1) throw new Error('usage: fetch.ts <dest>')
+  else await fetchMechaPglite(Deno.args[0])
 }

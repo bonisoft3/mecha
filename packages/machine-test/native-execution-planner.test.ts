@@ -67,6 +67,24 @@ Deno.test(
 	},
 );
 
+Deno.test("independent pairs prefer higher coverage weight and then earlier ties at equal cost", async () => {
+	const obligations = [1, 5, 8, 5].map((weight, i) => ({ id: String(i), weight }));
+	const plan = await planNativeExecution({ path: path!, version: version! }, {
+		cases: obligations.map(({ id }) => ({
+			id,
+			steps: [{ key: id, fuel: 12 }],
+			covers: [id],
+			checkFuel: 0,
+		})),
+		obligations,
+		resources: { openFuel: 0, checkpointFuel: 0, checkpointSize: 0, storageBudget: 0 },
+		workers: 1,
+		fuelBudget: 24,
+	});
+	assert.equal(plan.status, "sat");
+	if (plan.status === "sat") assert.deepEqual(plan.cases, ["1", "2"]);
+});
+
 Deno.test("native Z3 uses canonical case order in a large portfolio", async () => {
 	const plan = await planNativeExecution({ path: path!, version: version! }, {
 		cases: Array.from({ length: 64 }, (_, i) => ({
@@ -205,5 +223,79 @@ Deno.test("native solver requires an explicit executable and version", async () 
 			fixture(false),
 		),
 		Deno.errors.NotFound,
+	);
+});
+
+Deno.test("SQL replay retains authored histories, pinned observations and untraced commands", async () => {
+	const { sqlReplayPlanner, verifySqlReplayCorpus } = await import(
+		"./sql-replay-planner.ts"
+	);
+	const observation = { phase: "a", state: {}, timers: [] };
+	const trace = [{ state: "a", key: "go", index: 0, from: "a", to: "a" }];
+	const witness = (
+		payload: number,
+		kind: "accepted" | "rejected",
+		traced = false,
+	) => ({
+		version: 1 as const,
+		machine: "counter",
+		code: "c",
+		initial: observation,
+		steps: [{
+			stimulus: { kind: "event" as const, event: "go", payload },
+			outcome: { kind, trace: traced ? trace : [], observation },
+		}],
+	});
+	const generated = witness(0, "accepted", true);
+	const authored = witness(1, "accepted", true);
+	const rejected = witness(2, "rejected");
+	const pinned = witness(3, "accepted");
+	const plan = sqlReplayPlanner([pinned], { go: [1] }, {
+		executable: { path: path!, version: version! },
+	});
+	const laterAuthored = {
+		...authored,
+		steps: [...generated.steps, ...authored.steps],
+	};
+	const untraced = witness(4, "accepted");
+	untraced.steps[0].stimulus.event = "refresh";
+	const receipt = await plan(['["a","go",0]'], [
+		generated,
+		authored,
+		rejected,
+		pinned,
+		witness(4, "rejected"),
+		laterAuthored,
+		untraced,
+	]);
+	assert.deepEqual(receipt.indices, [1, 2, 3, 5, 6]);
+	assert.equal(receipt.solver, version);
+	assert.equal(receipt.fuel, 11);
+	const sqlPin = {
+		...pinned,
+		initial: { ...observation, environment: { now: 42 } },
+	};
+	const root = { coverage: { cases: [sqlPin] } };
+	const source = [{
+		machine: "counter",
+		roots: [{ coverage: { cases: [] } }, root],
+	}];
+	verifySqlReplayCorpus([generated, sqlPin], source);
+	assert.throws(
+		() => verifySqlReplayCorpus([sqlPin], []),
+		/missing a pinned history/,
+	);
+	assert.throws(() =>
+		verifySqlReplayCorpus([{
+			...sqlPin,
+			steps: [{
+				...sqlPin.steps[0],
+				outcome: { ...sqlPin.steps[0].outcome, trace },
+			}],
+		}], source), /differs from a pinned observation/);
+	await assert.rejects(() => plan([], [generated]), /undeclared arrow/);
+	await assert.rejects(
+		() => plan([], [witness(5, "rejected", true)]),
+		/refused step reported committed arrows/,
 	);
 });

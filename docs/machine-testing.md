@@ -36,11 +36,122 @@ By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no
 pre-seeded instances exist and records SQL-host observations (while still
 exploring row machines directly against SQL). With `--native --replay <report.json>`,
-`check-sql.ts` attaches to the PostgreSQL at `DATABASE_URL`, makes databases of
-its own there, installs the
-digest-checked emitted engine SQL, and replays the minimal arrow-covering and
-distinct rejection witnesses (`selectReplayCases`) against native PostgreSQL/PLV8.
+`check-sql.ts` attaches to PostgreSQL at `DATABASE_URL`, installs the
+digest-checked emitted engine SQL, and replays recorded PGlite histories. Per root,
+Z3 covers every observed declared arrow, distinct rejection reason and accepted
+command kind/event with an empty trace. Each recorded history containing an
+authored payload, each pinned SQL regression, and each empty initial-state case
+is mandatory. Before selection, the input report must reproduce the SQL corpus
+histories and their expected observations.
+Each witness costs one database fork plus one unit per delivery. A root's
+`coverage.replayPlan` gives the selected indices into its expanded source cases,
+the solver version, and total fuel. Coverage comes from observations on PostgreSQL.
+An empty root has no witnesses to schedule.
 Retained-engine upgrade parity and multi-connection isolation are separate tests.
+
+### Maximum-fuel runs
+
+From an app directory, run `MECHA_GENERATED_FUEL=max ./saytw test`.
+The generated checks exercise the app's mounted screen charts and SQL machines
+in Linkedom and PGlite. Run `./saytw setup` to provision their dependencies.
+Set `BATTERY_SEED` to repeat the generated inputs. The `mecha-native` check under
+`./saytw integrate` explores PostgreSQL independently on the app cluster.
+
+At maximum fuel the local SQL runner tries to insert a starting row into an
+isolated database for an empty machine table, including required referenced
+rows. It delivers supported effect outcomes through the local ledger. The SQL
+and screen reports in `.pronto/development` name uncovered transitions.
+A coverage gap fails the app's test run.
+
+### Automatic integer boundaries
+
+App-local `./saytw test` gives SQL discovery and mounted screen discovery
+4,096 fuel units each. The target is two minutes of wall time per app for
+its automated batteries on an Apple M2 Ultra. With `BATTERY_SEED=hostpair`,
+GolAberto used 3,232 units for 92 SQL pairs, the highest fuel use across
+the 19 measured apps. A second seed (`calibration2`) used 3,424 units
+for the same pair count. The two runs took 42 and 43 seconds respectively.
+The default rounds the higher fuel demand up to the next power of two. A fixed allowance keeps
+selection reproducible for a given seed and app revision. An app can
+finish early when it exhausts its candidates.
+
+Override the allowance with `MECHA_GENERATED_FUEL`, or pass
+`generatedFuelBudget` to `checkSqlApp` for SQL alone. At zero fuel, pinned
+histories and declared CEL pairs still run.
+
+At each visited SQL root the planner uses the remaining app allowance to
+select pairs for top-level integer fields on Mecha-tier events. Each pair
+tries a declared endpoint and the adjacent out-of-range integer from the
+same reachable phase. Each of the two SQL hosts pays one unit for opening
+each fork and one per delivery, including every step reaching that phase.
+A pair at the initial phase costs eight units.
+
+The valid delivery checks the resulting state shape. The invalid delivery
+must raise the reducer's field-specific validation error and preserve the
+observation. Each root's `integerBoundaries` lists pair IDs, estimated fuel,
+and whether the pair ran, lacked fuel, or lacked an observed route. Each
+selected pair includes both concrete histories. Native replay uses the
+source selection and compares each outcome. Set `BATTERY_SEED` to repeat a
+discovery run with the same budget.
+
+### Automatic row commands and mounted events
+
+The SQL check spends the same app allowance on Mecha reducers and then on
+seeded row roots in traversal order. On a composed Cortex chart, each pair
+tries two neighboring distinct command targets from the same phase. When
+a row command guard reads a declared enum through `NEW.field`, each pair
+writes neighboring enum values with that command. With `--replay`, PostgreSQL repeats
+both writes and compares the observed phases, row state and traces.
+Version 2 reports record the decisions under each row root's
+`commandBoundaries`. Version 1 reports retain their original replay inventory.
+
+The mounted screen test takes its own `MECHA_GENERATED_FUEL` allowance.
+It discovers named text controls with a literal `maxlength` from 1 through
+4096 and a chart listening for their `input` or `change` event. It delivers
+strings one character below and exactly at that length on separate Linkedom
+mounts, then replays both histories on fresh mounts. An input shape supplies
+witnesses; a declared CEL case supplies a business expectation.
+The check uses the mounted starting phase and any matching observed guard
+prefixes. Its `screen-guard-boundaries.events.json` records the seed, fuel,
+selected pairs and phases for which it found no route.
+
+## Guard boundary cases
+
+An app declares a branch expectation under `code.state.guardBoundaries`.
+Each entry names the machine, starting phase, event, candidate index and one
+input field. Its CEL predicate reads the reached row and the candidate input
+through `this`. The input replaces that field for evaluation. Constant event
+fields travel in `payload`. An optional `branch: {state, key}` checks a later
+transition in the same delivery, such as a Mecha `always` branch.
+
+For signed int32 inputs the generator translates comparisons joined by
+`&&` or `||` to SMT. For a finite string domain, `values` states the order
+and CEL classifies each value. Z3 selects an admitted input and a refused
+neighbor at `direction` (+1 or −1). CEL checks both independently. Refusal
+means the specified branch did not fire. An alternative branch can accept
+the same event.
+
+The SQL runner uses a seed or initializer root and the shortest observed
+accepted command prefix reaching the declared phase on that root. An app can
+supply a `prefix` of replay stimuli. The runner executes each neighbor on its
+own fork. For Cortex, `rowWrite: true` sets the field in the same update as the
+target state. Both cases are mandatory, count toward observed arrow coverage,
+and appear in the report's `guardBoundaries` with their root. With `--replay`,
+PostgreSQL runs those exact inputs and compares every recorded observation.
+
+For a mounted Omnishell chart, `screen` names the route, a unique region
+selector and its machine field. The generated `screenGuardBoundaries` check
+delivers DOM events on a fresh Linkedom mount per case. It then replays both
+serialized histories on fresh mounts and writes
+`.pronto/development/screen-guard-boundaries.json`. A missing root, branch
+mismatch, unsupported integer expression or missing adjacent pair fails the
+declared check.
+
+Real declarations live in [[../../../apps/golaberto/machine-coverage.cue]],
+[[../../../apps/snapcards/machine-coverage.cue]] and
+[[../../../apps/shadcnui/program.cue]]. Existing SQL and Jessie guards need a
+CEL branch expectation to receive boundary cases. They retain their existing
+machine tours independently.
 
 ## Database invariants
 
@@ -77,17 +188,17 @@ after migration. Both are replay identity inputs. Generated witnesses are
 bounded and opaque guards can leave a reported gap. A gap is not proof that an
 arrow is unreachable.
 
-The row strategy starts from seeded rows and credits only ordinary event
-branches uniquely identified by a target update. Target aliases, self writes,
-external completions, lifecycle handlers, and Cortex compositions stay in the
-denominator as named gaps. A composed row chart has its own strategy,
-`composed-row.ts`: its commands are the ordinary status arrows, walked as one
-postman tour over one row, one UPDATE per visit, each case the prefix to a
-command's first visit with the trace that visit must leave in
-`machine_test.cortex_trace`; its facts and invoke arrows fire inside the cascade
-and are no command, and a same-state command is declared but unwitnessable. The
-app supplies the row and the seed rows and adds its own oracles. SQL observations are JSON text so decimal and 64-bit
-values survive comparison; transaction bookkeeping columns are omitted.
+Ordinary row machines start from seeded rows. A target update can identify a
+branch when exactly one declared arrow owns the target. For a composed Cortex
+chart with a single-column primary key, the SQL gate instruments the installed
+trigger after matching its body against the compiler output. The actual trigger
+trace then identifies the branch and row for each status command. The same
+command tour drives PGlite discovery and supplies histories for native replay.
+
+A same-state write, a missing seed row, a changed trigger body or a command
+requiring a different delivery mechanism can leave a gap. An app can supply
+seed rows in `tests/mecha-seed.sql`. SQL observations preserve decimal and 64-bit
+values as JSON text and omit transaction bookkeeping columns.
 
 ## Snapshots and replay
 
@@ -173,6 +284,14 @@ owns pinned native Z3 resolution. Every request solves its supplied inputs. Test
 only native Z3, with exact version checks and no fallback. Elapsed time never
 selects cases or changes a verdict.
 
+For a catalog of declarative host machines, `planHostMachines` in
+`host-machine-battery.ts` compiles the cases, reserves the mandatory cases,
+and applies the generated fuel allowance. A host supplies its adapter to
+`executeMachineSchedule`. `reportHostMachines` derives case outcomes from the
+execution receipt. For a Cortex catalog, `planCases` in `case-planning.ts`
+takes costed step keys, required traces, and named oracles. The caller owns
+the mapping from application commands to deterministic step keys and costs.
+
 The native planner emits SMT-LIB directly with one joint optimization formulation.
 Z3 returns named decisions and totals; the independent schedule evaluator
 recomputes their costs and coverage before execution. There is no JavaScript
@@ -189,6 +308,9 @@ opaque assertions reusable. Snapshots contain installed code, so an image is not
 valid across arbitrary code, schema, engine, or oracle changes.
 
 ## Mandatory and budgeted histories
+
+The proposed app-wide selection policy and the criteria for retiring authored
+tests live in [[../../../plugins/pronto/docs/decisions/2026-12-11-generated-evidence#Automatic coverage under a budget|Generated evidence]].
 
 `planBudgetedExecution` distinguishes mandatory cases from budgeted exploration.
 It first plans the mandatory-only baseline, then constrains the joint plan to
@@ -247,19 +369,19 @@ deno run --config libraries/mecha/packages/machine-test/deno.json \
   <app> plugins/omnishell .pronto/development/mecha-coverage.json
 
 deno run --config libraries/mecha/packages/machine-test/deno.json \
-  --allow-read --allow-env --allow-run=docker \
+  --allow-read --allow-env --allow-run=docker,cue \
   --allow-write=.pronto/development,<app>/.pronto/development \
   libraries/mecha/packages/machine-test/check-sql.ts \
   <app> plugins/pronto plugins/omnishell .pronto/development/mecha-sql-coverage.json
 ```
 
 Add `--native` (optionally `--native --replay .pronto/development/mecha-sql-coverage.json`)
-with `DATABASE_URL` naming a PostgreSQL that has the `plv8` language, as its
-superuser, and network permission to reach it; a Pronto app runs it as the
+with a superuser `DATABASE_URL` for PostgreSQL with PLV8 and network permission
+to reach it. Set `MECHA_Z3_EXECUTABLE` to the absolute path of Z3 4.15.4 and
+allow Deno to execute it and CUE. A Pronto app runs this as the
 `mecha-native` build check, beside its cluster on either route and without
 `--replay`, so it depends on no other check's report. Missing
-roots, tracing, runtime capabilities, or required coverage fail; they never become
-an empty passing report.
+roots, tracing, runtime capabilities, or required coverage fail the check.
 
 `framework.json` is this package's own roster: `sayt integrate` here runs it
 under the package's config and lock with the pinned native Z3, one test module

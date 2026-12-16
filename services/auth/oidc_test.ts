@@ -272,6 +272,18 @@ Deno.test("Google signs a person in by code and PKCE, and the cookie becomes a n
   assertEquals(body.user, { id: s.links.users.get("google:https://accounts.google.com:alice-sub")!.id, handle: "h-0", name: "Alice", email: "alice@example.test" });
 });
 
+Deno.test("a broker session proves the issuer and subject even when the route asks for Google", async () => {
+  const s = await setup(BROKERED, memory(), ORIGIN, undefined, ON, undefined, async ({ signin }) => {
+    assertEquals(signin, { method: "provider", requested_provider: "google", issuer: "https://broker.test",
+      sub: "alice-sub", email: "alice@example.test" });
+  });
+  s.idp.bend({ hd: "example.test" });
+  const done = await signIn(s);
+  const session = await s.serve(exchange(jar(done)[SESSION_COOKIE]));
+  assertEquals(claimsOf((await session.json()).token).signin, { method: "provider", requested_provider: "google",
+    issuer: "https://broker.test", sub: "alice-sub", email: "alice@example.test" });
+});
+
 Deno.test("an issuer in Google's place is a public client named by the door, reached inside the cluster", async () => {
   const s = await setup(BROKERED);
   // Asked for `openid` alone, it vouches for a subject and says nothing else.

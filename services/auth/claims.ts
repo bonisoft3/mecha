@@ -3,9 +3,11 @@
 // `auth_time`. One builder for the auth service and the edge cluster, so the
 // two never disagree on what a session says.
 
+type Route = { provider: string; requested_provider?: never } | { requested_provider: string; provider?: never };
+
 type SignIn =
   | { method: "passkey" | "guest" | "recovery_code" }
-  | { method: "provider"; provider: string; issuer: string; sub: string; email?: string; hd?: string };
+  | (Route & { method: "provider"; issuer: string; sub: string; email?: string; hd?: string });
 
 /** How a session was signed in. Renewing a session keeps it. `auth_time` is
  * there only when the sign-in is known to have happened then. */

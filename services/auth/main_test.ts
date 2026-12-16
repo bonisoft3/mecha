@@ -413,6 +413,32 @@ function shapeReq(token: string, uri: string, method = "GET"): Request {
 }
 
 Deno.test({
+  name: "broker routes remain hints for existing sessions and linked accounts",
+  ...opts,
+  async fn() {
+    const issuer = "https://broker.test";
+    const env: Record<string, string> = { OIDC_GOOGLE_ISSUER: issuer, OIDC_GOOGLE_BROKERED: "true", OIDC_GOOGLE_CLIENT_ID: "app" };
+    const serve = createHandler({ admission: true, providers: providersFrom(k => env[k], { providers: ["google"] }) });
+    const user = await signInAs({ ...alice, issuer, sub: "broker-session" });
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN CASE WHEN e->>'method' = 'provider' THEN
+        e->>'requested_provider' = 'google' AND NOT e ? 'provider' AND NOT e ? 'hd'
+      ELSE e->'links'->0->>'requested_provider' = 'google' AND NOT (e->'links'->0) ? 'provider' END`;
+    try {
+      for (const signin of [{ method: "provider", provider: "google", issuer, sub: "broker-session", hd: "example.test" },
+        { method: "passkey" }, { method: "recovery_code" }]) {
+        const token = await signJwt({ iss: STACK_ISSUER, role: "app_user", sub: user.id, handle: user.handle, signin,
+          exp: Math.floor(Date.now() / 1000) + 60 });
+        const res = await serve(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${token}` } }));
+        assertEquals(res.status, 204);
+      }
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+    }
+  },
+});
+
+Deno.test({
   name: "session admission follows the sign-in method through CRUD and Electric authorization",
   ...opts,
   async fn() {

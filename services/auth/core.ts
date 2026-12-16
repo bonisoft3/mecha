@@ -464,6 +464,19 @@ export function authCore(cfg: AuthCoreConfig) {
     return allNotified;
   }
 
+  function direct(provider: string, issuer: string) {
+    const route = cfg.providers[provider];
+    return route?.issuer === issuer && !route.brokered;
+  }
+
+  // Older sessions stored the requested route as the authenticated provider.
+  function admissionProof(proof: Proof): Proof {
+    const s = proof.signin;
+    if (s?.method !== "provider" || !s.provider || direct(s.provider, s.issuer)) return proof;
+    return { ...proof, signin: { method: "provider", requested_provider: s.provider, issuer: s.issuer, sub: s.sub,
+      ...(s.email ? { email: s.email } : {}) } };
+  }
+
   /** Whether the app admits `user` signed in as `proof` says. A passkey or a
    * recovery code proves an account, not an identity elsewhere, so its
    * evidence names the account and the providers linked to it, which an app
@@ -471,6 +484,7 @@ export function authCore(cfg: AuthCoreConfig) {
   async function admitted(user: string | null, proof: Proof, query: Query = db.query): Promise<boolean> {
     if (accountsOnly && proof.acr === GUEST_ACR) return false;
     if (!cfg.admission) return true;
+    proof = admissionProof(proof);
     if (!proof.signin) return false;
     let evidence: Row = proof.signin;
     if (user !== null && (proof.signin.method === "passkey" || proof.signin.method === "recovery_code")) {
@@ -482,7 +496,10 @@ export function authCore(cfg: AuthCoreConfig) {
       evidence = {
         ...proof.signin,
         account: user,
-        links: links.map((l) => ({ provider: l.provider, issuer: l.issuer, sub: l.sub, ...(l.email ? { email: l.email } : {}) })),
+        links: links.map((l) => ({
+          ...(direct(l.provider as string, l.issuer as string) ? { provider: l.provider } : { requested_provider: l.provider }),
+          issuer: l.issuer, sub: l.sub, ...(l.email ? { email: l.email } : {}),
+        })),
       };
     }
     const [row] = await query("SELECT mecha_auth.admit_session($1::text::jsonb) AS admitted", [JSON.stringify(evidence)]);
@@ -508,7 +525,7 @@ export function authCore(cfg: AuthCoreConfig) {
    * the stack (the database floor acts only on the stack's tokens). */
   async function issueUserToken(user: Person, proof: Proof, exp = now() + USER_TOKEN_TTL_S) {
     await admit(user.id, proof);
-    return sign(sessionClaims(STACK_ISSUER, user, proof, exp));
+    return sign(sessionClaims(STACK_ISSUER, user, admissionProof(proof), exp));
   }
 
   // A request's subject: a session's claims, no claims when no token was sent,

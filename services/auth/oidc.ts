@@ -387,7 +387,7 @@ export async function verifyIdToken(
   provider: string,
   token: string,
   keys: JWTVerifyGetKey,
-  p: { issuer: string; issuers: string[]; client: string; nonce: (claimed: string) => Promise<boolean> },
+  p: { issuer: string; issuers: string[]; client: string; brokered?: boolean; nonce: (claimed: string) => Promise<boolean> },
   admission = false,
 ): Promise<Profile | null> {
   let c: Record<string, unknown>;
@@ -409,8 +409,9 @@ export async function verifyIdToken(
   const proof = providerProof(c, Math.floor(Date.now() / 1000));
   if (admission) {
     const verifiedEmail = email && typeof c.email === "string" && c.email.toLowerCase() === email && /^[^\s@]+@[^\s@]+$/.test(email);
-    proof.signin = { method: "provider", provider, issuer: p.issuer, sub: c.sub,
-      ...(verifiedEmail ? { email } : {}), ...(typeof c.hd === "string" ? { hd: c.hd } : {}) };
+    proof.signin = { method: "provider", issuer: p.issuer, sub: c.sub,
+      ...(p.brokered ? { requested_provider: provider } : { provider }),
+      ...(verifiedEmail ? { email } : {}), ...(!p.brokered && typeof c.hd === "string" ? { hd: c.hd } : {}) };
   }
   const settingsHint = typeof c.settings_hint === "string" && c.settings_hint !== "" ? c.settings_hint : undefined;
   return {
@@ -799,7 +800,7 @@ go.addEventListener("click", async () => {
     if (claimed !== nonce) return refuse(409, "the credential was asked with another nonce");
     const ends = await endpoints(p);
     const profile = await verifyIdToken(name, token, keys(ends.jwks), {
-      issuer: p.issuer, issuers: p.issuers, client: p.client, nonce: (claimed) => Promise.resolve(claimed === nonce),
+      issuer: p.issuer, issuers: p.issuers, brokered: p.brokered, client: p.client, nonce: (claimed) => Promise.resolve(claimed === nonce),
     }, !!cfg.admit);
     if (profile === null) return refuse(401, "credential refused");
     if (own !== null) {
@@ -1120,7 +1121,7 @@ go.addEventListener("click", async () => {
     if (!exchanged.ok) return refuse(401, "the provider refused the code");
     const idToken = ((await exchanged.json()) as { id_token?: unknown }).id_token;
     if (typeof idToken !== "string") return refuse(401, "no id token");
-    const profile = await verifyIdToken(name, idToken, keys(ends.jwks), { issuer: p.issuer, issuers: p.issuers, client, nonce: (claimed) => Promise.resolve(claimed === state.nonce) }, !!cfg.admit);
+    const profile = await verifyIdToken(name, idToken, keys(ends.jwks), { issuer: p.issuer, issuers: p.issuers, brokered: p.brokered, client, nonce: (claimed) => Promise.resolve(claimed === state.nonce) }, !!cfg.admit);
     if (profile === null) return refuse(401, "id token refused");
     if (native !== null) {
       await cfg.admit?.(profile.proof);

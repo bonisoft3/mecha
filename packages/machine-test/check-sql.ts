@@ -16,6 +16,8 @@ import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { browserTier } from "../mecha-browser/fence.ts";
 import { ForkableDatabase } from "./snapshot.ts";
+import { identifier } from "./sql.ts";
+import type { PgRollMigration } from "../pglite-workerd/scripts.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
 import { mechaPglite } from "../mecha-pglite/fetch.ts";
@@ -92,6 +94,31 @@ export async function replay(d: { exec(sql: string): Promise<unknown> }, sql: st
 	await d.exec(sql);
 }
 
+function onlyFields(value: unknown, ...keys: string[]): value is Record<string, unknown> {
+	return value !== null && typeof value === "object" && !Array.isArray(value) &&
+		Object.keys(value).every((key) => keys.includes(key));
+}
+
+// The disposable coverage database needs the completed column, not pgroll's
+// online transition. Leave anything else for pgrollScript to accept or refuse.
+export function coverageOperation(op: PgRollMigration["operations"][number]) {
+	const add = op.add_column;
+	if (Object.keys(op).length !== 1 || !onlyFields(add, "table", "column") || typeof add.table !== "string") return op;
+	const c = add.column;
+	if (!onlyFields(c, "name", "type", "default", "nullable", "check") ||
+		typeof c.name !== "string" || typeof c.type !== "string" ||
+		typeof c.default !== "string" || typeof c.nullable !== "boolean") return op;
+	let check = "";
+	if (c.check !== undefined) {
+		if (!onlyFields(c.check, "name", "constraint") || typeof c.check.name !== "string" ||
+			typeof c.check.constraint !== "string") return op;
+		check = ` CONSTRAINT ${identifier(c.check.name)} CHECK (${c.check.constraint})`;
+	}
+	const up = `ALTER TABLE ${identifier(add.table)} ADD COLUMN ${identifier(c.name)} ${c.type}` +
+		` DEFAULT ${c.default}${c.nullable ? "" : " NOT NULL"}${check}`;
+	return { sql: { up } };
+}
+
 export async function checkSqlApp(
 	app: string,
 	pronto: string,
@@ -155,9 +182,12 @@ export async function checkSqlApp(
 	try {
 		for await (const file of Deno.readDir(pgrollDir)) {
 			if (file.isFile && file.name.endsWith(".json")) {
-				pgroll[file.name] = JSON.parse(
+				const migration: PgRollMigration = JSON.parse(
 					await Deno.readTextFile(`${pgrollDir}/${file.name}`),
 				);
+				pgroll[file.name] = options.native ? migration : {
+					...migration, operations: migration.operations.map(coverageOperation),
+				};
 			}
 		}
 	} catch (error) {

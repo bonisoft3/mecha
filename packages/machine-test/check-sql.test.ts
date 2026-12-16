@@ -6,7 +6,48 @@ import { reachedPrefix } from "./guard-battery.ts";
 import { resolveNativeZ3 } from "./solver-execution-planner.ts";
 import { integerBoundaries } from "./integer-boundaries.ts";
 import type { MachineSession, Reducer, TestCase } from "./cases.ts";
-import { checkReplayEvidence } from "./check-sql.ts";
+import { checkReplayEvidence, coverageOperation } from "./check-sql.ts";
+import { pgrollScript, pgrollSql } from "../pglite-workerd/scripts.ts";
+
+Deno.test("coverage applies completed columns in order without changing the release migration", async () => {
+	const operations = [
+		{ sql: { up: "CREATE TABLE game(id integer); INSERT INTO game VALUES (1)" } },
+		{ add_column: { table: "game", column: {
+			name: "depth", type: "integer", default: "3", nullable: false,
+			check: { name: "depth_range", constraint: "depth BETWEEN 1 AND 5" },
+		} } },
+		{ add_column: { table: "game", column: {
+			name: "group", type: "text", default: "'first'", nullable: true,
+		} } },
+		{ sql: { up: `INSERT INTO game(id, "group") VALUES (2, NULL)` } },
+	];
+	const sql = pgrollSql("columns", { operations: operations.map(coverageOperation) });
+	assertEquals(pgrollScript("columns", { operations }).sql, null);
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(sql));
+		assertEquals(await db.use(async d => (await d.query("SELECT * FROM game ORDER BY id")).rows), [
+			{ id: 1, depth: 3, group: "first" }, { id: 2, depth: 3, group: null },
+		]);
+		await assertRejects(() => db.use(d => d.exec("INSERT INTO game(depth) VALUES (6)")), Error, "depth_range");
+		await assertRejects(() => db.use(d => d.exec("INSERT INTO game(depth) VALUES (NULL)")), Error, "not-null");
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("coverage refuses a whole migration when an operation needs pgroll", () => {
+	const column = { name: "depth", type: "integer", default: "3", nullable: false };
+	for (const op of [
+		{ add_column: { table: "game", column, up: "id + 1" } },
+		{ add_column: { table: "game", column: { ...column, unique: true } } },
+		{ add_column: { table: "game", column: { ...column, check: { name: "missing_expression" } } } },
+		{ drop_column: { table: "game", column: "depth" } },
+	]) {
+		const operations = [{ sql: { up: "SELECT 1" } }, op].map(coverageOperation);
+		assertEquals(pgrollScript("unsupported", { operations }).sql, null);
+	}
+});
 
 Deno.test("native replay preserves source failures and per-root evidence", () => {
 	const source = {

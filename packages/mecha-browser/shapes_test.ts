@@ -30,7 +30,7 @@ async function fixture(tables = ['item']) {
   const serve = (query = 'offset=-1', reach = () => Promise.resolve(['public:'])) => shapes.serve(new Request('http://shape/?table=item&' + query), reach)
   const write = async (sql: string) => { await serialize(() => db.exec(sql)); await serialize(async () => {}) }
   const close = async () => { await serialize(async () => {}); await db.close(); assert.deepEqual(failures, []) }
-  return { db, shapes, serialize, serve, write, close, notifications, holdRead }
+  return { db, shapes, serialize, serve, write, close, notifications, holdRead, failures }
 }
 const position = (r: Response) => `offset=${r.headers.get('electric-offset')}&handle=${r.headers.get('electric-handle')}`
 async function reset(response: Response) {
@@ -116,6 +116,79 @@ Deno.test('rollback emits nothing, while truncate resets even an empty table', a
     await reset(await f.serve(position(before)))
     assert.deepEqual(f.notifications.map(x => x.op), ['RESET'])
   } finally { await f.close() }
+})
+
+// Observe registration on this request alone. Abort an unexpected wait so
+// a missed wakeup fails the assertion without waiting for the poll timeout.
+function livePoll(table: string, before: Response, onWait?: () => void) {
+  const controller = new AbortController()
+  const req = new Request(`http://shape/?table=${table}&${position(before)}&live=true`, { signal: controller.signal })
+  let waited = false
+  req.signal.addEventListener = new Proxy(req.signal.addEventListener, {
+    apply(listen, signal, args) {
+      Reflect.apply(listen, signal, args)
+      if (args[0] === 'abort') {
+        waited = true
+        queueMicrotask(onWait ?? (() => controller.abort()))
+      }
+    },
+  })
+  return { req, waited: () => waited }
+}
+
+Deno.test('a live poll returns 410 when the log breaks during the scope lookup', async () => {
+  const f = await fixture()
+  try {
+    const poll = livePoll('item', await f.serve('offset=now'))
+    const response = await f.shapes.serve(poll.req, async () => {
+      await f.write(`DROP TABLE item; SELECT pg_notify('shape', '{"table":"item","op":"UPDATE","key":{"id":1},"scope":"public:"}')`)
+      return ['public:']
+    })
+    assert.match(f.failures.shift()!.message, /lost a change to item/)
+    assert.equal(response.status, 410)
+    assert.equal(poll.waited(), false)
+  } finally { await f.close() }
+})
+
+for (const { timing, hidden } of [
+  { timing: 'before scan' },
+  { timing: 'between scan and registration' },
+  { timing: 'between scan and registration', hidden: true },
+  { timing: 'after registration' },
+]) Deno.test(`live poll ${hidden ? 'filters' : 'receives'} a fill ${timing}`, async () => {
+  const f = await fixture()
+  try {
+    const before = await f.serve('offset=now')
+    const reading = Promise.withResolvers<void>()
+    const row = Promise.withResolvers<Awaited<ReturnType<typeof f.db.query>>>()
+    const query = f.db.query.bind(f.db)
+    f.db.query = ((sql: string, ...args: unknown[]) => {
+      if (!sql.includes('WHERE "id" = $1')) return Reflect.apply(query, f.db, [sql, ...args])
+      reading.resolve()
+      return row.promise
+    }) as typeof f.db.query
+    await f.serialize(() => f.db.exec(`SELECT pg_notify('shape', '{"table":"item","op":"UPDATE","key":{"id":1},"scope":"public:","txid":17018}')`))
+    await reading.promise
+    const fill = () => row.resolve({ fields: [], rows: [{ r: { id: '1', value: '42', scope_id: 'public:' } }] })
+    const poll = livePoll('item', before, timing === 'after registration' ? fill : undefined)
+    if (timing === 'before scan') fill()
+    // Let pending() subscribe first. Resolving reach queues the scan just ahead of the fill.
+    const reach = () => new Promise<string[]>(resolve => {
+      queueMicrotask(() => {
+        resolve(hidden ? ['user:other'] : ['public:'])
+        if (timing === 'between scan and registration') fill()
+      })
+    })
+    const response = await f.shapes.serve(poll.req, reach)
+    assert.equal(poll.waited(), timing === 'after registration')
+    assert.equal(response.headers.get('electric-offset'), '1_0')
+    const messages = await response.json()
+    if (hidden) assert.deepEqual(messages, [{ headers: { control: 'up-to-date', global_last_seen_lsn: '1' } }])
+    else assert.deepEqual(messages[0].headers.txids, [17018])
+    assert.equal(f.notifications.length, 1)
+  } finally {
+    await f.close()
+  }
 })
 
 Deno.test('reset wakes long polls and fences delayed scope and subset reads', async () => {
@@ -275,6 +348,19 @@ Deno.test('a table that states its reach is served by its edges: snapshot, subse
     assert.deepEqual(await ids(await ask('note', 'offset=-1', null)), [])
     const page = await (await ask('note', 'subset__where="id"%20%3E%201')).json() as { data: { value: { id: string } }[] }
     assert.deepEqual(page.data.map((m) => m.value.id), ['2'])
+
+    // The first scan sees only Bob's note. Queue Ana's fill ahead of
+    // reach_holds so its wakeup precedes the empty scan's return.
+    const poll = livePoll('note', await ask('note', 'offset=now'))
+    await db.exec("UPDATE note SET title = 'hidden' WHERE id = 3")
+    await serialize(async () => {})
+    const { live } = await serialize(async () => {
+      await db.exec("UPDATE note SET title = 'visible' WHERE id = 1")
+      return { live: shapes.serve(poll.req, () => Promise.resolve([]), 'ana') }
+    })
+    assert.deepEqual(await ids(await live), ['update:1'])
+    assert.equal(poll.waited(), false)
+    note = await ask('note', 'offset=now')
 
     // A change is the reader's while the edges name its row for them.
     await db.exec("UPDATE note SET title = 'x' WHERE id IN (2, 3); INSERT INTO line VALUES (31, 3, null), (21, 2, null)")

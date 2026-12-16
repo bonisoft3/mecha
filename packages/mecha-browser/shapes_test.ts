@@ -1,4 +1,5 @@
 import assert from 'node:assert/strict'
+import { setImmediate } from 'node:timers/promises'
 import { PGlite } from '@electric-sql/pglite'
 import { createShapes, RETAINED } from './shapes.ts'
 
@@ -116,6 +117,38 @@ Deno.test('rollback emits nothing, while truncate resets even an empty table', a
     await reset(await f.serve(position(before)))
     assert.deepEqual(f.notifications.map(x => x.op), ['RESET'])
   } finally { await f.close() }
+})
+
+for (const timing of ['before scan', 'between scan and registration', 'after registration']) Deno.test(`live poll receives a fill ${timing}`, async () => {
+  const f = await fixture()
+  const original = globalThis.setTimeout
+  try {
+    const before = await f.serve('offset=now')
+    const reading = Promise.withResolvers<void>()
+    const row = Promise.withResolvers<Awaited<ReturnType<typeof f.db.query>>>()
+    f.db.query = (() => { reading.resolve(); return row.promise }) as typeof f.db.query
+    await f.serialize(() => f.db.exec(`SELECT pg_notify('shape', '{"table":"item","op":"UPDATE","key":{"id":1},"scope":"public:","txid":17018}')`))
+    await reading.promise
+    const fill = () => row.resolve({ fields: [], rows: [{ r: { id: '1', value: '42', scope_id: 'public:' } }] })
+    // Freeze the poll timeout. Its callback must never be needed to deliver this change.
+    globalThis.setTimeout = ((fn: () => void, ms?: number) => {
+      if (ms !== 20_000) return original(fn, ms)
+      if (timing === 'after registration') queueMicrotask(fill)
+      return 0
+    }) as typeof setTimeout
+    if (timing === 'before scan') fill()
+    const live = f.serve(position(before) + '&live=true')
+    // The scan is queued on reachOf(). Queue the fill behind it, ahead of the caller of pending().
+    if (timing === 'between scan and registration') fill()
+    const response = await Promise.race([live, setImmediate()])
+    assert.ok(response, 'live poll still waiting after the only notification')
+    assert.equal(response.headers.get('electric-offset'), '1_0')
+    assert.deepEqual((await response.json())[0].headers.txids, [17018])
+    assert.equal(f.notifications.length, 1)
+  } finally {
+    globalThis.setTimeout = original
+    await f.close()
+  }
 })
 
 Deno.test('reset wakes long polls and fences delayed scope and subset reads', async () => {

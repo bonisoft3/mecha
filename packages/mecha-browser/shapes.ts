@@ -532,7 +532,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     if (expired()) return refetch(l)
     if (entries.length === 0 && live) {
       const reach = edged !== undefined ? [] : (reached ??= await reachOf())
-      await waitFor(l, reach, 20_000, req.signal)
+      if (l.filled === upTo) await waitFor(l, reach, 20_000, req.signal)
       if (expired()) return refetch(l)
       const gone = lost()
       if (gone) return gone

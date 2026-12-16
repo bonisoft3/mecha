@@ -131,16 +131,24 @@ for (const timing of ['before scan', 'between scan and registration', 'after reg
     await reading.promise
     const fill = () => row.resolve({ fields: [], rows: [{ r: { id: '1', value: '42', scope_id: 'public:' } }] })
     // Freeze the poll timeout. Its callback must never be needed to deliver this change.
+    let armed = false
     globalThis.setTimeout = ((fn: () => void, ms?: number) => {
       if (ms !== 20_000) return original(fn, ms)
+      armed = true
       if (timing === 'after registration') queueMicrotask(fill)
       return 0
     }) as typeof setTimeout
     if (timing === 'before scan') fill()
-    const live = f.serve(position(before) + '&live=true')
-    // The scan is queued on reachOf(). Queue the fill behind it, ahead of the caller of pending().
-    if (timing === 'between scan and registration') fill()
+    // Let pending() subscribe first. Resolving reach queues the scan just ahead of the fill.
+    const reach = () => new Promise<string[]>(resolve => {
+      queueMicrotask(() => {
+        resolve(['public:'])
+        if (timing === 'between scan and registration') fill()
+      })
+    })
+    const live = f.serve(position(before) + '&live=true', reach)
     const response = await Promise.race([live, setImmediate()])
+    assert.equal(armed, timing === 'after registration', 'unexpected poll timer state')
     assert.ok(response, 'live poll still waiting after the only notification')
     assert.equal(response.headers.get('electric-offset'), '1_0')
     assert.deepEqual((await response.json())[0].headers.txids, [17018])

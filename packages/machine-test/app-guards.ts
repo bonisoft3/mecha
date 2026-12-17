@@ -3,7 +3,7 @@ import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { screenEvents } from "./screen-boundaries.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
-import { canonicalEqual, readCorpus, type Stimulus } from "./cases.ts";
+import { canonicalEqual, forkEphemeral, readCorpus, type Stimulus } from "./cases.ts";
 import {
 	exerciseGuard,
 	type GuardDeclaration,
@@ -75,7 +75,7 @@ export function appGuards(
 					? previous.cases[0]?.steps.slice(0, -1).map((s) => s.stimulus)
 					: reachedPrefix(g.phase, (await session.observe()).phase, coverage));
 			if (!prefix) continue;
-			const result = await run(g, () => session.fork(), code, prefix);
+			const result = await run(g, () => forkEphemeral(session), code, prefix);
 			result.root = key;
 			evidence.push(result);
 		}

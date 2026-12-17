@@ -5,24 +5,27 @@ import {
 	type TestDatabase,
 } from "./database.ts";
 
+function sqlConnection(client: pg.Client): Connection {
+	return {
+		query: async <T>(sql: string, params?: unknown[]) => ({
+			rows: (await client.query(sql, params)).rows as T[],
+		}),
+		exec: async (sql) => {
+			await client.query(sql);
+		},
+	};
+}
+
 // Each operation releases its connection before a template is copied.
 // PostgreSQL therefore owns the snapshot, including catalog and WAL state.
 export class NativeDatabase implements TestDatabase {
 	#tail: Promise<unknown> = Promise.resolve();
 	#closed = false;
-	#rollbackClient?: pg.Client;
 	#activeRollback = false;
 	private constructor(
 		private readonly config: pg.ClientConfig,
 		private readonly name: string,
 	) {}
-	async #releaseRollbackClient() {
-		if (this.#rollbackClient) {
-			const client = this.#rollbackClient;
-			this.#rollbackClient = undefined;
-			await client.end();
-		}
-	}
 	static async create(config: pg.ClientConfig): Promise<NativeDatabase> {
 		const name = "test_" + crypto.randomUUID().replaceAll("-", "");
 		await NativeDatabase.admin(config, `CREATE DATABASE "${name}"`);
@@ -56,14 +59,7 @@ export class NativeDatabase implements TestDatabase {
 			}
 			const client = new pg.Client({ ...this.config, database: this.name });
 			await client.connect();
-			const connection: Connection = {
-				query: async <T>(sql: string, params?: unknown[]) => ({
-					rows: (await client.query(sql, params)).rows as T[],
-				}),
-				exec: async (sql) => {
-					await client.query(sql);
-				},
-			};
+			const connection = sqlConnection(client);
 			try {
 				return await operation({
 					...connection,
@@ -89,7 +85,6 @@ export class NativeDatabase implements TestDatabase {
 			if (this.#activeRollback) {
 				throw new Error("cannot fork database while rollbackFork is active");
 			}
-			await this.#releaseRollbackClient();
 			const name = "test_" + crypto.randomUUID().replaceAll("-", "");
 			await NativeDatabase.admin(
 				this.config,
@@ -100,37 +95,38 @@ export class NativeDatabase implements TestDatabase {
 	}
 	/** Run sequential isolated work inside one rolled-back transaction instead of cloning the database. */
 	rollbackFork(): Promise<TestDatabase> {
+		return this.#transactionalFork();
+	}
+	async trialFork() {
+		let accepted = false;
+		const db = await this.#transactionalFork(() => accepted);
+		return { db, accept: () => { accepted = true; } };
+	}
+	#transactionalFork(accepted?: () => boolean): Promise<TestDatabase> {
 		return this.queue(async () => {
 			if (this.#activeRollback) {
 				throw new Error("rollbackFork already active on database");
 			}
-			if (!this.#rollbackClient) {
-				const client = new pg.Client({ ...this.config, database: this.name });
-				await client.connect();
-				this.#rollbackClient = client;
-			}
-			const client = this.#rollbackClient;
-			const connection: Connection = {
-				query: async <T>(sql: string, params?: unknown[]) => ({
-					rows: (await client.query(sql, params)).rows as T[],
-				}),
-				exec: async (sql) => {
-					await client.query(sql);
-				},
-			};
-			const fork = await openRollbackDatabase(connection, {
-				onClose: async (error) => {
-					try {
-						if (error !== undefined) {
-							await this.#releaseRollbackClient();
+			// Rollback leaves session locks, cached sequence values and PLV8 globals alive.
+			const client = new pg.Client({ ...this.config, database: this.name });
+			await client.connect();
+			const connection = sqlConnection(client);
+			try {
+				const fork = await openRollbackDatabase(connection, {
+					accepted,
+					onClose: async () => {
+						try {
+							await client.end();
+						} finally {
+							this.#activeRollback = false;
 						}
-					} finally {
-						this.#activeRollback = false;
-					}
-				},
-			});
-			this.#activeRollback = true;
-			return fork;
+					},
+				});
+				this.#activeRollback = true;
+				return fork;
+			} finally {
+				if (!this.#activeRollback) await client.end();
+			}
 		});
 	}
 	async close() {
@@ -140,7 +136,6 @@ export class NativeDatabase implements TestDatabase {
 		}
 		this.#closed = true;
 		await this.#tail;
-		await this.#releaseRollbackClient();
 		await NativeDatabase.admin(this.config, `DROP DATABASE "${this.name}"`);
 	}
 }

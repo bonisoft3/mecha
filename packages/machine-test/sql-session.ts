@@ -41,6 +41,7 @@ export class SqlSession implements MachineSession {
 	private sequence = 0;
 	private image?: Promise<{ fork(): Promise<TestDatabase> }>;
 	private readonly schema: string;
+	readonly trialFork?: MachineSession["trialFork"];
 	constructor(
 		private readonly db: TestDatabase,
 		private readonly spec: Reducer & { version: number },
@@ -57,14 +58,32 @@ export class SqlSession implements MachineSession {
 		} = {},
 	) {
 		this.schema = ident(`hybrid_${spec.name}`);
+		if (db.trialFork && options.ephemeralFork !== false) {
+			const fork = db.trialFork.bind(db);
+			this.trialFork = async () => {
+				const trial = await fork();
+				const session = this.child(trial.db);
+				return {
+					session,
+					accept: () => {
+						trial.accept();
+						this.sequence = session.sequence;
+						this.image = undefined;
+					},
+				};
+			};
+		}
 		if (spec.entropy && options.entropy === undefined) {
 			throw new Error("SQL session requires recorded entropy");
 		}
 	}
 	async fork(): Promise<SqlSession> {
 		this.image ??= this.db.snapshot?.();
+		return this.child(this.image ? await (await this.image).fork() : await this.db.fork());
+	}
+	private child(db: TestDatabase): SqlSession {
 		const child = new SqlSession(
-			this.image ? await (await this.image).fork() : await this.db.fork(),
+			db,
 			this.spec,
 			this.instance,
 			this.actors,
@@ -78,15 +97,7 @@ export class SqlSession implements MachineSession {
 		if (this.options.ephemeralFork === false || !this.db.rollbackFork) {
 			return await this.fork();
 		}
-		const child = new SqlSession(
-			await this.db.rollbackFork(),
-			this.spec,
-			this.instance,
-			this.actors,
-			this.options,
-		);
-		child.sequence = this.sequence;
-		return child;
+		return this.child(await this.db.rollbackFork());
 	}
 	async close() {
 		this.image = undefined;

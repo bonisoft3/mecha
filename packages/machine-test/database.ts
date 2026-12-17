@@ -15,6 +15,8 @@ export interface TestDatabase {
 	snapshot?(): Promise<{ fork(): Promise<TestDatabase> }>;
 	/** Lightweight transactional fork for sequential isolated runs that roll back on close. */
 	rollbackFork?(): Promise<TestDatabase>;
+	/** A sequential trial rolls back on close unless the caller accepts its changes. */
+	trialFork?(): Promise<{ db: TestDatabase; accept(): void }>;
 	fork(): Promise<TestDatabase>;
 	close(): Promise<void>;
 }
@@ -34,7 +36,7 @@ export async function hasInstalledImmvs(db: Connection): Promise<boolean> {
 /** Begin an isolated transaction over an exclusive connection and restore session GUCs and sequences on close. */
 export async function openRollbackDatabase(
 	connection: Connection,
-	options: { onClose: (error?: unknown) => Promise<void> },
+	options: { onClose: (error?: unknown) => Promise<void>; accepted?: () => boolean },
 ): Promise<TestDatabase> {
 	const tz = (await connection.query<{ tz: string }>(
 		"SELECT current_setting('TimeZone') AS tz",
@@ -122,8 +124,9 @@ export async function openRollbackDatabase(
 			await tail;
 			let closeError: unknown;
 			try {
-				await connection.exec(`ROLLBACK; ${resetSql}`);
-				if (sequences.length) {
+				const accepted = options.accepted?.() ?? false;
+				await connection.exec(`${accepted ? "COMMIT" : "ROLLBACK"}; ${resetSql}`);
+				if (!accepted && sequences.length) {
 					await connection.query(
 						"SELECT setval(n::regclass, v, c) FROM unnest($1::text[], $2::bigint[], $3::boolean[]) AS t(n, v, c)",
 						[

@@ -97,8 +97,13 @@ export interface MachineSession {
 	step(stimulus: Stimulus): Promise<Outcome>;
 	/** Lightweight transactional fork for sequential isolated runs when supported. */
 	forkEphemeral?(): Promise<MachineSession>;
+	/** A retained trial advances its parent when closed. */
+	trialFork?(): Promise<{ session: MachineSession; accept(): void }>;
 	fork(): Promise<MachineSession>;
 	close(): Promise<void>;
+}
+export function forkEphemeral(root: Pick<MachineSession, "fork" | "forkEphemeral">) {
+	return root.forkEphemeral?.() ?? root.fork();
 }
 export type ReplayPlan = { indices: number[]; solver: string; fuel: number };
 export type ReplayPlanner = (
@@ -497,7 +502,8 @@ export async function coverReducer(
 		for (const input of inputs) {
 			if (report.attempts >= budget) return false;
 			report.attempts++;
-			const attempt = await session.fork();
+			const trial = await session.trialFork?.();
+			const attempt = trial?.session ?? await session.fork();
 			let retained = false;
 			try {
 				let outcome: Outcome;
@@ -540,9 +546,13 @@ export async function coverReducer(
 					});
 					continue;
 				}
-				await session.close();
-				session = attempt;
-				retained = true;
+				if (trial) {
+					trial.accept();
+				} else {
+					await session.close();
+					session = attempt;
+					retained = true;
+				}
 				history = steps;
 				return outcome.trace.some((trace) =>
 					arrowId(trace) === arrowId(desired)
@@ -771,9 +781,7 @@ export async function replayCoverage(
 	}
 	for (const test of selected) {
 		attempts++;
-		const session = root.forkEphemeral
-			? await root.forkEphemeral()
-			: await root.fork();
+		const session = await forkEphemeral(root);
 		const executed: Recorded[] = [];
 		try {
 			await replay(test, session, identity, executed);
@@ -847,9 +855,7 @@ export async function coverFromCases(
 
 	const runSeedCase = async (seedCase: TestCase) => {
 		attempts++;
-		const session = root.forkEphemeral
-			? await root.forkEphemeral()
-			: await root.fork();
+		const session = await forkEphemeral(root);
 		const steps: Recorded[] = [];
 		let failedStimulus: Stimulus = seedCase.steps[0]?.stimulus ??
 			{ kind: "event", event: "", payload: {} };
@@ -1003,7 +1009,7 @@ export async function shrinkFailure(
 	const prop = fc.asyncProperty(
 		fc.subarray(allIndices, { minLength: 0, maxLength: allIndices.length }),
 		async (indices) => {
-			const session = root.forkEphemeral ? await root.forkEphemeral() : await root.fork();
+			const session = await forkEphemeral(root);
 			const executed: Recorded[] = [];
 			try {
 				try {
@@ -1067,7 +1073,7 @@ export async function runCorpusCase(
 	invariant?: (observation: Observation, stimulus: Stimulus, outcome: Outcome) => void,
 ): Promise<void> {
 	if (testCase.version !== 1) throw new Error(`unsupported corpus version ${testCase.version}`);
-	const session = root.forkEphemeral ? await root.forkEphemeral() : await root.fork();
+	const session = await forkEphemeral(root);
 	try {
 		if (!canonicalEqual(await session.observe(), testCase.initial)) {
 			throw new Error("corpus initial observation differs");

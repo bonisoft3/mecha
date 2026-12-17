@@ -100,6 +100,9 @@ Deno.test("an integer boundary buys both neighbors and both SQL prefixes togethe
 				return observation;
 			},
 			async fork() {
+				throw Error("sequential boundary cases must use the ephemeral branch");
+			},
+			async forkEphemeral() {
 				return open();
 			},
 			async close() {},

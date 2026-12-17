@@ -4,7 +4,7 @@ import {
 	type PairCandidate,
 	runBoundaryPairs,
 } from "./boundary-pairs.ts";
-import { canonicalEqual, type Coverage, type MachineSession, type Stimulus } from "./cases.ts";
+import { canonicalEqual, forkEphemeral, type Coverage, type MachineSession, type Stimulus } from "./cases.ts";
 import { isCommandEvent } from "./composed-row.ts";
 import { reachedPrefix } from "./guard-battery.ts";
 import type { RowMachine } from "./row-session.ts";
@@ -83,7 +83,7 @@ export async function rowBoundaries(
 		machine.name,
 		code,
 		pairs,
-		() => root.fork(),
+		() => forkEphemeral(root),
 		budget,
 		source,
 		async (pair, session, reached, input) => {

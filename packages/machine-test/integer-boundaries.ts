@@ -1,5 +1,6 @@
 import {
 	canonicalEqual,
+	forkEphemeral,
 	type Coverage,
 	type MachineSession,
 	type Observation,
@@ -112,7 +113,7 @@ export async function integerBoundaries(
 		spec.name,
 		code,
 		candidates,
-		() => root.fork(),
+		() => forkEphemeral(root),
 		options,
 		source,
 		(candidate, session, reached, stimulus, second) =>

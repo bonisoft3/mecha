@@ -270,10 +270,16 @@ forks copy-on-write filesystem blocks. It is not a clone of a live PostgreSQL
 engine or a browser, worker, network request, or native service. A session owns
 its database exclusively; snapshots in an open transaction are refused. Native
 forks use PostgreSQL database templates. For sequential replay and seeded SQL
-runs, `rollbackFork()` / `forkEphemeral()` reuse one database session inside a
+runs, `rollbackFork()` / `forkEphemeral()` isolate each case inside a
 `BEGIN` / per-transaction `SAVEPOINT` / `ROLLBACK` cycle that restores GUCs,
-`TimeZone`, and PostgreSQL sequence values on close (reserving snapshots and
-templates for discovery branches and retained state).
+`TimeZone`, and PostgreSQL sequence values on close. Native reducer discovery
+copies the root database at the start of each history. Within that private
+copy, each candidate gets a transaction on a fresh connection. Only the
+step retained by the tour commits. Discarded candidates roll back and restore
+sequence values. To check branch isolation against a local PostgreSQL server,
+set `DATABASE_URL` for a role that can create databases and run
+`deno test --allow-env --allow-net=127.0.0.1 native.integration.ts` from
+`packages/machine-test` with a loopback URL using `127.0.0.1`.
 
 Reports retain inputs, outcomes, selected traces, observation projections,
 timers, controlled clock state, and relational rows. Shared-prefix `cases`

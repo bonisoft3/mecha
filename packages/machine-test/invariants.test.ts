@@ -3,7 +3,7 @@ import { PGlite, type PGliteOptions } from "npm:@electric-sql/pglite@0.5.17";
 import { pg_ivm } from "npm:@electric-sql/pglite-pg_ivm@0.0.9";
 import { loadIncrementalViews } from "../incremental-views/runtime.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
-import { hasInstalledImmvs } from "./database.ts";
+import { hasInstalledImmvs, openRollbackDatabase } from "./database.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 
 const createDb = (initial: Omit<PGliteOptions, "dataDir" | "fs" | "loadDataDir"> = {}) =>
@@ -158,6 +158,36 @@ Deno.test("ForkableDatabase.rollbackFork fails loudly when pg_ivm IMMVs are inst
 		} finally {
 			await fork.close();
 		}
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("only a retained reducer step advances rows and sequences", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(async (connection) => {
+			await connection.exec("CREATE TABLE history (id serial, event text)");
+			for (const event of ["first", "discard", "last"]) {
+				let accepted = false;
+				const branch = await openRollbackDatabase(connection, {
+					onClose: () => Promise.resolve(),
+					accepted: () => accepted,
+				});
+				try {
+					await branch.use((d) =>
+						d.transaction((tx) => tx.query("INSERT INTO history(event) VALUES ($1)", [event]))
+					);
+					accepted = event !== "discard";
+				} finally {
+					await branch.close();
+				}
+			}
+			assert.deepEqual((await connection.query("SELECT * FROM history ORDER BY id")).rows, [
+				{ id: 1, event: "first" },
+				{ id: 2, event: "last" },
+			]);
+		});
 	} finally {
 		await db.close();
 	}

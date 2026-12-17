@@ -38,7 +38,7 @@ export type GuardRoot = (
 	machine: string,
 	key: RootKey,
 	code: string,
-	session: Pick<MachineSession, "observe" | "fork">,
+	session: Pick<MachineSession, "observe" | "fork" | "forkEphemeral">,
 	coverage: Coverage,
 ) => Promise<GuardEvidence[]>;
 

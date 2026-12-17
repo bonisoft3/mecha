@@ -21,7 +21,7 @@ Deno.test({
       file,
       `services:
   postgres:
-    image: bonitao/mecha-database:0.64.0@sha256:5219981863f8f0c91cee466b65770742238eece297acb2cdd13d210d261cfe91
+    image: bonitao/mecha-database:0.65.0@sha256:e87e2e03bfde3e1a726003497380daabc9be4a4a96fd3d55d6e72cdd1485a2c9
     command: [postgres, -c, wal_level=logical, -c, max_replication_slots=20]
     environment: {POSTGRES_PASSWORD: spike, POSTGRES_DB: spike}
     ports: ["127.0.0.1::5432"]

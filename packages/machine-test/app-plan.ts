@@ -216,6 +216,14 @@ export async function appPlan<G extends { id: string }>(
 		machines: machines.filter((name) => selected.has("tour:" + name)),
 		corpus: selectedPins,
 		guards: guards.filter((g) => selected.has("guard:" + g.id)),
+		invocations: new Set(
+			[...pending.values()].filter((scenario) =>
+				scenario.steps.some(({ input }) =>
+					input.kind === "event" &&
+					(input.event === "invoke:done" || input.event === "invoke:error")
+				)
+			).map((scenario) => scenario.machine),
+		),
 		pending: (machine: string) =>
 			[...pending.values()].some((t) => t.machine === machine),
 		async root(machine: string, root: MachineSession, code: string) {

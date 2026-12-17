@@ -144,6 +144,40 @@ Deno.test("a mandatory scenario needs a matching real root and a unique id", asy
 		assert.equal(r.closes(), 1);
 		assert.equal(battery.finish().scenarios.close.steps.length, 1);
 		assert.deepEqual(battery.corpus, [pin]);
+
+		await write([
+			{ ...test, host: "sql" },
+			{
+				...test,
+				id: "not-on-sql",
+				host: "reducer",
+				machine: "order",
+				steps: [{
+					input: { kind: "event", event: "invoke:error", payload: {} },
+					expect: { kind: "accepted" },
+				}],
+			},
+			{
+				...test,
+				id: "confirm-payment",
+				host: "sql",
+				machine: "payment",
+				steps: [...test.steps, {
+					input: { kind: "event", event: "invoke:done", payload: {} },
+					expect: { kind: "accepted" },
+				}],
+			},
+		]);
+		const sql = await appPlan(
+			app,
+			"sql",
+			["payment", "order"],
+			[],
+			[],
+			"repeat",
+			executable,
+		);
+		assert.deepEqual([...sql.invocations], ["payment"]);
 	} finally {
 		await Deno.remove(app, { recursive: true });
 	}

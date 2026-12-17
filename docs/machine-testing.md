@@ -247,9 +247,13 @@ after migration. Both are replay identity inputs. Generated witnesses are
 bounded and opaque guards can leave a reported gap. A gap is not proof that an
 arrow is unreachable.
 
-Ordinary row machines start from seeded rows. A target update can identify a
-branch when exactly one declared arrow owns the target. For a composed Cortex
-chart with a single-column primary key, the SQL gate instruments the installed
+Ordinary row machines start from seeded rows. At maximum fuel, the SQL
+tour can settle an invoked effect through its ledger when a single branch
+matches the manifest target. A SQL scenario with an `invoke:done` or
+`invoke:error` event also enables this tour at normal fuel for that machine.
+Guarded outcomes with multiple branches still need authored cases. A target
+update can identify a branch when exactly one declared arrow owns the target. For a composed
+Cortex chart with a single-column primary key, the SQL gate instruments the installed
 trigger after matching its body against the compiler output. The actual trigger
 trace then identifies the branch and row for each status command. The same
 command tour drives PGlite discovery and supplies histories for native replay.

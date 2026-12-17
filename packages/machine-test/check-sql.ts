@@ -329,7 +329,7 @@ export async function checkSqlApp(
 			const emitted: CommandTracing = await emitCortexCommandTracing(app, pronto);
 			tracing = await db.use(d => installCommandTracing(d, emitted));
 		}
-		const effects = full && Object.keys(inputs.effects ?? {}).length
+		const effects = (full || battery.invocations.size > 0) && Object.keys(inputs.effects ?? {}).length
 			? parseManifest(await Deno.readTextFile(resolve(app, ".pronto/airlock/effects.json")))
 			: {};
 		const rowReports = [];
@@ -355,7 +355,7 @@ export async function checkSqlApp(
 					guards.root,
 					options.replay?.version === 1 ? undefined : allowance,
 					!options.replay && full,
-					effects,
+					full || battery.invocations.has(name) ? effects : {},
 					battery,
 				),
 			);

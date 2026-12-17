@@ -1,6 +1,8 @@
 {
   "nodeModulesDir": "auto",
   "imports": {
+    "@hpke/core": "npm:@hpke/core@1.10.1",
+    "@hpke/hybridkem-x-wing": "npm:@hpke/hybridkem-x-wing@0.7.1",
     "@endo/module-source": "npm:@endo/module-source@1.4.0",
     "@e965/xlsx": "npm:@e965/xlsx@0.20.3",
     "@pdfme/pdf-lib": "npm:@pdfme/pdf-lib@6.2.8",

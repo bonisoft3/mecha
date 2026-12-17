@@ -117,6 +117,7 @@ Deno.test({ name: 'edge effects run in the dispatcher Worker and settle in the o
     // database never holds even its ciphertext.
     const published = await (await crud('GET', '/crud/airlock_seal?select=kid,key')).json() as { kid: string; key: JsonWebKey }[]
     assert.equal(published.length, 1)
+    assert.equal(published[0].key.kty, "X-Wing")
     const sealFor = (id: string, pin: string) => seal(published[0].key, pin, sealLabel('effect_row', 'pin', id))
     const written = await crud('POST', '/crud/effect_row', { id: 's1', status: 'pending', pin: await sealFor('s1', '4321') })
     assert.equal(written.status, 201, await written.clone().text())
@@ -126,7 +127,7 @@ Deno.test({ name: 'edge effects run in the dispatcher Worker and settle in the o
     assert.equal(pins.get('s1'), '4321')
     const held = await (await fetch(at('/effect/held'))).json() as { held: string; pins: number }
     assert.equal(held.pins, 0)
-    assert.equal(held.held.includes('4321') || /seal[12]\./.test(held.held), false, held.held)
+    assert.equal(held.held.includes('4321') || /seal[123]\./.test(held.held), false, held.held)
     // A value in the clear is refused at the door, and not repeated.
     const clear = await crud('PATCH', '/crud/effect_row?id=eq.s1', { pin: '4321' })
     assert.equal(clear.status, 400)

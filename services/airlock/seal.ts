@@ -1,26 +1,12 @@
-// A secret field's seal (pronto's #Field.secret), as Kubernetes' Sealed Secrets
-// and libsodium's sealed box seal a value to its one reader: the screen
-// encrypts what its reader typed to the airlock's public key, so only
-// ciphertext crosses the door, crud, the database and its logs, and only the
-// holder of the private key, the airlock, opens it, in memory, just before its
-// handler's call. Both airlocks, the container's and the edge's dispatcher,
-// open with this module; omnishell's data-sync.js seals with the same
-// constants, and seal_test.ts holds the two to one envelope.
-//
-// RSA-OAEP with SHA-256 over a 3072-bit key: the one WebCrypto public-key
-// encryption every browser, Deno and workerd hold without a line of key
-// schedule of our own. Its one block holds 318 bytes, less than a bearer
-// token, so `seal2` is the standard hybrid: a fresh AES-256-GCM key encrypts
-// the value and the RSA block wraps that key. The label binds a sealed value
-// to the table, field and row it was typed for, as the OAEP label of the block
-// and the additional data of the GCM tag, so it opens nowhere else. `seal1`,
-// the value alone in the RSA block under a label of its own, still opens: a
-// page loaded before an upgrade seals with it.
-//
-// The private key is a deployment secret, AIRLOCK_SEAL_KEY: base64 PKCS#8, never
-// in the program or the database. AIRLOCK_SEAL_KEY_PREVIOUS keeps the key a
-// rotation replaced, for as long as a value sealed to it may still wait: the
-// five minutes a sealed value lives. `deno run seal-key.ts` prints a new key.
+// Only the airlock opens a field, immediately before its effect. RSA stays
+// readable for queued seal1/seal2 values and writable while old tabs are live.
+// Pronto's secret-seal.test.ts checks the browser and SQL stash against this module.
+import { Aes256Gcm, CipherSuite, HkdfSha256 } from "@hpke/core";
+import { XWing } from "@hpke/hybridkem-x-wing";
+
+const kem = new XWing();
+const suite = new CipherSuite({ kem, kdf: new HkdfSha256(), aead: new Aes256Gcm() });
+const info = new TextEncoder().encode("pronto-secret/seal3");
 
 export const SEAL_ALGORITHM = { name: "RSA-OAEP", hash: "SHA-256" } as const;
 export const SEAL_BITS = 3072;
@@ -32,10 +18,9 @@ const SEAL1 = /^seal1\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{512})$/;
 /** The ciphertext ends in its 16-byte GCM tag, as WebCrypto returns it: 22
  * characters for an empty value, 21867 for one of SEAL_MAX_BYTES. */
 const SEAL2 = /^seal2\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{512})\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{22,21867})$/;
-/** `seal2.<kid>.<wrapped key>.<iv>.<ciphertext>` or `seal1.<kid>.<ciphertext>`,
- * base64url without padding: the shapes the database's stash admits (pronto's
- * #secretStashSql) and nothing else. */
-export const SEALED = new RegExp(`${SEAL1.source}|${SEAL2.source}`);
+// X-Wing encapsulation is 1120 bytes. HPKE carries its tag in the ciphertext.
+const SEAL3 = /^seal3\.([A-Za-z0-9_-]{16})\.([A-Za-z0-9_-]{1494})\.([A-Za-z0-9_-]{22,21867})$/;
+export const SEALED = new RegExp(`${SEAL1.source}|${SEAL2.source}|${SEAL3.source}`);
 
 export type SealKey = { kid: string; private: CryptoKey; public: JsonWebKey };
 export type SealKeys = { current: SealKey; previous?: SealKey };
@@ -45,18 +30,33 @@ export class SealError extends Error {}
 const b64url = (bytes: Uint8Array) => btoa(String.fromCharCode(...bytes)).replaceAll("+", "-").replaceAll("/", "_").replace(/=+$/, "");
 const unb64 = (text: string): Uint8Array<ArrayBuffer> => Uint8Array.from(atob(text.replaceAll("-", "+").replaceAll("_", "/")), (c) => c.charCodeAt(0));
 
-/** The key's id: the first 96 bits of its public key's SPKI digest. */
+/** First 96 bits of SHA-256 over the raw X-Wing public key or RSA SPKI. */
 export async function sealKid(publicJwk: JsonWebKey): Promise<string> {
+  if (publicJwk.kty === "X-Wing") {
+    const raw = unb64(publicJwk.x ?? "");
+    if (raw.length !== kem.publicKeySize || b64url(raw) !== publicJwk.x) throw new SealError("invalid X-Wing public key");
+    return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", raw))).slice(0, 16);
+  }
   const key = await crypto.subtle.importKey("jwk", publicJwk, SEAL_ALGORITHM, true, ["encrypt"]);
   const spki = new Uint8Array(await crypto.subtle.exportKey("spki", key));
   return b64url(new Uint8Array(await crypto.subtle.digest("SHA-256", spki))).slice(0, 16);
 }
 
-/** One private key, base64 PKCS#8, with the public key it implies. */
-export async function sealKey(pkcs8: string): Promise<SealKey> {
+// Four base64url characters keep the tagged seed decodable by release
+// checks that compare the development key by its bytes.
+export async function sealKey(encoded: string): Promise<SealKey> {
+  const secret = encoded.trim();
+  if (secret.startsWith("sk3_")) {
+    if (!/^sk3_[A-Za-z0-9_-]{43}$/.test(secret)) throw new SealError("invalid X-Wing seed");
+    const seed = unb64(secret.slice(4));
+    if (b64url(seed) !== secret.slice(4)) throw new SealError("noncanonical X-Wing seed");
+    const pair = await kem.generateKeyPairDerand(seed);
+    const pub = { kty: "X-Wing", x: b64url(new Uint8Array(await kem.serializePublicKey(pair.publicKey))) };
+    return { kid: await sealKid(pub), private: pair.privateKey, public: pub };
+  }
   let bytes: Uint8Array<ArrayBuffer>;
   try {
-    bytes = unb64(pkcs8.trim());
+    bytes = unb64(secret);
   } catch {
     throw new SealError("a seal key is base64 PKCS#8");
   }
@@ -121,6 +121,12 @@ function seal2Label(label: Uint8Array<ArrayBuffer>): Uint8Array<ArrayBuffer> {
 export async function seal(publicJwk: JsonWebKey, value: string, label: Uint8Array<ArrayBuffer>): Promise<string> {
   const bytes = new TextEncoder().encode(value);
   if (bytes.length > SEAL_MAX_BYTES) throw new SealError(`a sealed value holds at most ${SEAL_MAX_BYTES} bytes`);
+  if (publicJwk.kty === "X-Wing") {
+    const kid = await sealKid(publicJwk);
+    const recipientPublicKey = await kem.deserializePublicKey(unb64(publicJwk.x!));
+    const { enc, ct } = await suite.seal({ recipientPublicKey, info }, bytes, label);
+    return `seal3.${kid}.${b64url(new Uint8Array(enc))}.${b64url(new Uint8Array(ct))}`;
+  }
   const key = await crypto.subtle.importKey("jwk", publicJwk, SEAL_ALGORITHM, false, ["encrypt"]);
   const content = crypto.getRandomValues(new Uint8Array(32));
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -143,11 +149,19 @@ export async function seal1(publicJwk: JsonWebKey, value: string, label: Uint8Ar
  * value sealed to a key this airlock does not hold, to another row, or
  * tampered with, does not open. */
 export async function openSealed(keys: SealKeys, envelope: string, label: Uint8Array<ArrayBuffer>): Promise<string> {
-  const m = SEAL2.exec(envelope) ?? SEAL1.exec(envelope);
+  const m = SEAL3.exec(envelope) ?? SEAL2.exec(envelope) ?? SEAL1.exec(envelope);
   if (!m) throw new SealError("not a sealed value");
   const key = [keys.current, keys.previous].find((k) => k?.kid === m[1]);
   if (!key) throw new SealError(`sealed to key ${m[1]}, which this airlock does not hold`);
+  if ((m.length === 4) !== (key.public.kty === "X-Wing")) throw new SealError("seal version does not match key");
   try {
+    if (m.length === 4) {
+      const enc = unb64(m[2]);
+      const ct = unb64(m[3]);
+      if (b64url(enc) !== m[2] || b64url(ct) !== m[3]) throw new SealError("noncanonical seal");
+      const plain = await suite.open({ recipientKey: key.private, enc, info }, ct, label);
+      return new TextDecoder("utf-8", { fatal: true }).decode(plain);
+    }
     if (m.length === 3) return new TextDecoder("utf-8", { fatal: true }).decode(await crypto.subtle.decrypt({ name: "RSA-OAEP", label }, key.private, unb64(m[2])));
     const bound = seal2Label(label);
     const block = await crypto.subtle.decrypt({ name: "RSA-OAEP", label: bound }, key.private, unb64(m[2]));
@@ -183,11 +197,11 @@ export async function openFields(keys: SealKeys, table: string, pk: string, fiel
   return unsealable.length > 0 ? { values: {}, missing: { secrets: unsealable, reason: "unsealable" } } : { values };
 }
 
-/** A new private key, base64 PKCS#8: what a release sets AIRLOCK_SEAL_KEY to. */
-export async function generateSealKey(): Promise<string> {
-  const pair = await crypto.subtle.generateKey({ ...SEAL_ALGORITHM, modulusLength: SEAL_BITS, publicExponent: new Uint8Array([1, 0, 1]) }, true, ["encrypt", "decrypt"]);
-  const pkcs8 = new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey));
-  let text = "";
-  for (let i = 0; i < pkcs8.length; i += 0x8000) text += String.fromCharCode(...pkcs8.subarray(i, i + 0x8000));
-  return btoa(text);
+export async function generateSealKey(algorithm: "X-Wing" | "RSA" = "X-Wing"): Promise<string> {
+  if (algorithm === "RSA") {
+    const pair = await crypto.subtle.generateKey({ ...SEAL_ALGORITHM, modulusLength: SEAL_BITS, publicExponent: new Uint8Array([1, 0, 1]) }, true, ["encrypt", "decrypt"]);
+    return btoa(String.fromCharCode(...new Uint8Array(await crypto.subtle.exportKey("pkcs8", pair.privateKey))));
+  }
+  const pair = await kem.generateKeyPair();
+  return `sk3_${b64url(new Uint8Array(await kem.serializePrivateKey(pair.privateKey)))}`;
 }

@@ -324,12 +324,19 @@ by writing the row whose state invokes it, and sees the answer land in that row.
 
 ## Sealed values
 
-A secret field (pronto's `#Field.secret`) is sealed by the page to the airlock's public key
-([seal.ts](seal.ts)): a fresh AES-256-GCM key encrypts the value, at most 16 KiB, and
-RSA-OAEP with SHA-256 over a 3072-bit key wraps that key, both labelled with the table,
-field and row it was typed for, as `seal2.<kid>.<wrapped key>.<iv>.<ciphertext>`; the
-airlock also opens `seal1.<kid>.<ciphertext>`, the value alone in the RSA block. Only that crosses the door,
-crud and the database. The write's first trigger refuses anything else and leaves the
+The page encrypts each secret field (up to 16 KiB of UTF-8) to the public key in
+`airlock_seal`. New keys use HPKE base mode with X-Wing (ML-KEM-768 and X25519),
+HKDF-SHA256 and AES-256-GCM. The wire format is
+`seal3.<kid>.<encapsulation>.<ciphertext>` with unpadded base64url fields.
+The key id is the first 96 bits of SHA-256 over the raw public key. HPKE uses
+`pronto-secret/seal3` as context and authenticates the table, field and row
+through [[seal.ts|sealLabel]]. The X-Wing suite uses draft KEM id `0x647a`.
+The HPKE library keeps the private seed in process memory. Treat memory dumps
+as secrets. Only the RSA path uses a non-extractable WebCrypto key.
+
+A published RSA key still selects `seal2` (RSA-OAEP wrapping AES-256-GCM).
+The airlock also opens legacy `seal1` values with RSA. Only ciphertext crosses
+the door, crud and the database. The write's first trigger refuses anything else and leaves the
 column NULL, and a trigger after the write keeps the sealed value in `airlock.secret`
 under the row's key for five minutes. The airlock brings that table and `airlock_seal` at
 its start ([seal-tables.ts](seal-tables.ts)), so a database that outlived a release needs
@@ -344,7 +351,7 @@ the sink before, and `unknown` when an earlier run may have reached it.
 
 | | |
 |---|---|
-| `AIRLOCK_SEAL_KEY` | Base64 PKCS#8, required where an effect reads a secret field. The airlock publishes its public half in `public.airlock_seal` at start, which every client role reads through crud and none writes. `deno run seal-key.ts` prints a new one. No release makes one: it comes from the release's environment, or the target's secret store, and the airlock does not start without it. The local stack alone falls back to the repository's development key (`dev-seal.key`), and says so with `AIRLOCK_SEAL_DEV=local`; every release refuses the key, and an airlock whose `AIRLOCK_RELEASE` names its release refuses to start where `AIRLOCK_SEAL_DEV` is set too (seal.ts `sealLocal`). |
+| `AIRLOCK_SEAL_KEY` | An `sk3_` seed or legacy RSA PKCS#8 in base64, required where an effect reads a secret field. The airlock publishes its public half in `public.airlock_seal` at start, which every client role reads through crud and none writes. `deno run seal-key.ts` prints a new one. No release makes one: it comes from the release's environment, or the target's secret store, and the airlock does not start without it. The local stack alone falls back to the repository's development key (`dev-seal.key`), and says so with `AIRLOCK_SEAL_DEV=local`; every release refuses the key, and an airlock whose `AIRLOCK_RELEASE` names its release refuses to start where `AIRLOCK_SEAL_DEV` is set too (seal.ts `sealLocal`). |
 | `AIRLOCK_SEAL_KEY_PREVIOUS` | The key a rotation replaced, which still opens what was sealed to it. |
 
 Only ciphertext is stored, so the table is logged: an effect in flight keeps its value
@@ -353,7 +360,18 @@ without the key, which no database or program holds.
 
 ### Rotating the seal key
 
-Set the new key as `AIRLOCK_SEAL_KEY` and the old one as `AIRLOCK_SEAL_KEY_PREVIOUS`, and
+Release Pronto before upgrading Mecha. The Cloudflare publisher loads Mecha's
+`seal.ts` under Pronto's `bundle/deno.json`, which must map both HPKE packages.
+Wrangler resolves the same imports from Airlock's installed dependencies.
+Use the Airlock directory for the commands below.
+
+Keep RSA active while deploying the updated stash triggers, airlock and Omnishell.
+Use `deno run seal-key.ts --rsa` for any rotation during this period. Confirm
+the new browser is live and refresh older clients before publishing X-Wing keys.
+An older tab cannot encrypt to an X-Wing key even if the previous RSA key is held.
+
+Generate a private key with `deno run seal-key.ts` and store it directly in the
+deployment secret store. Set the new key as `AIRLOCK_SEAL_KEY` and the old one as `AIRLOCK_SEAL_KEY_PREVIOUS`, and
 restart the airlock: it publishes the new public half, which a page reads at every seal,
 and what was sealed to the old one still opens. After five minutes nothing
 sealed to the old key is left, and `AIRLOCK_SEAL_KEY_PREVIOUS` is dropped. On gcp the old

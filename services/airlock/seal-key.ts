@@ -1,4 +1,5 @@
-// A new seal key, base64 PKCS#8, on stdout: what a release sets AIRLOCK_SEAL_KEY to (seal.ts).
 import { generateSealKey } from "./seal.ts";
 
-console.log(await generateSealKey());
+// Existing deployments may need to rotate before their last RSA-only page closes.
+if (Deno.args.length > 1 || (Deno.args.length === 1 && Deno.args[0] !== "--rsa")) throw new Error("usage: deno run seal-key.ts [--rsa]");
+console.log(await generateSealKey(Deno.args.length ? "RSA" : "X-Wing"));

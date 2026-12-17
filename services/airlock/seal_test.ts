@@ -12,7 +12,7 @@ Deno.test("a value sealed to the airlock's public key opens with its private key
   for (const other of [sealLabel("payment", "pin", "00000000-0000-0000-0000-000000000002"), sealLabel("payment", "otp", "00000000-0000-0000-0000-000000000001"), sealLabel("refund", "pin", "00000000-0000-0000-0000-000000000001")]) {
     await assertRejects(() => openSealed(keys, sealed, other), SealError, "does not open");
   }
-  // A fresh content key and iv each time: two seals of one PIN differ.
+  // Repeat submissions of the same PIN must be unlinkable by ciphertext.
   assertEquals(sealed === await seal(keys.current.public, "4321", label), false);
 });
 
@@ -35,7 +35,22 @@ Deno.test("what is not a sealed value, or was tampered with, never opens", async
   await assertRejects(() => sealKeys("not a key"), Error);
 });
 
-const SEAL2 = /^seal2\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{512}\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{22,}$/;
+// hpkewg/hpke-pq 11b5b954, test-vectors.json, KEM 0x647a. The id
+// commits to the vector's public key without embedding all 1216 bytes.
+Deno.test("seal3 derives the X-Wing recipient from the HPKE vector seed", async () => {
+  const keys = await sealKeys("sk3_tr-gKZuVXoUiTfLkaPKe6rN3_zuW1EYrOUR6ItMrkb4");
+  assertEquals(keys.current.kid, "rUKz2GaWBes1EnO5");
+});
+
+Deno.test("seal3 rejects a substituted encapsulation, ciphertext or tag", async () => {
+  const keys = await sealKeys(await generateSealKey());
+  const sealed = await seal(keys.current.public, "4321", label);
+  for (const bad of [flipped(sealed, 2, 0), flipped(sealed, 2, 1460), flipped(sealed, 3, 0), flipped(sealed, 3, -4)]) {
+    await assertRejects(() => openSealed(keys, bad, label), SealError);
+  }
+  await assertRejects(() => sealKeys("sk3_abc"), SealError);
+});
+
 /** The envelope with one character of one segment changed, away from a
  * segment's last character, whose low bits base64url may not carry. */
 const flipped = (envelope: string, segment: number, at: number) => {
@@ -52,7 +67,7 @@ Deno.test("a value longer than one RSA block seals and opens, for its row alone"
   const other = sealLabel("payment", "pin", "00000000-0000-0000-0000-000000000002");
   for (const value of ["", "4321", "t".repeat(391), "k".repeat(4096), "ação→🔑".repeat(300)]) {
     const sealed = await seal(keys.current.public, value, label);
-    assertMatch(sealed, SEAL2);
+    assertMatch(sealed, /^seal3\./);
     assertMatch(sealed, SEALED);
     assertEquals(await openSealed(keys, sealed, label), value);
     await assertRejects(() => openSealed(keys, sealed, other), SealError, "does not open");
@@ -66,7 +81,7 @@ Deno.test("a sealed value holds 16 KiB and not a byte more", async () => {
   const sealed = await seal(keys.current.public, most, label);
   assertMatch(sealed, SEALED);
   // The length pronto's stash trigger admits (emit.cue #SecretMaxLength).
-  assertEquals(sealed.length, 22420);
+  assertEquals(sealed.length, 23385);
   assertEquals(await openSealed(keys, sealed, label), most);
   await assertRejects(() => seal(keys.current.public, most + "x", label), SealError, "at most 16384 bytes");
   // The cap counts UTF-8 bytes, not characters.
@@ -77,7 +92,7 @@ Deno.test("a sealed value holds 16 KiB and not a byte more", async () => {
 });
 
 Deno.test("a seal2 value with any part tampered, or parts of another, does not open", async () => {
-  const keys = await sealKeys(await generateSealKey());
+  const keys = await sealKeys(await generateSealKey("RSA"));
   const sealed = await seal(keys.current.public, "t".repeat(391), label);
   const another = await seal(keys.current.public, "t".repeat(391), label);
   const tampered = {
@@ -101,7 +116,7 @@ Deno.test("a seal2 value with any part tampered, or parts of another, does not o
 // the same, a seal1 block would serve as a seal2 wrapped key and a wrapped key
 // would open as a seal1 value, the outer prefix alone deciding which.
 Deno.test("a seal1 block is not a seal2 wrapped key, nor the reverse", async () => {
-  const keys = await sealKeys(await generateSealKey());
+  const keys = await sealKeys(await generateSealKey("RSA"));
   const content = "0123456789abcdef0123456789abcdef";
   const block = (await seal1(keys.current.public, content, label)).split(".")[2];
   const iv = crypto.getRandomValues(new Uint8Array(12));
@@ -120,7 +135,7 @@ Deno.test("a seal1 block is not a seal2 wrapped key, nor the reverse", async () 
 // A page loaded before an upgrade still seals seal1, and its value waits up
 // to five minutes across the upgrade and a rotation.
 Deno.test("a seal1 value still opens, under the current key and the one a rotation replaced", async () => {
-  const old = await generateSealKey();
+  const old = await generateSealKey("RSA");
   const before = await sealKeys(old);
   const sealed = await seal1(before.current.public, "4321", label);
   assertMatch(sealed, /^seal1\.[A-Za-z0-9_-]{16}\.[A-Za-z0-9_-]{512}$/);

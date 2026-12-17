@@ -1,3 +1,4 @@
+import { appPlan } from "./app-plan.ts";
 import { readRootWitnesses } from "./app.ts";
 import { readCorpus } from "./cases.ts";
 import { batterySeed } from "./seed.ts";
@@ -27,9 +28,9 @@ export async function checkApp(
 	const artifacts: Record<string, Artifact> = names.length
 		? JSON.parse(await Deno.readTextFile(`${app}/.pronto/mecha-reducers.json`))
 		: {};
-	const corpus = await readCorpus(app);
+	const battery = await appPlan(app, "reducer", names, await readCorpus(app), [], seed);
 	const reports = [];
-	for (const name of names) {
+	for (const name of battery.machines) {
 		const spec: AppReducer = inputs.reducers[name], artifact = artifacts[name];
 		if (!artifact?.source || !artifact.engine?.sha256) {
 			throw new Error(
@@ -45,8 +46,9 @@ export async function checkApp(
 					roots: roots[name],
 					seed,
 					cases: inputs.reducerCases?.[name],
-					corpus: corpus.filter((entry) =>
-						entry.machine === name && entry.initial.environment === undefined
+					battery,
+					corpus: battery.corpus.filter((entry) =>
+						entry.machine === name
 					),
 				},
 			),
@@ -55,6 +57,7 @@ export async function checkApp(
 	return {
 		version: 1,
 		host: "reducer",
+		...battery.finish(),
 		reports,
 		unsupported: Object.keys(inputs.machines).sort().map((machine) => ({
 			machine,

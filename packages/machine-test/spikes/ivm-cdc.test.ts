@@ -160,7 +160,6 @@ Deno.test("IVM violation history from native WAL survives repair and respects co
 Deno.test("IVM violation history from PGlite notifications survives COW forks and repair", async () => {
 	const factory = await workerdFactory(
 		new URL("../../mecha-pglite/dist/", import.meta.url),
-		{},
 	);
 	const base = await ForkableDatabase.create(
 		{},
@@ -191,7 +190,6 @@ Deno.test("IVM violation history from PGlite notifications survives COW forks an
 Deno.test("IVM end-of-battery checking and per-commit recomputation find the same repaired failures", async () => {
 	const factory = await workerdFactory(
 		new URL("../../mecha-pglite/dist/", import.meta.url),
-		{},
 	);
 	const query = fixture.match(/\$query\$([\s\S]*?)\$query\$/)![1];
 	const commits = 200, measurements = [];

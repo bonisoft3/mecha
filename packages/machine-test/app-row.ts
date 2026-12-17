@@ -1,3 +1,4 @@
+import type { AppPlan } from "./app-plan.ts";
 import { rowBoundaries } from "./row-boundaries.ts";
 import type { BoundaryOptions, BoundaryResult } from "./boundary-pairs.ts";
 import { countEvidenceArrows, countGuardArrows, type GuardRoot } from "./guard-battery.ts";
@@ -10,6 +11,7 @@ import {
 	coverReducer,
 	reducerGraph,
 	replayCoverage,
+	minimizeFailures,
 	runMatchingCorpusCases,
 	type TestCase,
 } from "./cases.ts";
@@ -41,6 +43,14 @@ export type SqlRowCoverage = {
 	}[];
 };
 
+function rowCaseClock(test: TestCase): number {
+	const now = (test.initial.environment as { now?: unknown } | undefined)?.now;
+	if (typeof now !== "number" || !Number.isSafeInteger(now) || now < 0) {
+		throw Error(`replay row case missing valid environment.now for ${test.machine}`);
+	}
+	return now;
+}
+
 export async function coverRow(
 	base: TestDatabase,
 	machine: RowMachine,
@@ -56,6 +66,7 @@ export async function coverRow(
 	budget?: BoundaryOptions,
 	generateRoot = false,
 	effects: NonNullable<Parameters<typeof rowGraph>[1]> = {},
+	battery?: AppPlan,
 ): Promise<SqlRowCoverage> {
 	const activeEffects = Object.fromEntries(Object.values(machine.states ?? {}).flatMap(state => {
 		const src = state.invoke?.src;
@@ -123,7 +134,7 @@ export async function coverRow(
 					return result;
 				}
 				const source = replay && { ...replay, generatedRoot: undefined };
-				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects);
+				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects, battery);
 				report.generatedRoot = replay?.generatedRoot ?? seed ?? "root";
 				for (const root of report.roots) root.origin = "generated";
 				return report;
@@ -163,6 +174,7 @@ export async function coverRow(
 		.map((e) => e.table);
 	const covered = new Set<string>();
 	async function recordRoot(key: Record<string, unknown>, root: RowSession, coverage: Coverage, recorded?: SqlRowCoverage["roots"][number]) {
+		await battery?.root(machine.name, root, code);
 		const guards = await guardRoot?.(machine.name, key, code, root, coverage);
 		if (guards?.length) countGuardArrows(coverage, guards);
 		if (budget && recorded && !recorded.commandBoundaries) throw Error(`${machine.name}: missing command boundary inventory`);
@@ -180,18 +192,7 @@ export async function coverRow(
 			const branch = await base.fork();
 			try {
 				const recordedNows = new Set(
-					[...recorded.coverage.cases, ...(recorded.commandBoundaries ?? []).flatMap(pair => pair.cases ?? [])].map((test) => {
-						const now =
-							(test.initial.environment as { now?: unknown } | undefined)?.now;
-						if (
-							typeof now !== "number" || !Number.isSafeInteger(now) || now < 0
-						) {
-							throw new Error(
-								`replay row case missing valid environment.now for ${machine.name}`,
-							);
-						}
-						return now;
-					}),
+					[...recorded.coverage.cases, ...(recorded.commandBoundaries ?? []).flatMap(pair => pair.cases ?? [])].map(rowCaseClock),
 				);
 				if (recordedNows.size > 1) {
 					throw new Error(
@@ -240,11 +241,18 @@ export async function coverRow(
 		)
 	);
 	const pendingCorpus = [...(corpus ?? [])];
-	const rootLimit = generateRoot ? rows.rows.length : 16;
-	for (const key of rows.rows.slice(0, rootLimit)) {
+	const rootLimit = generateRoot || pendingCorpus.length || battery?.pending(machine.name) ? rows.rows.length : 16;
+	// Each pin owns its held clock. Restoring it keeps the full initial
+	// observation comparable without relaxing replay equality.
+	const clocks: (number | undefined)[] = [...new Set(pendingCorpus.map(rowCaseClock))];
+	if (!clocks.length) clocks.push(undefined);
+	const candidates = rows.rows.slice(0, rootLimit).flatMap(key =>
+		clocks.map(now => ({ key, now }))
+	);
+	for (const { key, now } of candidates) {
 		const branch = await base.fork();
 		try {
-			await branch.use((db) => db.exec(rowClockSql()));
+			await branch.use((db) => db.exec(rowClockSql(now)));
 			if (tables.length) {
 				await branch.use((db) => db.exec(dirtyTrackerSql(tables)));
 			}
@@ -264,6 +272,7 @@ export async function coverRow(
 			const coverage = traced
 				? await coverComposedCommands(root, machine, code, seed)
 				: await coverReducer(graph.spec, root, { code, seed, budget: generateRoot ? Number.MAX_SAFE_INTEGER : undefined });
+			if (battery) await minimizeFailures(root, coverage);
 			await runMatchingCorpusCases(
 				graph.spec,
 				root,
@@ -276,7 +285,7 @@ export async function coverRow(
 		} finally {
 			await branch.close();
 		}
-		if (covered.size === coverable && !pendingCorpus.length) break;
+		if (covered.size === coverable && !pendingCorpus.length && !battery?.pending(machine.name)) break;
 	}
 	for (const _unmatched of pendingCorpus) {
 		result.errors.push(

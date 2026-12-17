@@ -1,3 +1,4 @@
+import { planFrontier } from "./app-plan.ts";
 import {
 	canonicalEqual,
 	type MachineSession,
@@ -7,7 +8,7 @@ import {
 	type TestCase,
 } from "./cases.ts";
 import { batterySeed } from "./seed.ts";
-import { planSolverExecution, type SolverExecutionOptions } from "./solver-execution-planner.ts";
+import type { SolverExecutionOptions } from "./solver-execution-planner.ts";
 export type BoundaryResult = {
 	id: string;
 	fuel: number | null;
@@ -17,6 +18,7 @@ export type BoundaryResult = {
 
 export type BoundaryOptions = {
 	remaining: number;
+	selected?: ReadonlySet<string>;
 	seed: string;
 	executable?: SolverExecutionOptions["executable"];
 };
@@ -30,28 +32,20 @@ export function boundaryBudget(
 	return { fuel: limit, seed };
 }
 
-async function selectBoundaries(
+export function pricePair<C extends PairCandidate>(c: C) {
+	return { ...c, fuel: c.prefix ? 4 * (2 + c.prefix.length) : null };
+}
+
+export async function selectBoundaries(
 	candidates: { id: string; fuel: number | null }[],
 	{ remaining, seed, executable }: BoundaryOptions,
 ) {
 	const eligible = candidates.filter((c) => c.fuel !== null && c.fuel <= remaining);
-	const selected = new Set<string>();
-	if (eligible.length) {
-		const plan = await planSolverExecution({
-			cases: eligible.map((c) => ({
-				id: c.id,
-				steps: [{ key: c.id, fuel: c.fuel! }],
-				covers: [c.id],
-				checkFuel: 0,
-			})),
-			obligations: eligible.map((c) => ({ id: c.id, weight: 1 })),
-			resources: { openFuel: 0, checkpointFuel: 0, checkpointSize: 0, storageBudget: 0 },
-			workers: 1,
-		}, { seed, executable, generatedFuelBudget: remaining });
-		if (plan.status !== "sat") throw Error(`boundary selection: ${plan.status}`);
-		for (const id of plan.cases) selected.add(id);
-	}
-	return selected;
+	if (!eligible.length) return new Set<string>();
+	const plan = await planFrontier(eligible.map(c => ({
+		id: c.id, fuel: c.fuel!, origin: "generated", optional: true,
+	})), seed, remaining, executable);
+	return new Set(plan.cases.filter(c => c.selected).map(c => c.id));
 }
 
 export type PairCandidate = {
@@ -77,10 +71,10 @@ export async function runBoundaryPairs<C extends PairCandidate>(
 	) => Promise<Outcome> = (_candidate, session, _reached, stimulus) => session.step(stimulus),
 ): Promise<BoundaryResult[]> {
 	// Discovery and replay each open one session per neighbor and deliver its complete route.
-	const priced = candidates.map((c) => ({ ...c, fuel: c.prefix ? 4 * (2 + c.prefix.length) : null }));
+	const priced = candidates.map(pricePair);
 	const selected = source
 		? new Set(source.filter((entry) => entry.status === "ran").map((entry) => entry.id))
-		: await selectBoundaries(priced, options);
+		: options.selected ?? await selectBoundaries(priced, options);
 	const report: BoundaryResult[] = [];
 	for (const candidate of priced) {
 		const { id, prefix, fuel } = candidate;

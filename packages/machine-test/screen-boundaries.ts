@@ -1,6 +1,6 @@
 import { resolve } from "node:path";
 import { pathToFileURL } from "node:url";
-import { type BoundaryResult, type PairSession, runBoundaryPairs } from "./boundary-pairs.ts";
+import { type BoundaryResult, type PairSession, type PairCandidate, type BoundaryOptions, pricePair, selectBoundaries, runBoundaryPairs } from "./boundary-pairs.ts";
 import { canonicalEqual, type Stimulus, type TestCase } from "./cases.ts";
 import { type GuardEvidence, reachedPrefix } from "./guard-battery.ts";
 
@@ -24,8 +24,9 @@ export async function screenEvents(
 		pathToFileURL(resolve(omnishell, "check-machines.ts")).href
 	);
 	const dir = pathToFileURL(resolve(app) + "/");
-	const options = { remaining: budget.fuel, seed: budget.seed };
+	const options: BoundaryOptions = { remaining: budget.fuel, seed: budget.seed };
 	const pairs: BoundaryResult[] = [];
+	const groups: { control: ScreenControl; candidates: PairCandidate[] }[] = [];
 	for (const control of await boundedScreenEvents(dir) as ScreenControl[]) {
 		const { machine, screen, phases, length } = control;
 		const probe = control.bindable ? await probeGuardScreen(dir, screen) : null;
@@ -53,6 +54,13 @@ export async function screenEvents(
 				payload: { value: "1".repeat(n) },
 			})) as [Stimulus, Stimulus],
 		}));
+		groups.push({ control, candidates });
+	}
+	if (!source) {
+		options.selected = await selectBoundaries(groups.flatMap(g => g.candidates.map(pricePair)), options);
+	}
+	for (const { control, candidates } of groups) {
+		const { machine, screen } = control;
 		const ids = new Set(candidates.map((c) => c.id));
 		const open = (): Promise<PairSession> => openGuardScreen(dir, screen);
 		pairs.push(

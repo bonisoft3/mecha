@@ -1,25 +1,22 @@
+import { installEngines } from "../mecha-edge/src/machines.ts";
+import { applyScripts, recordScripts } from "../pglite-workerd/scripts.ts";
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
 import { workerdFactory } from "./workerd.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { installInvariants } from "./invariants.ts";
-import { installEngines } from "../mecha-edge/src/machines.ts";
-import { replay, unbridge } from "./check-sql.ts";
+import { replay } from "./check-sql.ts";
 
-Deno.test("production pgl_step bindings survive a database fork and failures roll back SQL", async () => {
-	const create = await workerdFactory(
-		new URL("../mecha-pglite/dist/", import.meta.url),
-		{
-			proof: (input) => ({ input }),
-			broken: () => {
-				throw new Error("rule failed");
-			},
-		},
-	);
+Deno.test("pljs functions survive a database fork and failures roll back SQL", async () => {
+	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url));
 	const db = await ForkableDatabase.create({}, create);
 	try {
 		await db.use((d) =>
 			d.exec(
-				`CREATE FUNCTION step(name text, input jsonb) RETURNS jsonb LANGUAGE c STRICT AS '$libdir/pgl_step', 'pgl_step';
+				`CREATE EXTENSION plv8;
+      CREATE FUNCTION step(name text, input jsonb) RETURNS jsonb LANGUAGE plv8 AS $$
+        if (name === 'broken') throw new Error("rule failed");
+        return {input};
+      $$;
       CREATE TABLE changes (id integer PRIMARY KEY);`,
 			)
 		);
@@ -58,7 +55,7 @@ Deno.test("production pgl_step bindings survive a database fork and failures rol
 // statement outside a container fence stopped the run before
 // installInvariants, so no gate ran an app's declared invariants.
 Deno.test("an unfenced plv8 migration installs and its invariant gates on workerd PGlite", async () => {
-	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url), {});
+	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url));
 	const db = await ForkableDatabase.create({}, create);
 	try {
 		await db.use(async (d) => {
@@ -87,64 +84,10 @@ Deno.test("an unfenced plv8 migration installs and its invariant gates on worker
 	}
 });
 
-// A guard that calls a database function reached none on PGlite, where plv8's
-// engine is fenced out, and the proof counted the arrow as an execution failure.
-Deno.test("a database function answers under its plv8 name, apart from a machine of the same name", async () => {
-	const create = await workerdFactory(
-		new URL("../mecha-pglite/dist/", import.meta.url),
-		{ permits: () => ({ from: "machine" }) },
-		{ permits: (input) => ({ from: "function", input }) },
-	);
-	const db = await ForkableDatabase.create({}, create);
-	try {
-		await db.use(async (d) => {
-			await d.exec("CREATE SCHEMA pronto_functions");
-			await installEngines(d, {}, ["permits"]);
-		});
-		assertEquals(
-			(await db.use((d) =>
-				d.query("SELECT pronto_functions.permits($1) AS answer", ['{"actor":1}'])
-			)).rows,
-			[{ answer: { from: "function", input: { actor: 1 } } }],
-		);
-	} finally {
-		await db.close();
-	}
-});
-
-// golaberto's 20261126_z_engine_ses shipped its engines outside the fence:
-// replayed, a machine's plv8 engine of that day replaced the bridge, which the
-// proof then kept, so it checked an obsolete reducer.
-Deno.test("a released plv8 engine gives way to the bridge in place, a hand-written plv8 function stays", async () => {
-	const create = await workerdFactory(
-		new URL("../mecha-pglite/dist/", import.meta.url),
-		{ m: () => ({ from: "declared" }) },
-		{},
-	);
-	const db = await ForkableDatabase.create({}, create);
-	try {
-		await db.use(async (d) => {
-			await d.exec(`
-				CREATE EXTENSION plv8;
-				CREATE SCHEMA hybrid_m;
-				CREATE OR REPLACE FUNCTION hybrid_m.engine(input jsonb) RETURNS jsonb LANGUAGE plv8 AS $$ return { from: 'released' } $$;
-				CREATE FUNCTION hybrid_m.helper() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;
-				CREATE VIEW hybrid_m.answer AS SELECT hybrid_m.engine('{}') AS answer;
-			`);
-			await installEngines(d, { m: {} });
-			await unbridge(d, ["m"], []);
-			assertEquals((await d.query("SELECT answer FROM hybrid_m.answer")).rows, [{ answer: { from: "declared" } }]);
-			assertEquals((await d.query("SELECT hybrid_m.helper() AS one")).rows, [{ one: 1 }]);
-		});
-	} finally {
-		await db.close();
-	}
-});
-
 // The cluster creates plv8 in a step fenced to its tier, which the replay
 // drops; a migration that creates it itself, IF NOT EXISTS or not, still runs.
 Deno.test("the replay creates plv8 for a migration that writes it without creating it, and only then", async () => {
-	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url), {});
+	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url));
 	for (const sql of [
 		"CREATE FUNCTION one() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;",
 		"CREATE EXTENSION plv8; CREATE FUNCTION one() RETURNS int LANGUAGE plv8 AS $$ return 1 $$;",
@@ -158,5 +101,34 @@ Deno.test("the replay creates plv8 for a migration that writes it without creati
 		} finally {
 			await db.close();
 		}
+	}
+});
+
+Deno.test("an interrupted edge upgrade cannot leave a historical engine stamped current", async () => {
+	const create = await workerdFactory(new URL("../mecha-pglite/dist/", import.meta.url));
+	const db = await create({});
+	try {
+		await db.exec(`CREATE SCHEMA hybrid_deal;
+			COMMENT ON SCHEMA hybrid_deal IS 'v1';
+			CREATE FUNCTION hybrid_deal.engine(input jsonb) RETURNS jsonb LANGUAGE sql STRICT AS $$ SELECT input $$;
+			CREATE VIEW held AS SELECT hybrid_deal.engine('{}') AS result;`);
+		const engine = (value: number) =>
+			`CREATE OR REPLACE FUNCTION hybrid_deal.engine(input jsonb) RETURNS jsonb LANGUAGE plv8 AS $mecha$ return { value: ${value} }; $mecha$;`;
+		const release = { deal: { protocol: "v1", sql: engine(2) } };
+		const read = async () => (await db.query("SELECT * FROM held")).rows;
+		await installEngines(db, release);
+		assertEquals(await read(), [{ result: { value: 2 } }]);
+		await recordScripts(db, []);
+		const sql = `-- tier: container
+${engine(1)}
+CREATE PUBLICATION ignored FOR ALL TABLES;
+-- tier: any`;
+		await applyScripts(db, [{ name: "001", sql }], () => {});
+		assertEquals(await read(), [{ result: { value: 1 } }]);
+		assertEquals((await db.query("SELECT * FROM pg_publication")).rows, []);
+		await installEngines(db, release);
+		assertEquals(await read(), [{ result: { value: 2 } }]);
+	} finally {
+		await db.close();
 	}
 });

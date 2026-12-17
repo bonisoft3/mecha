@@ -87,20 +87,13 @@ renderer and experiments are described in [[../../../../plugins/omnishell/docs/n
 
 ## Machines
 
-An app's machines (pronto's mecha machines,
-emitted by pronto's `mecha-reducer.ts`) step in the object. Their migration
-declares each `hybrid_<name>.step` over a `hybrid_<name>.engine` it leaves to
-the tier: PostgreSQL's is plv8, inside the migration's `-- tier: container`
-fence; the object's is `pgl_step`, [mecha's PGlite build](../mecha-pglite/README.md)'s
-host import, which calls the step installed under `globalThis.__pgliteStep`
-([`machines.ts`](src/machines.ts)). `edgeObject` takes the machines by name,
-each an `execute` over the same rules and runtime PostgreSQL would run, which
-pronto's `edge.ts` renders into the release as `src/machines.js`; the first
-boot over a data directory creates `public.pgl_step` and each machine's engine
-over it. A step's failure crosses back as a value `pgl_step` raises, so the
-command's transaction aborts as it would under plv8, and a step that spends its
-fuel is one such failure. Every step evaluates fresh rules and charges initialization
-and the final fuel check, as plv8 does.
+Reducers and database functions run inside [[../mecha-pglite/README|Mecha PGlite]]
+using the same pljs bodies as PostgreSQL. The release carries the SQL for
+each engine in `src/machines.js` and `src/functions.js`. On boot,
+[[src/machines.ts]] checks each reducer's protocol before installing any
+changes. Replacing a function in place preserves dependent triggers and
+views. A failure, including fuel exhaustion, aborts the calling transaction.
+Only flag evaluation uses the host callback.
 
 ## Drains
 

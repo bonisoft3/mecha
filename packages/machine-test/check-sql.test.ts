@@ -1,3 +1,4 @@
+import { coverRow } from "./app-row.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
@@ -188,6 +189,26 @@ Deno.test("maximum fuel builds a reproducible root through foreign keys and SQL 
 		}
 		assertEquals(keys[0], keys[1]);
 		assertEquals(await db.use(async d => (await d.query("SELECT * FROM job")).rows), []);
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("pinned rows restore each recorded clock before comparing the root", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`CREATE TABLE job(id integer PRIMARY KEY, status text);
+			INSERT INTO job VALUES (1, 'done')`));
+		const machine = { name: "Job", entity: "job", field: "status", initial: "done", states: { done: { type: "final" } } };
+		const job = { table: "job", fields: [{ name: "id", pk: true }, { name: "status" }] };
+		const pins = [1000, 2000].map((now): TestCase => ({
+			version: 1, machine: "Job", code: "previous", steps: [],
+			initial: { phase: "done", state: '{"id": 1, "status": "done"}', timers: [], environment: { now, role: "service" } },
+		}));
+		const report = await coverRow(db, machine, { job }, "current", undefined, "fixture", true, pins);
+		assertEquals(report.errors, []);
+		assertEquals(report.roots.flatMap(r => r.coverage.failures), []);
+		assertEquals(report.roots.flatMap(r => r.coverage.cases.map(c => c.initial)), pins.map(c => c.initial));
 	} finally {
 		await db.close();
 	}

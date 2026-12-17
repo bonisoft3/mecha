@@ -24,7 +24,7 @@ import type { StorageFormat } from '../../pglite-workerd/src/storage-block.ts'
 import { createEdgeCluster, type EdgeCluster, type EdgeClusterConfig } from './cluster.ts'
 import { type Clock, createClock, hasSchedules, serviceCrud } from './clock.ts'
 import type { Drain } from '../../mecha-browser/drains.ts'
-import { type EdgeFunctions, type EdgeMachines, installEngines, installHostStep } from './machines.ts'
+import { type EdgeFunctions, type EdgeMachines, installEngines, installFlagHost, installFlags } from './machines.ts'
 import { createEdgeAirlock, die, type EdgeAirlock, type EdgeEffectDeclarations } from './airlock.ts'
 import { SealedValues } from './sealed.ts'
 import { keyedEffectRoutes, type EdgeBridges, type ClaimedRun, type DispatchedRun, type RunAnswer } from './dispatch.ts'
@@ -129,8 +129,7 @@ const earliest = (...times: (number | null)[]): number | null => {
 
 export function edgeObject({ assets, tables, schema, admission, accountsOnly, admin, recovery, storageFormat, machines = {}, functions = {}, flags, effects = {}, bridges = {}, config, clock: clockMode = 'ticker', drains = [], hatches = [], compute }: EdgeOptions) {
   if (compute?.physicalSnapshots && !compute.reader) throw new Error('physical snapshots require an immutable reader owner')
-  // pgl_step reaches the step through the isolate: one set of machines per Worker.
-  installHostStep(machines, functions, flagHost())
+  if (flags) installFlagHost(flagHost())
   const hasAirlock = Object.keys(effects).length > 0
   // The tables whose writes carry a secret field (pronto's #Field.secret), by
   // the fields and the key a sealed value is bound by.
@@ -188,7 +187,8 @@ export function edgeObject({ assets, tables, schema, admission, accountsOnly, ad
         if (admin?.flags && hasStore && (await db.query<{ pending: boolean }>('SELECT EXISTS(SELECT FROM pronto_flags.pending_events) AS pending')).rows[0].pending) {
           this.#flagAuditAt = Date.now() + 30_000
         }
-        await installEngines(db, machines, Object.keys(functions), !!hasStore)
+        await installEngines(db, machines, functions)
+        if (hasStore) await installFlags(db)
         const ticks = clockMode === 'ticker' && await hasSchedules(db)
         const env = (name: string) => {
           const v = (this.env as unknown as Record<string, unknown>)[name]
@@ -804,7 +804,7 @@ export function edgeObject({ assets, tables, schema, admission, accountsOnly, ad
               try {
                 if (flags) {
                   await db.exec(flags.store)
-                  await installEngines(db, {}, [], true)
+                  await installFlags(db)
                 }
                 await this.#seedFlags(db, req.headers.get('x-pronto-flag-release'))
                 await db.exec('COMMIT')
@@ -814,6 +814,7 @@ export function edgeObject({ assets, tables, schema, admission, accountsOnly, ad
                 throw error
               }
             })
+            if (names.length) await installEngines(db, machines, functions, true)
             if (names.length || flags || hasStore) await db.exec('CHECKPOINT')
             return names
           } catch (error) {

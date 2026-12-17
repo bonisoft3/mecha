@@ -1,3 +1,4 @@
+import { hostCatalog } from "./host-machine-battery.ts";
 import { machineCaseOutcomes } from "./machine-report.ts";
 import assert from "node:assert/strict";
 import {
@@ -349,4 +350,12 @@ Deno.test("adapter factory failure is recorded against its first scheduled case"
 		);
 		return true;
 	});
+});
+
+Deno.test("host exploration includes machines without authored cases unless a case is selected", () => {
+	const other = { ...machine, id: "other" };
+	const catalog = hostCatalog([machine, other], []);
+	assert.deepEqual(catalog.machines, [machine, other]);
+	assert(catalog.cases.some((test) => test.machine === other.id));
+	assert.deepEqual(hostCatalog([machine, other], [authored], authored.id).machines, [machine]);
 });

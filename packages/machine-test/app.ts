@@ -1,9 +1,12 @@
+import type { AppPlan } from "./app-plan.ts";
 import {
 	type Coverage,
 	coverReducer,
 	type EventCases,
 	type Reducer,
+	replay,
 	reducerGraph,
+	minimizeFailures,
 	runMatchingCorpusCases,
 	type TestCase,
 	witnesses,
@@ -62,6 +65,8 @@ export async function coverAppReducer(
 	artifact: Artifact,
 	execute: Execute,
 	options: {
+		battery?: AppPlan;
+		allRoots?: boolean;
 		roots?: RootWitness[];
 		budget?: number;
 		seed?: string;
@@ -118,6 +123,7 @@ export async function coverAppReducer(
 			continue;
 		}
 		try {
+			await options.battery?.root(spec.name, root, artifact.engine.sha256);
 			const coverage = await coverReducer(spec, root, {
 				code: artifact.engine.sha256,
 				actors: witness.seats,
@@ -125,13 +131,24 @@ export async function coverAppReducer(
 				seed: options.seed,
 				cases: options.cases,
 			});
+			if (options.battery) await minimizeFailures(root, coverage);
 			await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, artifact.engine.sha256);
+			if (options.battery) {
+				for (const test of coverage.cases) {
+					const session = await root.fork();
+					try {
+						await replay(test, session, { machine: spec.name, code: artifact.engine.sha256 });
+					} finally {
+						await session.close();
+					}
+				}
+			}
 			result.roots.push({ witness, coverage });
 			for (const id of coverage.covered) covered.add(id);
 		} finally {
 			await root.close();
 		}
-		if (covered.size === declared.length && !pendingCorpus.length) break;
+		if (!options.allRoots && !options.battery?.pending(spec.name) && covered.size === declared.length && !pendingCorpus.length) break;
 	}
 	for (const _unmatched of pendingCorpus) {
 		result.errors.push(

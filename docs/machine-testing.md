@@ -6,6 +6,67 @@ obligations, host, isolation, planning cost, and evidence. Generated transition
 coverage and an authored business oracle are separate obligations: traversing an
 arrow never proves the oracle.
 
+## Pronto app tests
+
+Run `./saytw setup` once, then `BATTERY_SEED=42 ./saytw test`. The emitted
+checks use pinned native Z3. Keep generated checks first when adding an
+app-specific command to a check. The first command slot in `mechaCoverage`
+belongs to Pronto. Use the [[../../../plugins/pronto/docs/automatic-verification#gate-permissions|Deno gate launcher]]
+for additional suites so the same scratch and network rules apply.
+
+1. Let the declarations supply tours, guards and boundary pairs. State a
+   property that must hold across histories once, as an invariant.
+2. For a business outcome the declarations cannot predict, add a named case
+   to `tests/machine-scenarios.json`. The runner uses the first matching
+   reachable root and runs the steps on a fresh fork or mount. A missing
+   root or a failed expectation fails the check.
+3. Use a standalone test for behavior the hosts cannot observe. Optionally
+   classify it in the [[../../../plugins/pronto/docs/automatic-verification#test-paths|test inventory]].
+
+For example, the reducer case in [[../../../apps/snapcards/tests/machine-scenarios.json]]
+uses this format.
+
+```json
+[
+  {
+    "id": "finish-deck",
+    "host": "reducer",
+    "machine": "deck_press",
+    "given": { "phase": "active" },
+    "steps": [{
+      "input": { "kind": "event", "event": "finish_deck", "payload": {} },
+      "expect": { "kind": "accepted", "observation": { "phase": "completed" } }
+    }]
+  }
+]
+```
+
+`given` matches observation fields. Each `expect` requires `kind` (accepted or
+rejected) and can check any outcome fields. Objects match recursively by
+the supplied keys. Arrays and scalar values match exactly. SQL row state
+is JSON text. `host` is `reducer`, `sql` (including Cortex commands), or
+`screen`. A screen target specifies a route name, region selector, and field.
+Set `control` to true to select the enclosing machine from a control. Screens
+take DOM event inputs. Reducer and SQL sessions also accept timer inputs.
+
+Planning proceeds separately per host. A tour is an indivisible discovery
+job because its next event depends on the previous response. The first plan
+requires tours, declared guards, authored scenarios and corpus entries. Its
+costs count one unit per tour, two per guard and one plus the number of inputs
+per concrete history. Subsequent plans buy boundary pairs from the generated
+allowance. Screen controls share one candidate pool. SQL roots spend from
+one remaining allowance as discovery reaches them. A zero allowance keeps
+mandatory work. The local SQL host also uses Z3 to select histories from
+reducer discovery and records their indices in `coverage.replayPlan`.
+
+Saved scenario evidence contains a concrete `TestCase`. To retain one as a
+regression, add it to `tests/mecha-corpus.json` with `pinCorpus`. Screen
+pins include their mount target. SQL row pins restore the recorded clock.
+For a reproducible discovery exception, the report keeps the original trace
+and a minimized prefix for the first example of each error per root. Review
+the expected result after the fix before pinning it. Checks never rewrite
+the app's test inputs.
+
 ## Generated reducer and SQL cases
 
 `postman.ts` derives bounded directed tours from a chart. Under the run's seed
@@ -22,15 +83,13 @@ the metered SES runner. `check-sql.ts` applies generated migrations and pgroll
 scripts, executes commands as `app_user`, and delivers timers through
 `machine_timer_tick`.
 
-PGlite needs Mecha's `pgl_step` bridge to call reducers from PostgreSQL
-triggers; stock npm PGlite cannot do that. `workerdFactory` also runs
-`loadIncrementalViews` so restored COW snapshots load `pg_ivm` before any write.
-The replay drops what a migration fences to the container tier, the engines of
-the app's database functions among them. A database function the app declares
-(`.pronto/functions.json`) is installed over the same bridge, as the edge tier
-installs it, so a guard or a trigger that calls one runs its module, and the
-bridge replaces a plv8 engine a migration released outside the fence. Any other
-plv8 function outside the fence runs on mecha-pglite's pljs. pgroll
+Mecha PGlite and PostgreSQL both run lifecycle predicates, reducers and
+database functions in pljs under the SQL language name `plv8`. The local
+host preserves generated engine definitions inside historical container
+fences while excluding publication and replica settings. Both hosts apply
+the release's `engines.sql` over the migrated schemas and verify the stored
+bodies against the reducer manifest before seeding. `workerdFactory` loads
+`pg_ivm` on restored snapshots before writes. pgroll
 runs on neither host, so both start from an empty `pgroll.migrations`.
 By default on `pglite-sql`, `check-sql.ts`
 seeds reducer coverage from the in-process JS reducer (`coverFromCases`) when no
@@ -290,7 +349,7 @@ and applies the generated fuel allowance. A host supplies its adapter to
 `executeMachineSchedule`. `reportHostMachines` derives case outcomes from the
 execution receipt. For a Cortex catalog, `planCases` in `case-planning.ts`
 takes costed step keys, required traces, and named oracles. The caller owns
-the mapping from application commands to deterministic step keys and costs.
+the domain assertions. `cortex-planning.ts` maps SQL, effect and bounded provider steps to deterministic keys and costs.
 
 The native planner emits SMT-LIB directly with one joint optimization formulation.
 Z3 returns named decisions and totals; the independent schedule evaluator
@@ -363,13 +422,14 @@ From the repository root. The SQL check fetches the pinned
 `<app>/.pronto/development` on first use, which needs Docker:
 
 ```sh
+export MECHA_Z3_EXECUTABLE="$(mise which z3 --tool github:Z3Prover/z3@z3-4.15.4)"
 deno run --config libraries/mecha/packages/machine-test/deno.json \
-  --allow-read --allow-env --allow-write=.pronto/development \
+  --allow-read --allow-env --allow-run="$MECHA_Z3_EXECUTABLE" --allow-write=.pronto/development \
   libraries/mecha/packages/machine-test/check.ts \
   <app> plugins/omnishell .pronto/development/mecha-coverage.json
 
 deno run --config libraries/mecha/packages/machine-test/deno.json \
-  --allow-read --allow-env --allow-run=docker,cue \
+  --allow-read --allow-env --allow-run=docker,cue,"$MECHA_Z3_EXECUTABLE" \
   --allow-write=.pronto/development,<app>/.pronto/development \
   libraries/mecha/packages/machine-test/check-sql.ts \
   <app> plugins/pronto plugins/omnishell .pronto/development/mecha-sql-coverage.json

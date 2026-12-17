@@ -11,7 +11,7 @@ Deno.test('an engine is refused over a schema built under another protocol, befo
   try {
     await db.exec(`CREATE SCHEMA hybrid_deal; COMMENT ON SCHEMA hybrid_deal IS 'Hybrid deal protocol 1; no public canonical-state access'`)
     await assert.rejects(
-      () => installEngines(db, { deal: { protocol: 'Hybrid deal protocol 2; no public canonical-state access' } }),
+      () => installEngines(db, { deal: { sql: 'SELECT 1', protocol: 'Hybrid deal protocol 2; no public canonical-state access' } }),
       (error: Error) => error instanceof ProtocolMismatch && /hybrid_deal holds instances of another protocol/.test(error.message),
     )
     const functions = await db.query<{ n: number }>(`SELECT count(*)::int AS n FROM pg_proc WHERE proname IN ('pgl_step', 'engine')`)

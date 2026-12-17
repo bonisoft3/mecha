@@ -1,14 +1,8 @@
-import { hostStep } from "../mecha-edge/src/machines.ts";
+import { mechaPglite } from "../mecha-pglite/fetch.ts";
 import { loadIncrementalViews } from "../incremental-views/runtime.ts";
 import type { DatabaseFactory } from "./snapshot.ts";
 
-// Use the production host import, including its SQL error unwinding. Stock
-// PGlite cannot run a Mecha reducer inside a trigger's transaction.
-export async function workerdFactory(
-	directory: URL,
-	machines: Record<string, (input: unknown) => unknown>,
-	functions: Record<string, (input: unknown) => unknown> = {},
-): Promise<DatabaseFactory> {
+export async function workerdFactory(directory: URL): Promise<DatabaseFactory> {
 	const { PGlite } = await import(new URL("index.js", directory).href);
 	const [pgliteWasmModule, initdbWasmModule, data, icu] = await Promise.all([
 		Deno.readFile(new URL("pglite.wasm", directory)).then((bytes) =>
@@ -29,13 +23,13 @@ export async function workerdFactory(
 			icuDataDir: new Blob([icu]),
 			initialMemory: 16 * 1024 * 1024,
 		});
-		const steps = (table: Record<string, (input: unknown) => unknown>) =>
-			Object.fromEntries(
-				Object.entries(table).map(([name, execute]) => [name, { execute }]),
-			);
-		db.Module.pglStep = hostStep(steps(machines), steps(functions));
 		await db.exec("SET TIME ZONE 'UTC'");
 		await loadIncrementalViews(db);
 		return db;
 	};
+}
+
+export async function edgeDatabase(options: Parameters<DatabaseFactory>[0] = {}) {
+	const create = await workerdFactory(await mechaPglite(".pronto/development", true));
+	return create(options);
 }

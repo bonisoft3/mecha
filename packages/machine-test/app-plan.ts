@@ -1,0 +1,255 @@
+import {
+	planSolverExecution,
+	type SolverExecutionOptions,
+} from "./solver-execution-planner.ts";
+import { batterySeed } from "./seed.ts";
+import {
+	canonicalEqual,
+	corpusHost,
+	type MachineSession,
+	type Observation,
+	type Outcome,
+	replay,
+	type ScreenTarget as Screen,
+	type Stimulus,
+	type TestCase,
+} from "./cases.ts";
+
+type Work = {
+	id: string;
+	fuel: number;
+	origin: "generated" | "authored" | "corpus";
+	optional?: boolean;
+};
+
+// The next frontier depends on observations from this one. Independent forks
+// cannot share a prefix, even when their input bytes happen to agree.
+export async function planFrontier(
+	work: Work[],
+	seed: string,
+	allowance = 0,
+	executable?: SolverExecutionOptions["executable"],
+) {
+	const requiredCases = work.filter((t) => !t.optional).map((t) => t.id);
+	if (work.some((t) => t.optional && t.origin !== "generated")) {
+		throw Error("only generated work may be optional");
+	}
+	if (new Set(work.map((t) => t.id)).size !== work.length) {
+		throw Error("duplicate battery case");
+	}
+	const limit = work.reduce((n, t) => n + (t.optional ? t.fuel : 0), 0);
+	const plan = await planSolverExecution({
+		cases: work.map((t) => ({
+			id: t.id,
+			steps: [{ key: t.id, fuel: t.fuel }],
+			covers: [t.id],
+			checkFuel: 0,
+		})),
+		obligations: work.map((t) => ({ id: t.id, weight: 1 })),
+		resources: {
+			openFuel: 0,
+			checkpointFuel: 0,
+			checkpointSize: 0,
+			storageBudget: 0,
+		},
+		workers: 1,
+		requiredCases,
+	}, { seed, executable, generatedFuelBudget: Math.min(limit, allowance) });
+	if (plan.status !== "sat") throw Error(`battery planning: ${plan.status}`);
+	const selected = new Set(plan.cases);
+	return {
+		seed,
+		solver: plan.solver.version,
+		budget: plan.budget,
+		cases: work.map((t) => ({ ...t, selected: selected.has(t.id) })),
+	};
+}
+
+export type Scenario = {
+	id: string;
+	host: "reducer" | "sql" | "screen";
+	machine: string;
+	screen?: Screen;
+	given: Partial<Observation>;
+	steps: {
+		input: Stimulus;
+		expect: Partial<Outcome> & { kind: Outcome["kind"] };
+	}[];
+};
+const named = (v: unknown) => typeof v === "string" && v.trim().length > 0;
+const object = (v: unknown): v is Record<string, unknown> =>
+	!!v && typeof v === "object" && !Array.isArray(v);
+export async function readScenarios(app: string): Promise<Scenario[]> {
+	const file = app + "/tests/machine-scenarios.json";
+	let data: string;
+	try {
+		data = await Deno.readTextFile(file);
+	} catch (error) {
+		if (error instanceof Deno.errors.NotFound) return [];
+		throw error;
+	}
+	const tests: Scenario[] = JSON.parse(data);
+	if (!Array.isArray(tests)) throw Error(file + ": expected an array");
+	const ids = new Set<string>();
+	for (const t of tests) {
+		if (
+			!named(t?.id) || ids.has(t.id) || !named(t.machine) ||
+			!["reducer", "sql", "screen"].includes(t.host) ||
+			(t.host === "screen"
+				? !named(t.screen?.name) || !named(t.screen?.region) ||
+					!named(t.screen?.field)
+				: t.screen !== undefined) ||
+			!object(t.given) || !Object.keys(t.given).length ||
+			!Array.isArray(t.steps) || !t.steps.length ||
+			t.steps.some((s) =>
+				!named(s?.input?.event) || !["event", "timer"].includes(s.input.kind) ||
+				(s.input.kind === "event" && !("payload" in s.input)) ||
+				(t.host === "screen" && s.input.kind !== "event") ||
+				!["accepted", "rejected"].includes(s.expect?.kind)
+			)
+		) throw Error(file + ": invalid or duplicate scenario " + t?.id);
+		ids.add(t.id);
+	}
+	return tests;
+}
+
+function matches(value: unknown, expected: unknown): boolean {
+	return object(expected)
+		? object(value) &&
+			Object.entries(expected).every(([k, v]) =>
+				Object.hasOwn(value, k) && matches(value[k], v)
+			)
+		: canonicalEqual(value, expected);
+}
+
+type Session = Pick<MachineSession, "observe" | "step" | "close"> & {
+	code?: string;
+};
+export async function exerciseScenario(
+	t: Scenario,
+	session: Session,
+	code: string,
+): Promise<TestCase> {
+	try {
+		const initial = await session.observe();
+		if (!matches(initial, t.given)) {
+			throw Error(t.id + ": initial observation differs");
+		}
+		const result: TestCase = {
+			version: 1,
+			machine: t.machine,
+			...(t.screen && { screen: t.screen }),
+			code: session.code ?? code,
+			initial,
+			steps: [],
+		};
+		for (const [i, { input, expect }] of t.steps.entries()) {
+			const outcome = await session.step(input);
+			if (!matches(outcome, expect)) {
+				throw Error(
+					`${t.id} step ${i + 1}: expected ${
+						JSON.stringify(expect)
+					}, observed ${JSON.stringify(outcome)}`,
+				);
+			}
+			result.steps.push({ stimulus: input, outcome });
+		}
+		return result;
+	} finally {
+		await session.close();
+	}
+}
+
+export async function appPlan<G extends { id: string }>(
+	app: string,
+	host: Scenario["host"],
+	machines: string[],
+	corpus: TestCase[],
+	guards: G[],
+	seed = batterySeed().seed,
+	executable?: SolverExecutionOptions["executable"],
+) {
+	const scenarios = (await readScenarios(app)).filter((t) => t.host === host);
+	const pins = corpus.filter((t) => corpusHost(t) === host);
+	for (const t of [...pins, ...scenarios]) {
+		if (host !== "screen" && !machines.includes(t.machine)) {
+			throw Error(`unknown ${host} machine ${t.machine}`);
+		}
+	}
+	const work: Work[] = [
+		...machines.map((machine) => ({
+			id: "tour:" + machine,
+			origin: "generated" as const,
+			fuel: 1,
+		})),
+		...guards.map((g) => ({
+			id: "guard:" + g.id,
+			origin: "authored" as const,
+			fuel: 2,
+		})),
+		...pins.map((t, i) => ({
+			id: "corpus:" + i,
+			origin: "corpus" as const,
+			fuel: 1 + t.steps.length,
+		})),
+		...scenarios.map((t) => ({
+			id: "scenario:" + t.id,
+			origin: "authored" as const,
+			fuel: 1 + t.steps.length,
+		})),
+	];
+	const plan = work.length
+		? await planFrontier(work, seed, 0, executable)
+		: { seed, cases: [] };
+	const selected = new Set(
+		plan.cases.filter((t) => t.selected).map((t) => t.id),
+	);
+	const pending = new Map(
+		scenarios.filter((t) => selected.has("scenario:" + t.id)).map(
+			(t) => [t.id, t],
+		),
+	);
+	const evidence: Record<string, TestCase> = Object.create(null);
+	const selectedPins = pins.filter((_, i) => selected.has("corpus:" + i));
+	return {
+		plan,
+		machines: machines.filter((name) => selected.has("tour:" + name)),
+		corpus: selectedPins,
+		guards: guards.filter((g) => selected.has("guard:" + g.id)),
+		pending: (machine: string) =>
+			[...pending.values()].some((t) => t.machine === machine),
+		async root(machine: string, root: MachineSession, code: string) {
+			for (const t of pending.values()) {
+				if (t.machine !== machine || !matches(await root.observe(), t.given)) {
+					continue;
+				}
+				evidence[t.id] = await exerciseScenario(t, await root.fork(), code);
+				pending.delete(t.id);
+			}
+		},
+		async screens(open: (screen: Screen) => Promise<Session>) {
+			for (const test of selectedPins) {
+				const session = await open(test.screen!);
+				try {
+					await replay(test, session, test);
+				} finally {
+					await session.close();
+				}
+			}
+			for (const t of pending.values()) {
+				evidence[t.id] = await exerciseScenario(t, await open(t.screen!), "");
+				pending.delete(t.id);
+			}
+		},
+		finish() {
+			if (pending.size) {
+				throw Error(
+					"no matching root for mandatory scenarios: " +
+						[...pending.keys()].join(", "),
+				);
+			}
+			return { plan, scenarios: evidence };
+		},
+	};
+}
+export type AppPlan = Awaited<ReturnType<typeof appPlan>>;

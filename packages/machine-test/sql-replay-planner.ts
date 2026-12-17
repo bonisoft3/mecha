@@ -1,6 +1,7 @@
 import {
 	arrowId,
 	canonicalEqual,
+	corpusHost,
 	corpusKey,
 	type EventCases,
 	type ReplayPlanner,
@@ -22,7 +23,7 @@ export function verifySqlReplayCorpus(
 	const pins = new Map<string, TestCase>();
 	const machines = new Set<string>();
 	for (const pin of corpus) {
-		if (pin.initial.environment === undefined) continue;
+		if (corpusHost(pin) !== "sql") continue;
 		if (pin.version !== 1) {
 			throw Error(`unsupported corpus version ${pin.version}`);
 		}

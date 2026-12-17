@@ -7,7 +7,6 @@ import { canonical } from "./engine.mjs";
 
 const factory = await workerdFactory(
 	new URL("../../../mecha-pglite/dist/", import.meta.url),
-	{},
 );
 const db = await ForkableDatabase.create(
 	{},

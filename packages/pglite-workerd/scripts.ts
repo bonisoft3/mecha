@@ -13,7 +13,7 @@
 // ledger. A directory without the ledger predates both: nothing says what it
 // holds, so it is refused, and a reset loads one that carries it.
 import type { PGlite } from '@electric-sql/pglite'
-import { browserTier } from '../mecha-browser/fence.ts'
+import { pljsTier } from '../mecha-browser/fence.ts'
 
 /** A script by name; `sql` is null for a pgroll migration whose operations
  * only pgroll runs, which a ledger can hold but a directory here cannot apply. */
@@ -167,7 +167,7 @@ export async function applyScripts(db: PGlite, scripts: Script[], log: (line: st
   await beforeApply?.()
   const applied: string[] = []
   for (const script of pending) {
-    await db.exec(browserTier(script.sql))
+    await db.exec(pljsTier(script.sql))
     await record(db, script)
     log(`applied ${script.name}`)
     applied.push(script.name)

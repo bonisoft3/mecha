@@ -1,3 +1,4 @@
+import { appPlan, type AppPlan } from "./app-plan.ts";
 import { parseManifest } from "../../services/airlock/reentry.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
 import { appGuards } from "./app-guards.ts";
@@ -7,14 +8,13 @@ import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { installCommandTracing, type CommandTracing } from "./composed-commands.ts";
 import { sqlReplayPlanner, verifySqlReplayCorpus } from "./sql-replay-planner.ts";
 import { canonicalEqual, type Coverage, readCorpus } from "./cases.ts";
-import { engineBridge, functionBridge, installEngines } from "../mecha-edge/src/machines.ts";
 import { readRootWitnesses } from "./app.ts";
 import { batterySeed } from "./seed.ts";
 import { coverRow, type SqlRowCoverage } from "./app-row.ts";
 import { parseReportJson, reportJson } from "./history.ts";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
-import { browserTier } from "../mecha-browser/fence.ts";
+import { pljsTier } from "../mecha-browser/fence.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
@@ -24,6 +24,7 @@ import type { AppReducer, Artifact, RootWitness } from "./app.ts";
 
 export type SqlAppReport = {
 	version: number;
+	battery?: ReturnType<AppPlan["finish"]>;
 	guardBoundaries?: GuardEvidence[];
 	integerBudget?: { fuel: number; seed: string };
 	host: string;
@@ -57,28 +58,6 @@ export function checkReplayEvidence(source: CoverageSummary, replay: CoverageSum
 		}
 		const observed = replay.roots[i];
 		if (observed) compare(`root ${i}`, root.coverage.covered, observed.coverage.covered);
-	}
-}
-
-/** Replace, in place, the plv8 definitions standing where the proof installs
- * its bridge: a migration released before the emitter fenced its engines
- * carries the engine of its day, and the proof checks the one the app declares
- * now. Runs after installEngines, which skips a signature already held. */
-export async function unbridge(
-	d: Parameters<typeof installEngines>[0],
-	machines: string[],
-	functions: string[],
-): Promise<void> {
-	const bridges = [
-		...machines.map((name) => [`hybrid_${name}.engine(jsonb)`, engineBridge(name)]),
-		...functions.map((name) => [`pronto_functions.${name}(jsonb)`, functionBridge(name)]),
-	];
-	for (const [signature, bridge] of bridges) {
-		const { rows } = await d.query(
-			"SELECT 1 FROM pg_proc p JOIN pg_language l ON l.oid = p.prolang WHERE p.oid = to_regprocedure($1) AND l.lanname = 'plv8'",
-			[signature],
-		);
-		if (rows.length) await d.exec(`CREATE OR REPLACE ${bridge}`);
 	}
 }
 
@@ -129,23 +108,6 @@ export async function checkSqlApp(
 			);
 		}
 	}
-	// The app's database functions, which a guard or a trigger may call: plv8
-	// runs them natively, and PGlite reaches the same modules through its host.
-	const functions: Record<string, (input: unknown) => unknown> = {};
-	if (!options.native) {
-		let declared: Record<string, { source: string; fuel: number }> = {};
-		try {
-			declared = JSON.parse(await Deno.readTextFile(`${app}/.pronto/functions.json`));
-		} catch (error) {
-			if (!(error instanceof Deno.errors.NotFound)) throw error;
-		}
-		const { functionExecutor } = await import(
-			pathToFileURL(resolve(omnishell, "test/function-local.ts")).href
-		);
-		for (const [name, { source, fuel }] of Object.entries(declared)) {
-			functions[name] = await functionExecutor(source, fuel);
-		}
-	}
 	const { releaseScripts, clusterSteps } = await import(
 		pathToFileURL(resolve(pronto, "bundle/edge-scripts.ts")).href
 	);
@@ -172,7 +134,6 @@ export async function checkSqlApp(
 	);
 
 	let db: TestDatabase,
-		pglite: ForkableDatabase | undefined,
 		close: () => Promise<void>;
 	if (options.native) {
 		// The cluster's own server, where the check runs beside it: a container
@@ -185,11 +146,8 @@ export async function checkSqlApp(
 	} else {
 		const factory = await workerdFactory(
 			await mechaPglite(`${app}/.pronto/development`, options.offline),
-			machines,
-			functions,
 		);
-		pglite = await ForkableDatabase.create({}, factory);
-		db = pglite;
+		db = await ForkableDatabase.create({}, factory);
 		close = () => db.close();
 	}
 	try {
@@ -205,95 +163,62 @@ export async function checkSqlApp(
 				throw new Error(`migration ${script.name} cannot run on PGlite`);
 			}
 			await db.use((d) =>
-				options.native ? d.exec(script.sql) : replay(d, browserTier(script.sql))
+				options.native ? d.exec(script.sql) : replay(d, pljsTier(script.sql))
 			);
-			// Some later migrations invoke the reducer; install its bridge as soon
-			// as that migration has created its schema.
-			const presentNames: string[] = [];
-			for (const name of names) {
-				const present = await db.use((d) =>
-					d.query("SELECT 1 FROM pg_namespace WHERE nspname=$1", [
-						`hybrid_${name}`,
-					])
-				);
-				if (present.rows.length) {
-					presentNames.push(name);
-				}
-			}
-			// The coverage check installs over the schemas the migrations built and
-			// states no protocol: the engine it checks is the migration's own.
-			if (pglite) {
-				const held = await db.use((d) =>
-					d.query("SELECT 1 FROM pg_namespace WHERE nspname='pronto_functions'")
-				);
-				const bridged = held.rows.length ? Object.keys(functions) : [];
-				await pglite.use(async (d) => {
-					await installEngines(
-						d,
-						Object.fromEntries(presentNames.map((name) => [name, {}])),
-						bridged,
-					);
-					await unbridge(d, presentNames, bridged);
-				});
+		}
+		// Reapply current code over historical migrations on both hosts.
+		const emitted = `${app}/.pronto/database/pgroll/engines.sql`;
+		let emittedSql: string | undefined;
+		try {
+			emittedSql = await Deno.readTextFile(emitted);
+		} catch (error) {
+			if (!(error instanceof Deno.errors.NotFound) || names.length > 0) {
+				throw error;
 			}
 		}
-		// Both hosts execute the emitted reducer against the migrated protocol.
-		// Native runs the emitted engines.sql as migrate does and verifies the
-		// installed pg_proc bodies match the manifest's digested engine SQL.
-		if (options.native) {
-			const emitted = `${app}/.pronto/database/pgroll/engines.sql`;
-			let emittedSql: string | undefined;
-			try {
-				emittedSql = await Deno.readTextFile(emitted);
-			} catch (error) {
-				if (!(error instanceof Deno.errors.NotFound) || names.length > 0) {
-					throw error;
-				}
+		if (emittedSql !== undefined) {
+			await db.use((d) => replay(d, emittedSql));
+		}
+		for (const name of names) {
+			const engine = artifacts[name].engine;
+			if (!engine.sql) {
+				throw new Error(
+					`missing native engine for ${name}; regenerate the application`,
+				);
 			}
-			if (emittedSql !== undefined) {
-				await db.use((d) => d.exec(emittedSql));
-			}
-			for (const name of names) {
-				const engine = artifacts[name].engine;
-				if (!engine.sql) {
-					throw new Error(
-						`missing native engine for ${name}; regenerate the application`,
-					);
-				}
-				const hash = Array.from(
-					new Uint8Array(
-						await crypto.subtle.digest(
-							"SHA-256",
-							new TextEncoder().encode(engine.sql),
-						),
+			const hash = Array.from(
+				new Uint8Array(
+					await crypto.subtle.digest(
+						"SHA-256",
+						new TextEncoder().encode(engine.sql),
 					),
-					(b) => b.toString(16).padStart(2, "0"),
-				).join("");
-				if (hash !== engine.sha256) {
-					throw new Error(`native engine digest mismatch for ${name}`);
-				}
-				const functions = [...engine.sql.matchAll(
-					/^CREATE OR REPLACE FUNCTION (\w+\.\w+)\(input (text|jsonb)\) RETURNS \2 LANGUAGE (plv8|sql) AS (\$\w+\$)([\s\S]*?)\4;$/gm,
-				)];
-				const schema = `hybrid_${name}`;
-				const signatures = functions.map(([, fn, type, language]) => [fn, type, language]);
-				const wrapper = [schema + ".engine", "jsonb", "sql"];
-				const current = [[schema + ".engine_text", "text", "plv8"], wrapper];
-				const legacy = [[schema + ".engine", "jsonb", "plv8"]];
-				if (!emittedSql?.includes(engine.sql) ||
-					!canonicalEqual(signatures, current) && !canonicalEqual(signatures, legacy)) {
-					throw new Error(`emitted engines.sql does not match manifest engine for ${name}; regenerate the application`);
-				}
-				for (const [, fn, type, , , body] of functions) {
-					const installed = await db.use((d) =>
-						d.query<{ prosrc: string }>(
-							"SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure($1)",
-							[fn + "(" + type + ")"],
-						)
-					);
-					if (installed.rows[0]?.prosrc !== body) {
-						throw new Error(`installed native engine for ${name} diverges from manifest digest`);
-					}
+				),
+				(b) => b.toString(16).padStart(2, "0"),
+			).join("");
+			if (hash !== engine.sha256) {
+				throw new Error(`native engine digest mismatch for ${name}`);
+			}
+			const functions = [...engine.sql.matchAll(
+				/^CREATE OR REPLACE FUNCTION (\w+\.\w+)\(input (text|jsonb)\) RETURNS \2 LANGUAGE (plv8|sql) AS (\$\w+\$)([\s\S]*?)\4;$/gm,
+			)];
+			const schema = `hybrid_${name}`;
+			const signatures = functions.map(([, fn, type, language]) => [fn, type, language]);
+			const wrapper = [schema + ".engine", "jsonb", "sql"];
+			const current = [[schema + ".engine_text", "text", "plv8"], wrapper];
+			const legacy = [[schema + ".engine", "jsonb", "plv8"]];
+			if (!emittedSql?.includes(engine.sql) ||
+				!canonicalEqual(signatures, current) && !canonicalEqual(signatures, legacy)) {
+				throw new Error(`emitted engines.sql does not match manifest engine for ${name}; regenerate the application`);
+			}
+			for (const [, fn, type, , , body] of functions) {
+				const installed = await db.use((d) =>
+					d.query<{ prosrc: string }>(
+						"SELECT prosrc FROM pg_proc WHERE oid = to_regprocedure($1)",
+						[fn + "(" + type + ")"],
+					)
+				);
+				if (installed.rows[0]?.prosrc !== body) {
+					throw new Error(`installed native engine for ${name} diverges from manifest digest`);
 				}
 			}
 		}
@@ -338,16 +263,19 @@ export async function checkSqlApp(
 				);
 			}
 		}
+		const rows = Object.keys(inputs.machines).sort();
+		const declarations: GuardDeclaration[] = (inputs.guardBoundaries ?? []).filter((g: GuardDeclaration) => !g.screen);
+		const battery = await appPlan(app, "sql", [...names, ...rows], await readCorpus(app), declarations, integerBudget?.seed ?? options.seed);
 		const guards = appGuards(
-			(inputs.guardBoundaries ?? []).filter((g: GuardDeclaration) => !g.screen),
+			battery.guards,
 			pronto,
 			options.replay ? options.replay.guardBoundaries ?? [] : undefined,
 		);
-		const corpus = await readCorpus(app);
+		const corpus = battery.corpus;
 		if (options.native && options.replay) {
 			verifySqlReplayCorpus(corpus, [...options.replay.reports, ...options.replay.rowReports]);
 		}
-		const planReplay = (name: string) => options.native && options.replay
+		const planReplay = (name: string) => !options.native || options.replay
 			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), inputs.reducerCases?.[name])
 			: undefined;
 		const full = integerBudget?.fuel === Number.MAX_SAFE_INTEGER;
@@ -360,7 +288,7 @@ export async function checkSqlApp(
 				{ table?: string; durability?: string }
 			>,
 		).filter((e) => e.durability === "server" && e.table).map((e) => e.table!);
-		for (const name of names) {
+		for (const name of battery.machines.filter(name => names.includes(name))) {
 			const replay = options.replay?.reports.find((r) => r.machine === name);
 			if (options.replay && !replay) {
 				throw new Error(`replay report is missing reducer ${name}`);
@@ -371,6 +299,7 @@ export async function checkSqlApp(
 					inputs.reducers[name] as AppReducer,
 					artifacts[name],
 					{
+						battery,
 						roots: roots[name],
 						cases: inputs.reducerCases?.[name],
 						planReplay: planReplay(name),
@@ -385,7 +314,7 @@ export async function checkSqlApp(
 						seed: options.seed,
 						ephemeralFork,
 						corpus: corpus.filter((entry) =>
-							entry.machine === name && entry.initial.environment !== undefined
+							entry.machine === name
 						),
 						execute: !options.native && !options.replay
 							? (input) => Promise.resolve(machines[name](input))
@@ -404,7 +333,7 @@ export async function checkSqlApp(
 			? parseManifest(await Deno.readTextFile(resolve(app, ".pronto/airlock/effects.json")))
 			: {};
 		const rowReports = [];
-		for (const name of Object.keys(inputs.machines).sort()) {
+		for (const name of battery.machines.filter(name => rows.includes(name))) {
 			const replay = options.replay?.rowReports.find((r) => r.machine === name);
 			if (options.replay && !replay) {
 				throw new Error(`replay report is missing row machine ${name}`);
@@ -419,7 +348,7 @@ export async function checkSqlApp(
 					integerBudget?.seed ?? options.seed,
 					ephemeralFork,
 					corpus.filter((entry) =>
-						entry.machine === name && entry.initial.environment !== undefined
+						entry.machine === name
 					),
 					planReplay(name),
 					tracing.get(name),
@@ -427,6 +356,7 @@ export async function checkSqlApp(
 					options.replay?.version === 1 ? undefined : allowance,
 					!options.replay && full,
 					effects,
+					battery,
 				),
 			);
 		}
@@ -444,9 +374,13 @@ export async function checkSqlApp(
 				}
 			}
 		}
+		if (!options.replay && corpus.length && [...reports, ...rowReports].every(report =>
+			!report.errors.length && report.roots.every(root => !root.coverage.failures.length)
+		)) verifySqlReplayCorpus(corpus, [...reports, ...rowReports]);
 		return {
 			version: options.replay?.version ?? 2,
 			guardBoundaries: guards.finish(),
+			battery: battery.finish(),
 			...(integerBudget && { integerBudget }),
 			host: options.native ? "postgres-sql" : "pglite-sql",
 			databaseCode,

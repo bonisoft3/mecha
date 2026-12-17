@@ -1,3 +1,4 @@
+import type { AppPlan } from "./app-plan.ts";
 import { integerBoundaries, type IntegerBoundary } from "./integer-boundaries.ts";
 import { countEvidenceArrows, countGuardArrows, type GuardRoot } from "./guard-battery.ts";
 import {
@@ -9,6 +10,7 @@ import {
 	coverReducer,
 	reducerGraph,
 	replayCoverage,
+	minimizeFailures,
 	runMatchingCorpusCases,
 	type TestCase,
 	witnesses,
@@ -49,6 +51,7 @@ export async function coverSqlReducer(
 	spec: AppReducer,
 	artifact: Artifact,
 	options: {
+		battery?: AppPlan;
 		roots?: RootWitness[];
 		budget?: number;
 		integerBudget?: { remaining: number; seed: string };
@@ -183,6 +186,7 @@ export async function coverSqlReducer(
 					ephemeralFork: options.ephemeralFork,
 				},
 			);
+			await options.battery?.root(spec.name, root, code);
 			const coverage = mode.kind === "replay"
 				? await replayCoverage(spec, root, mode.cases, {
 					machine: spec.name,
@@ -192,7 +196,7 @@ export async function coverSqlReducer(
 				? await coverFromCases(spec, root, mode.cases, {
 					machine: spec.name,
 					code,
-				}, { minimal: !Object.keys(options.cases ?? {}).length })
+				}, { plan: options.planReplay, minimal: !Object.keys(options.cases ?? {}).length })
 				: await coverReducer(spec, root, {
 					code,
 					actors: members.rows.map((m) => m.seat),
@@ -201,6 +205,7 @@ export async function coverSqlReducer(
 					cases: options.cases,
 				});
 			if (!options.replay) {
+				if (options.battery) await minimizeFailures(root, coverage);
 				await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, code);
 			}
 			const guards = await options.guardRoot?.(spec.name, candidate.instance, code, root, coverage);
@@ -248,6 +253,7 @@ export async function coverSqlReducer(
 		);
 		if (!seeds.rows.length && spec.initialize && options.execute) {
 			const seedReport = await coverAppReducer(spec, artifact, options.execute, {
+				allRoots: !!options.battery?.pending(spec.name) || pendingCorpus.length > 0,
 				roots: options.roots,
 				cases: options.cases,
 				budget: options.budget,
@@ -301,7 +307,7 @@ export async function coverSqlReducer(
 			for (const candidate of candidates) {
 				const ran = await runCandidate(candidate);
 				if (
-					!pendingCorpus.length && (
+					!options.battery?.pending(spec.name) && !pendingCorpus.length && (
 						covered.size === declared.length ||
 						(ran && candidate.origin === "initializer" && !options.roots && options.budget !== Number.MAX_SAFE_INTEGER)
 					)

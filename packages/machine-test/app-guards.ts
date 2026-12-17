@@ -1,8 +1,9 @@
+import { appPlan } from "./app-plan.ts";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import { screenEvents } from "./screen-boundaries.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
-import { canonicalEqual, type Stimulus } from "./cases.ts";
+import { canonicalEqual, readCorpus, type Stimulus } from "./cases.ts";
 import {
 	exerciseGuard,
 	type GuardDeclaration,
@@ -109,18 +110,23 @@ if (import.meta.main) {
 	const [app, pronto, omnishell, output] = Deno.args;
 	if (Deno.args.length !== 4) throw Error("usage: app-guards.ts app pronto omnishell report");
 	const inputs = JSON.parse(await Deno.readTextFile(resolve(app, ".pronto/check-inputs.json")));
-	const declarations = (inputs.guardBoundaries ?? []).filter((g: GuardDeclaration) => g.screen);
+	const budget = boundaryBudget();
+	const guards: GuardDeclaration[] = (inputs.guardBoundaries ?? []).filter((g: GuardDeclaration) => g.screen);
+	const battery = await appPlan(app, "screen", [], await readCorpus(app), guards, budget.seed);
+	const declarations = battery.guards;
+	const { openGuardScreen } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
+	await battery.screens(screen => openGuardScreen(pathToFileURL(resolve(app) + "/"), screen));
 
 	const { reportJson, parseReportJson } = await import("./history.ts");
 	const encoded = reportJson(await screenGuards(app, pronto, omnishell, declarations));
 	const stored = parseReportJson<GuardEvidence[]>(encoded);
 	await screenGuards(app, pronto, omnishell, declarations, stored);
-	const budget = boundaryBudget();
 	const events = await screenEvents(app, omnishell, stored, budget);
 	const generated = reportJson(events);
 	await screenEvents(app, omnishell, stored, budget, parseReportJson(generated));
 	await Deno.mkdir(dirname(resolve(output)), { recursive: true });
 	await Deno.writeTextFile(output, encoded);
+	await Deno.writeTextFile(output.replace(/(\.json)?$/, ".battery.json"), reportJson(battery.finish()));
 	await Deno.writeTextFile(output.replace(/(\.json)?$/, ".events.json"), generated);
 	const ran = events.pairs.filter(pair => pair.status === "ran").length;
 	console.error(`Replayed ${declarations.length} declared guard pairs and ${ran}/${events.pairs.length} automatic event pairs on fresh mounts`);

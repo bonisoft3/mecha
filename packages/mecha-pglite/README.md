@@ -89,8 +89,8 @@ bytes.
 [`modules/`](modules) holds this package's own PostgreSQL modules, placed
 beside contrib's and linked into the backend by `wasm.nu`'s module table, never
 loaded at runtime (workerd compiles no WebAssembly then). `pgl_step` is a
-machine's step as a host import: `pgl_step(name text, input jsonb)` hands the
-host the machine's name and the step's input as JSON text and returns what it
+host import for flag evaluation. `pgl_step(name text, input jsonb)` hands the
+host an operation name and input as JSON text and returns what it
 answers, or raises the message the host answers after `!`, since a throw across
 the import would unwind PostgreSQL's frames without their cleanup. The host
 sets the step as `Module.pglStep` or `globalThis.__pgliteStep`

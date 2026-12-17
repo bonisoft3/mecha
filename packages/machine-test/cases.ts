@@ -81,7 +81,9 @@ export type Outcome = {
 	reads?: InputRead[];
 };
 export type Recorded = { stimulus: Stimulus; outcome: Outcome };
+export type ScreenTarget = { name: string; region: string; field: string; control?: boolean; params?: Record<string, string> };
 export type TestCase = {
+	screen?: ScreenTarget;
 	version: 1;
 	machine: string;
 	code: string;
@@ -111,7 +113,7 @@ export type Coverage = {
 	/** Arrows an authored event case was the first to cover. */
 	authored?: string[];
 	gaps: { arrow: string; reason: string }[];
-	failures: { trace: Recorded[]; stimulus: Stimulus; error: string }[];
+	failures: { trace: Recorded[]; stimulus: Stimulus; error: string; minimized?: Recorded[] }[];
 	cases: TestCase[];
 	attempts: number;
 };
@@ -738,8 +740,18 @@ export function selectReplayCases(
 	return [...selectedIndices].sort((a, b) => a - b).map((i) => cases[i]);
 }
 
-/** Replay previously captured cases against an already-initialized session root
- * without re-running exploratory graph search. */
+async function selectHistories(
+	spec: Reducer,
+	declared: string[],
+	cases: readonly TestCase[],
+	options: { minimal?: boolean; plan?: ReplayPlanner },
+) {
+	const replayPlan = options.plan && cases.length ? await options.plan(declared, cases) : undefined;
+	const selected = replayPlan ? replayPlan.indices.map(i => cases[i])
+		: (options.minimal ?? true) ? selectReplayCases(spec, cases) : cases;
+	return { replayPlan, selected };
+}
+
 export async function replayCoverage(
 	spec: Reducer,
 	root: MachineSession,
@@ -753,12 +765,7 @@ export async function replayCoverage(
 	const replayed: TestCase[] = [];
 	const failures: Coverage["failures"] = [];
 	let attempts = 0;
-	const replayPlan = options.plan && cases.length
-		? await options.plan(declared, cases)
-		: undefined;
-	const selected = replayPlan
-		? replayPlan.indices.map((i) => cases[i])
-		: (options.minimal ?? true) ? selectReplayCases(spec, cases) : cases;
+	const { replayPlan, selected } = await selectHistories(spec, declared, cases, options);
 	if (!selected.length) {
 		await root.observe();
 	}
@@ -817,7 +824,7 @@ export async function coverFromCases(
 	root: MachineSession,
 	cases: readonly TestCase[],
 	identity: { machine: string; code: string },
-	options: { minimal?: boolean } = {},
+	options: { minimal?: boolean; plan?: ReplayPlanner } = {},
 ): Promise<Coverage> {
 	const declared = reducerGraph(spec).arrows.map(arrowId);
 	const declaredSet = new Set(declared);
@@ -908,7 +915,7 @@ export async function coverFromCases(
 	};
 
 	const useMinimal = options.minimal ?? true;
-	const selected = useMinimal ? selectReplayCases(spec, cases) : cases;
+	const { replayPlan, selected } = await selectHistories(spec, declared, cases, options);
 	const runIndices = new Set<number>();
 	if (!selected.length) {
 		await root.observe();
@@ -955,6 +962,7 @@ export async function coverFromCases(
 
 	const sortedCovered = [...covered].sort();
 	return {
+		...(replayPlan && { replayPlan }),
 		declared,
 		covered: sortedCovered,
 		gaps: declared.filter((id) => !covered.has(id)).map((arrow) => ({
@@ -965,6 +973,19 @@ export async function coverFromCases(
 		cases: recordedCases,
 		attempts,
 	};
+}
+
+export async function minimizeFailures(root: MachineSession, coverage: Coverage) {
+	const seen = new Set<string>();
+	for (const failure of coverage.failures) {
+		if (!failure.trace.length || seen.has(failure.error)) continue;
+		seen.add(failure.error);
+		const shrunk = await shrinkFailure(root, failure.trace, failure.stimulus);
+		if (shrunk.error !== "failure did not reproduce" &&
+			(failure.error === shrunk.error || failure.error.endsWith(": " + shrunk.error))) {
+			failure.minimized = shrunk.steps;
+		}
+	}
 }
 
 /** Shrinks a failing step history to the shortest subsequence that still fails with the same error. */
@@ -1020,7 +1041,7 @@ export async function shrinkFailure(
 			}
 		},
 	);
-	await fc.check(prop, { numRuns: 1, examples: [[allIndices]] });
+	await fc.check(prop, { seed: 0, numRuns: 1, examples: [[allIndices]] });
 	return { steps: bestSteps, stimulus: bestStimulus, error: bestError };
 }
 
@@ -1125,9 +1146,16 @@ export async function runMatchingCorpusCases(
 	coverage.gaps = coverage.gaps.filter((gap) => !localCovered.has(gap.arrow));
 }
 
+export function corpusHost(test: TestCase) {
+	if (test.screen) return "screen";
+	const env = test.initial.environment;
+	return env === undefined || (env && typeof env === "object" && Object.hasOwn(env, "viewers")) ? "reducer" : "sql";
+}
+
 export const corpusKey = (testCase: TestCase) =>
 	JSON.stringify([
 		testCase.machine,
+		...(testCase.screen ? [canonicalValue(testCase.screen)] : []),
 		canonicalValue(testCase.initial),
 		testCase.steps.map((s) => canonicalValue(s.stimulus)),
 	]);

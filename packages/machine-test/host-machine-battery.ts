@@ -12,6 +12,7 @@ import {
 import {
 	type CompiledMachineCases,
 	compileMachineCases,
+	enumerateMachineCases,
 	type MachineCase,
 	type MachineExecutionReport,
 	type TestMachine,
@@ -105,4 +106,56 @@ export function reportHostMachines(
 			),
 		],
 	}, machineCaseOutcomes(plan, cases, execution));
+}
+
+export function hostCatalog(
+	machines: TestMachine[],
+	cases: MachineCase[],
+	filter?: string,
+) {
+	const mandatory = cases.filter((test) =>
+		test.selection === "mandatory" && (!filter || test.id === filter)
+	);
+	if (filter && !mandatory.length) {
+		throw Error(`Unknown acceptance CASE_FILTER: ${filter}`);
+	}
+	const active = new Set(mandatory.map((test) => test.machine));
+	const selectedMachines = machines.filter((machine) =>
+		!filter || active.has(machine.id)
+	);
+	const generated = selectedMachines.flatMap((machine) =>
+		enumerateMachineCases(machine, { maxDepth: 6, maxCases: 32 })
+	);
+	return {
+		machines: selectedMachines,
+		cases: [
+			...mandatory,
+			...cases.filter((test) =>
+				test.selection === "budgeted" && (!filter || active.has(test.machine))
+			),
+			...generated,
+		],
+		omittedAuthored: cases.filter((test) =>
+			test.selection === "mandatory" && !mandatory.includes(test)
+		).map(
+			(test) => test.id,
+		),
+		bounds: { maxDepth: 6, maxCasesPerMachine: 32 },
+	};
+}
+
+export function hostGeneratedFuel(value: string | undefined): number {
+	if (value === undefined) return 8;
+	if (
+		!/^(0|[1-9][0-9]*)$/.test(value) || !Number.isSafeInteger(Number(value))
+	) throw Error("Invalid HOST_GENERATED_FUEL");
+	return Number(value);
+}
+
+export function hostWorkers(value: string | undefined): number {
+	if (value === undefined) return 3;
+	if (
+		!/^[1-9][0-9]*$/.test(value) || !Number.isSafeInteger(Number(value))
+	) throw Error("Invalid HOST_WORKERS");
+	return Number(value);
 }

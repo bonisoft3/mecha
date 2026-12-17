@@ -19,6 +19,8 @@ import { ForkableDatabase } from "./snapshot.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
 import { mechaPglite } from "../mecha-pglite/fetch.ts";
+import { type PgRollMigration, pgrollSql, UnrunnableScript } from "../pglite-workerd/scripts.ts";
+import { identifier } from "./sql.ts";
 import { coverSqlReducer, type SqlMachineCoverage } from "./app-sql.ts";
 import type { AppReducer, Artifact, RootWitness } from "./app.ts";
 
@@ -92,6 +94,33 @@ export async function replay(d: { exec(sql: string): Promise<unknown> }, sql: st
 	await d.exec(sql);
 }
 
+// Both proof hosts build an isolated database, never a kept directory. Reproduce
+// the completed column definition, not pgroll's online transition or backfill.
+export function coverageSql(name: string, migration: PgRollMigration): string {
+	const operations = migration.operations.map((op) => {
+		if (!("add_column" in op)) return op;
+		const add = op.add_column as { table: string; column: {
+			name: string; type: string; nullable?: boolean; default?: string;
+			check?: { name: string; constraint: string };
+		} };
+		const column = add?.column;
+		const check = column?.check;
+		if (Object.keys(op).length !== 1 || !add?.table || !column?.name || !column.type ||
+			(column.nullable !== undefined && typeof column.nullable !== "boolean") ||
+			Object.keys(add).some(k => k !== "table" && k !== "column") ||
+			Object.keys(column).some(k => !["name", "type", "nullable", "default", "check"].includes(k)) ||
+			(check && (!check.name || !check.constraint || Object.keys(check).some(k => k !== "name" && k !== "constraint")))) {
+			throw new UnrunnableScript(name, "add_column");
+		}
+		let up = `ALTER TABLE ${identifier(add.table)} ADD COLUMN ${identifier(column.name)} ${column.type}`;
+		if (column.default !== undefined) up += ` DEFAULT ${column.default}`;
+		if (column.nullable !== true) up += " NOT NULL";
+		if (check) up += ` CONSTRAINT ${identifier(check.name)} CHECK (${check.constraint})`;
+		return { sql: { up } };
+	});
+	return pgrollSql(name, { operations });
+}
+
 export async function checkSqlApp(
 	app: string,
 	pronto: string,
@@ -150,7 +179,7 @@ export async function checkSqlApp(
 		pathToFileURL(resolve(pronto, "bundle/edge-scripts.ts")).href
 	);
 	const shell = JSON.parse(await Deno.readTextFile(`${app}/.pronto/shell/index.json`));
-	const pgroll: Record<string, unknown> = {};
+	const pgroll: Record<string, PgRollMigration> = {};
 	const pgrollDir = `${app}/.pronto/database/pgroll`;
 	try {
 		for await (const file of Deno.readDir(pgrollDir)) {
@@ -170,6 +199,9 @@ export async function checkSqlApp(
 		pgroll,
 		await clusterSteps(`${app}/.pronto/cluster.json`),
 	);
+	for (const script of release.scripts) {
+		if (script.sql === null) script.sql = coverageSql(script.name, pgroll[script.name]);
+	}
 
 	let db: TestDatabase,
 		pglite: ForkableDatabase | undefined,
@@ -201,9 +233,6 @@ export async function checkSqlApp(
 			)
 		);
 		for (const script of release.scripts) {
-			if (script.sql === null) {
-				throw new Error(`migration ${script.name} cannot run on PGlite`);
-			}
 			await db.use((d) =>
 				options.native ? d.exec(script.sql) : replay(d, browserTier(script.sql))
 			);

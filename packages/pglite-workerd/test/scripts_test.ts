@@ -51,7 +51,11 @@ Deno.test('a pgroll set becomes scripts of its raw SQL that run, and an operatio
   const db = await PGlite.create()
   try {
     await db.exec(scripts[0].sql!)
-    assert.deepEqual(await tables(db), ['x'])
+    await recordScripts(db, [scripts[0]])
+    await assert.rejects(() => applyScripts(db, scripts), UnrunnableScript)
+    await recordScripts(db, [scripts[1]])
+    assert.deepEqual(await applyScripts(db, scripts), [])
+    assert.deepEqual(await tables(db), ['_pronto_migrations', 'x'])
   } finally {
     await db.close()
   }

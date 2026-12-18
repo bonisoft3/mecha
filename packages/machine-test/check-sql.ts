@@ -15,6 +15,7 @@ import { parseReportJson, reportJson } from "./history.ts";
 import { dirname, resolve } from "node:path";
 import { fileURLToPath, pathToFileURL } from "node:url";
 import { pljsTier } from "../mecha-browser/fence.ts";
+import type { Script } from "../pglite-workerd/scripts.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { installInvariants, type InvariantMap } from "./invariants.ts";
 import { workerdFactory } from "./workerd.ts";
@@ -69,6 +70,26 @@ export async function replay(d: { exec(sql: string): Promise<unknown> }, sql: st
 		await d.exec("CREATE EXTENSION IF NOT EXISTS plv8");
 	}
 	await d.exec(sql);
+}
+
+export async function replayMigrations(db: TestDatabase, app: string, scripts: Script[], native = false) {
+	// The emitted check identifies checked mode even if a former build left provision.sql behind.
+	const checked = scripts.some(({ name, sql }) => name === "001_roles.sql" && sql?.includes("DO $access$"));
+	const provision = checked ? await Deno.readTextFile(`${app}/.pronto/database/provision.sql`) : undefined;
+	if (provision !== undefined) {
+		try {
+			await db.use((d) => d.exec(provision));
+		} catch (error) {
+			// Native forks a database, not a cluster. A duplicate role rolls back the
+			// provisioning batch; let 001_roles.sql verify the existing roles unchanged.
+			if (!native || !(error instanceof Error && "code" in error && error.code === "42710")) throw error;
+		}
+	}
+	for (const { name, sql } of scripts) {
+		if (sql === null) throw new Error(`migration ${name} cannot run on PGlite`);
+		await db.use((d) => native ? d.exec(sql) : replay(d, pljsTier(sql)));
+	}
+	return provision;
 }
 
 export async function checkSqlApp(
@@ -158,14 +179,7 @@ export async function checkSqlApp(
 				"CREATE SCHEMA pgroll; CREATE TABLE pgroll.migrations (schema name NOT NULL, name text NOT NULL)",
 			)
 		);
-		for (const script of release.scripts) {
-			if (script.sql === null) {
-				throw new Error(`migration ${script.name} cannot run on PGlite`);
-			}
-			await db.use((d) =>
-				options.native ? d.exec(script.sql) : replay(d, pljsTier(script.sql))
-			);
-		}
+		const provision = await replayMigrations(db, app, release.scripts, options.native);
 		// Reapply current code over historical migrations on both hosts.
 		const emitted = `${app}/.pronto/database/pgroll/engines.sql`;
 		let emittedSql: string | undefined;
@@ -236,6 +250,7 @@ export async function checkSqlApp(
 			new TextEncoder().encode(
 				JSON.stringify({
 					scripts: release.scripts,
+					provision,
 					fixture,
 					...(Object.keys(invariants).length ? { invariants } : {}),
 				}),

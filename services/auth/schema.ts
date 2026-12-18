@@ -25,7 +25,8 @@ export type AuthTable =
   | "admin_enrollment"
   | "recovery_code"
   | "pending_recovery"
-  | "security_event";
+  | "security_event"
+  | "guest_admission";
 
 export const AUTH_TABLES: AuthTable[] = [
   "webauthn_credential",
@@ -38,6 +39,7 @@ export const AUTH_TABLES: AuthTable[] = [
   "recovery_code",
   "pending_recovery",
   "security_event",
+  "guest_admission",
 ];
 
 // Only tables that existed in public before mecha_auth keep a compatibility view.
@@ -118,6 +120,12 @@ const columns: Record<AuthTable, string> = {
     completed_at timestamptz,
     expired_at timestamptz,
     created_at timestamptz not null default now()`,
+  // A guest minted under admission (admissionGuests): when, and when
+  // admit_session first admitted it; one never admitted is swept.
+  guest_admission: `
+    user_id uuid primary key references public.app_user(id) on delete cascade,
+    minted_at timestamptz not null default now(),
+    admitted_at timestamptz`,
   security_event: `
     id text primary key,
     user_id uuid not null references public.app_user(id) on delete cascade,

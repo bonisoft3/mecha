@@ -559,6 +559,9 @@ const ELECTRIC_URL = Deno.env.get("ELECTRIC_URL");
 export type AuthHandlerOptions = {
   accountsOnly?: boolean;
   admission?: boolean;
+  admissionGuests?: boolean;
+  guestMintsPerMinute?: number;
+  guestTtlSeconds?: number;
   passkeys?: Passkeys;
   eventsUrl?: string;
   admin?: AdminPolicy;
@@ -593,6 +596,9 @@ export function coreFor(opts: AuthHandlerOptions) {
   return authCore({
     accountsOnly: opts.accountsOnly ?? ACCOUNTS_ONLY,
     admission: opts.admission ?? ADMISSION,
+    admissionGuests: opts.admissionGuests ?? ADMISSION_GUESTS,
+    ...(opts.guestMintsPerMinute !== undefined ? { guestMintsPerMinute: opts.guestMintsPerMinute } : {}),
+    ...(opts.guestTtlSeconds !== undefined ? { guestTtlSeconds: opts.guestTtlSeconds } : {}),
     passkeys: opts.passkeys ?? PASSKEYS,
     db: authDb,
     publishFlagEvent: async (event) => {
@@ -616,6 +622,7 @@ export function coreFor(opts: AuthHandlerOptions) {
 }
 
 const ADMISSION = Deno.env.get("AUTH_ADMISSION") === "true";
+const ADMISSION_GUESTS = Deno.env.get("AUTH_ADMISSION_GUESTS") === "true";
 const ACCOUNTS_ONLY = Deno.env.get("AUTH_ACCOUNTS_ONLY") === "true";
 const core = coreFor({});
 export const { links, tickets, issueUserToken } = core;

@@ -2933,6 +2933,146 @@ Deno.test({
   },
 });
 
+// Guests under admission (`admissionGuests`): a client that is no browser
+// mints a guest, which is an account only while admit_session recognises it
+// by its account; renewal and every CRUD or Electric check ask again.
+Deno.test({
+  name: "under admission a guest is refused unless the app opts in, and then is an account only while admit_session recognises it",
+  ...opts,
+  async fn() {
+    await sql`CREATE TABLE IF NOT EXISTS recognised_guest (account uuid primary key, handle text not null)`;
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN e->>'method' = 'guest' AND EXISTS (
+        SELECT 1 FROM public.recognised_guest r WHERE r.account = (e->>'account')::uuid AND r.handle = e->>'handle')`;
+    try {
+      // The default holds: admission refuses a guest at its mint, and makes none.
+      const before = (await sql`SELECT count(*)::int AS n FROM app_user`)[0].n;
+      const plain = createHandler({ admission: true });
+      assertEquals((await plain(post("/auth/guest", { cookie: false, refresh: true }))).status, 403);
+      assertEquals((await sql`SELECT count(*)::int AS n FROM app_user`)[0].n, before);
+
+      const serve = createHandler({ admission: true, admissionGuests: true });
+      const minted = await serve(post("/auth/guest", { cookie: false, refresh: true }));
+      assertEquals(minted.status, 200);
+      assertEquals(minted.headers.getSetCookie(), []);
+      const guest = await minted.json();
+      assertEquals(guest.user.guest, true);
+      assertEquals(guest.admitted, false);
+      const account = (token: string) => serve(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${token}` } }));
+      const refresh = (value: string) => serve(post("/auth/refresh", { refresh_token: value }));
+
+      // Unrecognised: nothing beyond anon, and its renewal is refused without
+      // spending the refresh token.
+      assertEquals((await account(guest.token)).status, 403);
+      assertEquals((await refresh(guest.refresh_token)).status, 403);
+
+      // Recognised by its account and handle: an account, and it renews.
+      await sql`INSERT INTO recognised_guest VALUES (${guest.user.id}, ${guest.user.handle})`;
+      assertEquals((await account(guest.token)).status, 204);
+      const renewed = await refresh(guest.refresh_token);
+      assertEquals(renewed.status, 200);
+      const next = await renewed.json();
+      assertEquals(next.user.guest, true);
+      assertEquals((await account(next.token)).status, 204);
+
+      // No longer recognised: the next request and the next renewal are refused.
+      await sql`DELETE FROM recognised_guest WHERE account = ${guest.user.id}`;
+      assertEquals((await account(next.token)).status, 403);
+      assertEquals((await refresh(next.refresh_token)).status, 403);
+
+      // Another guest's handle does not stand in for its own.
+      const other = await (await serve(post("/auth/guest", { cookie: false }))).json();
+      await sql`INSERT INTO recognised_guest VALUES (${other.user.id}, ${guest.user.handle})`;
+      assertEquals((await account(other.token)).status, 403);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+      await sql`DELETE FROM recognised_guest`;
+    }
+  },
+});
+
+Deno.test({
+  name: "guests under admission are minted at most a few a minute from one address, and those never admitted are swept",
+  ...opts,
+  async fn() {
+    await sql`CREATE TABLE IF NOT EXISTS recognised_guest (account uuid primary key, handle text not null)`;
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN e->>'method' = 'guest' AND EXISTS (SELECT 1 FROM public.recognised_guest r WHERE r.account = (e->>'account')::uuid)`;
+    try {
+      const from = (address: string) => new Request("http://auth:9999/auth/guest", {
+        method: "POST",
+        headers: { "content-type": "application/json", "x-forwarded-for": address },
+        body: JSON.stringify({ cookie: false }),
+      });
+      const limited = createHandler({ admission: true, admissionGuests: true, guestMintsPerMinute: 2 });
+      const statuses = [];
+      for (let i = 0; i < 3; i++) {
+        const r = await limited(from("192.0.2.1"));
+        statuses.push(r.status);
+        await r.body?.cancel();
+      }
+      assertEquals(statuses, [200, 200, 429]);
+      const elsewhere = await limited(from("192.0.2.2"));
+      assertEquals(elsewhere.status, 200);
+      await elsewhere.body?.cancel();
+
+      // A guest past its time is swept by the next mint unless admission
+      // admitted it once.
+      const sweeping = createHandler({ admission: true, admissionGuests: true, guestTtlSeconds: 0 });
+      const stray = await (await sweeping(post("/auth/guest", { cookie: false }))).json();
+      const kept = await (await sweeping(post("/auth/guest", { cookie: false }))).json();
+      await sql`INSERT INTO recognised_guest VALUES (${kept.user.id}, ${kept.user.handle})`;
+      const verify = await sweeping(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${kept.token}` } }));
+      assertEquals(verify.status, 204);
+      await new Promise((r) => setTimeout(r, 20));
+      const third = await sweeping(post("/auth/guest", { cookie: false }));
+      assertEquals(third.status, 200);
+      await third.body?.cancel();
+      const ids = (await sql`SELECT id::text FROM app_user WHERE id IN (${stray.user.id}, ${kept.user.id})`).map((r) => r.id);
+      assertEquals(ids, [kept.user.id]);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+      await sql`DELETE FROM recognised_guest`;
+    }
+  },
+});
+
+// A claim the owner's app handed out, presented at the mint, lets admission
+// recognise the guest at once; the app spends it, so it admits once.
+Deno.test({
+  name: "a guest minted with a claim is shown to admission with it, once, and the app may recognise it then",
+  ...opts,
+  async fn() {
+    await sql`CREATE TABLE IF NOT EXISTS guest_invite (claim text primary key, account uuid)`;
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE plpgsql VOLATILE AS $$
+      BEGIN
+        IF e->>'method' <> 'guest' THEN RETURN false; END IF;
+        IF e ? 'claim' THEN
+          UPDATE public.guest_invite SET account = (e->>'account')::uuid WHERE claim = e->>'claim' AND account IS NULL;
+        END IF;
+        RETURN EXISTS (SELECT 1 FROM public.guest_invite WHERE account = (e->>'account')::uuid);
+      END $$`;
+    try {
+      await sql`INSERT INTO guest_invite (claim) VALUES ('invite-1')`;
+      const serve = createHandler({ admission: true, admissionGuests: true });
+      const mint = (claim?: unknown) => serve(post("/auth/guest", { cookie: false, refresh: true, ...(claim !== undefined ? { claim } : {}) }));
+      const first = await (await mint("invite-1")).json();
+      assertEquals(first.admitted, true);
+      const verify = await serve(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${first.token}` } }));
+      assertEquals(verify.status, 204);
+      const again = await (await mint("invite-1")).json();
+      assertEquals(again.admitted, false);
+      const none = await (await mint()).json();
+      assertEquals(none.admitted, false);
+      assertEquals((await mint(42)).status, 400);
+      assertEquals((await mint("x".repeat(257))).status, 400);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+      await sql`DROP TABLE guest_invite`;
+    }
+  },
+});
+
 Deno.test({
   name: "teardown",
   ...opts,

@@ -114,6 +114,29 @@ export function resolveRecoveryConfig(opts: {
 }
 
 class AdmissionDenied extends Error {}
+
+/** The address a request came from, as the door forwards it. */
+export function clientAddress(req: Request): string {
+  return req.headers.get("cf-connecting-ip") ?? req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() ?? "unknown";
+}
+
+/** At most `limit` events per address in a sliding minute, in this
+ * process's memory (the edge object's, or one auth service's). */
+export function perMinute(limit: number, now: () => number = Date.now) {
+  const seen = new Map<string, number[]>();
+  return (key: string): boolean => {
+    const t = now();
+    if (seen.size > 10_000) seen.clear();
+    const recent = (seen.get(key) ?? []).filter((at) => t - at < 60_000);
+    const ok = recent.length < limit;
+    if (ok) recent.push(t);
+    seen.set(key, recent);
+    return ok;
+  };
+}
+
+export const GUEST_MINTS_PER_MINUTE = 10;
+export const GUEST_TTL_S = 24 * 3600;
 /** A link's removal that would leave the account's passkeys unadmitted. */
 class StrandsPasskeys extends Error {}
 
@@ -126,6 +149,14 @@ const ENROLLED_ONLY = "a passkey here is enrolled from an account's ways in";
 
 export type AuthCoreConfig = {
   admission?: boolean;
+  /** Admission decides guests too (pronto's `admission: {guests: true}`):
+   * a guest is minted for whoever asks, at most `guestMintsPerMinute` from one
+   * address, and is an account wherever `admit_session` admits it by its
+   * account. One never admitted is deleted `guestTtlSeconds` after its mint.
+   * A browser is still given no guest: the terminal's `guests: false` holds. */
+  admissionGuests?: boolean;
+  guestMintsPerMinute?: number;
+  guestTtlSeconds?: number;
   passkeys?: Passkeys;
   accountsOnly?: boolean;
   db: AuthDb;
@@ -249,6 +280,10 @@ async function spend(q: Query, challenge: string, exp: number): Promise<boolean>
 export function authCore(cfg: AuthCoreConfig) {
   const { db, secret } = cfg;
   const accountsOnly = cfg.accountsOnly || cfg.admission;
+  // Guests are admission's to decide only where the app says so.
+  const admittedGuests = cfg.admission === true && cfg.admissionGuests === true;
+  const guestMints = perMinute(cfg.guestMintsPerMinute ?? GUEST_MINTS_PER_MINUTE);
+  const guestTtl = cfg.guestTtlSeconds ?? GUEST_TTL_S;
   const sign = (claims: Row) => signJwt(secret, claims);
   const recoveryEnabled = cfg.recovery !== undefined;
   const recoveryCodesEnabled = recoveryEnabled && cfg.recovery!.codes !== false;
@@ -481,8 +516,26 @@ export function authCore(cfg: AuthCoreConfig) {
    * recovery code proves an account, not an identity elsewhere, so its
    * evidence names the account and the providers linked to it, which an app
    * admitting a provider's identity admits it by. */
-  async function admitted(user: string | null, proof: Proof, query: Query = db.query): Promise<boolean> {
-    if (accountsOnly && proof.acr === GUEST_ACR) return false;
+  async function admitted(user: string | null, proof: Proof, query: Query = db.query, claim?: string): Promise<boolean> {
+    if (accountsOnly && proof.acr === GUEST_ACR) {
+      // A guest is admitted by the account it is, which a mint has yet to make.
+      if (!admittedGuests || user === null) return false;
+      const [u] = await query(
+        `select u.handle,
+                not exists (select 1 from mecha_auth.webauthn_credential where user_id = u.id)
+                  and not exists (select 1 from mecha_auth.identity_link where user_id = u.id) as guest
+           from app_user u where u.id = $1::uuid`,
+        [user],
+      );
+      if (!u || u.guest !== true) return false;
+      // A claim the guest presented at its mint (an invitation, a pairing
+      // the owner started) is shown to admission then, and never again.
+      const evidence = { method: "guest", account: user, handle: u.handle, ...(claim !== undefined ? { claim } : {}) };
+      const [row] = await query("SELECT mecha_auth.admit_session($1::text::jsonb) AS admitted", [JSON.stringify(evidence)]);
+      if (row.admitted !== true) return false;
+      await query("update mecha_auth.guest_admission set admitted_at = coalesce(admitted_at, now()) where user_id = $1::uuid", [user]);
+      return true;
+    }
     if (!cfg.admission) return true;
     proof = admissionProof(proof);
     if (!proof.signin) return false;
@@ -508,7 +561,11 @@ export function authCore(cfg: AuthCoreConfig) {
 
   async function accountStatus(claims: Row | null): Promise<401 | 403 | 204> {
     if (!isSession(claims) || claims.iss !== STACK_ISSUER) return 401;
-    if (claims.acr === GUEST_ACR || claims.guest === true || !(await admitted(claims.sub as string, proofOf(claims)))) return 403;
+    const guest = claims.acr === GUEST_ACR || claims.guest === true;
+    if (guest && !admittedGuests) return 403;
+    if (!(await admitted(claims.sub as string, guest ? { ...proofOf(claims), acr: GUEST_ACR } : proofOf(claims)))) return 403;
+    // An admitted guest is an account by its admission alone: it has no way in to count.
+    if (guest) return 204;
     const [row] = await db.query(
       `SELECT EXISTS (SELECT 1 FROM mecha_auth.webauthn_credential WHERE user_id = $1::uuid)
            OR EXISTS (SELECT 1 FROM mecha_auth.identity_link WHERE user_id = $1::uuid) AS registered`, [claims.sub]);
@@ -717,7 +774,7 @@ export function authCore(cfg: AuthCoreConfig) {
   /** The account a way still signs in: its passkey still the account's, its
    * provider's link still there, its used recovery code unrevoked, its guest still a guest. */
   async function still(way: Way, sub: string): Promise<User | null> {
-    if (accountsOnly && way.kind === "guest") return null;
+    if (accountsOnly && way.kind === "guest" && !admittedGuests) return null;
     if (way.kind === "provider") return await providerStands(way, sub);
     return await db.tx(async (q) => {
       if (way.kind === "passkey") {
@@ -1887,6 +1944,7 @@ export function authCore(cfg: AuthCoreConfig) {
 
   async function guest(req: Request): Promise<Response> {
     const proof = guestProof(now());
+    if (admittedGuests) return await recognisableGuest(req, proof);
     await admit(null, proof);
     // Any origin may mint a guest for its own token; only the door's own is
     // given this browser's cookie (session.ts), and only when it asks: a page
@@ -1910,6 +1968,68 @@ export function authCore(cfg: AuthCoreConfig) {
       }
     }
     return jsonError(500, "could not allocate identity");
+  }
+
+  /** Under `admissionGuests`, a guest for a client that is no browser (a
+   * paired device, a kiosk, a guest an owner invites). A `claim` in the mint's
+   * body (a code the owner's app handed out) is shown to `admit_session` with
+   * the new account, once, so the app can recognise the guest at its mint;
+   * otherwise it is minted unadmitted,
+   * with no cookie, its session and refresh token useless until
+   * `admit_session` admits its account. Mints are limited per address, and
+   * each sweeps the guests never admitted past their time. */
+  async function recognisableGuest(req: Request, proof: Proof): Promise<Response> {
+    if (!guestMints(clientAddress(req))) return jsonError(429, "too many guests from this address");
+    const body = await readBody(req);
+    if (!body) return jsonError(400, "invalid json body");
+    const claim = body.claim;
+    if (claim !== undefined && (typeof claim !== "string" || claim.length === 0 || claim.length > 256)) return jsonError(400, "claim must be a string of at most 256 characters");
+    await sweepGuests();
+    for (let attempt = 0; attempt < 3; attempt++) {
+      const id = crypto.randomUUID();
+      try {
+        const user = await db.tx(async (q) => {
+          const [row] = await q("insert into app_user (id, handle) values ($1::uuid, $2) returning handle", [id, guestHandle(id)]);
+          await q("insert into mecha_auth.guest_admission (user_id) values ($1::uuid)", [id]);
+          return { id, handle: row.handle as string };
+        });
+        const way: Way = { kind: "guest" };
+        const token = await sign(sessionClaims(STACK_ISSUER, user, proof, now() + USER_TOKEN_TTL_S));
+        const refresh = body.refresh === true ? { refresh_token: await issueRefreshToken(user.id, proof, way) } : {};
+        return json(200, { token, ...refresh, user: { ...user, guest: true }, admitted: await admitted(user.id, proof, db.query, claim as string | undefined) });
+      } catch (e) {
+        if (!unique(e)) throw e;
+      }
+    }
+    return jsonError(500, "could not allocate identity");
+  }
+
+  /** Deletes guests minted under `admissionGuests` that admission never
+   * admitted, `guestTtl` after their mint; a few at a time, each alone, so
+   * one an app's rows still hold is skipped rather than failing the mint. */
+  async function sweepGuests(limit = 20): Promise<number> {
+    const stale = await db.query(
+      `select user_id from mecha_auth.guest_admission
+         where admitted_at is null and minted_at < now() - make_interval(secs => $1)
+         order by minted_at limit $2`,
+      [guestTtl, limit],
+    );
+    let swept = 0;
+    for (const { user_id } of stale) {
+      try {
+        await db.tx(async (q) => {
+          if (!(await stillGuest(q, user_id as string))) {
+            await q("delete from mecha_auth.guest_admission where user_id = $1::uuid", [user_id]);
+            return;
+          }
+          await q("delete from app_user where id = $1::uuid", [user_id]);
+        });
+        swept++;
+      } catch (e) {
+        (cfg.log ?? console.error)(`guest sweep: ${user_id} kept: ${e instanceof Error ? e.message : e}`);
+      }
+    }
+    return swept;
   }
 
   /** The session's account called by another name: the handle's name part
@@ -2097,6 +2217,8 @@ export function authCore(cfg: AuthCoreConfig) {
     links,
     tickets,
     accountsOnly,
+    admittedGuests,
+    sweepGuests,
     accountStatus,
     account,
     issueUserToken,

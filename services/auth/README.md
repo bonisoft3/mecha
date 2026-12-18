@@ -227,6 +227,15 @@ in for a token, never replace this browser's session.
   `POST /auth/session/stay {offer}` lets it go. Each names the offer it
   answers, so one tab cannot take or drop the account another tab shows: an
   older offer is answered 409 with the current one, to show instead.
+- Under admission (`AUTH_ADMISSION`) a guest is refused at its mint and makes
+  no account, unless `AUTH_ADMISSION_GUESTS` (pronto's `admission: {guests:
+  true}`) lets admission decide guests too: then `POST /auth/guest` mints one
+  with no cookie, unadmitted, at most ten a minute per address (429), and
+  `admit_session` is asked `{method: "guest", account, handle}` wherever a
+  session is checked or renewed. A `claim` in the mint's body (at most 256
+  characters) is added to that evidence at the mint alone, so an app can
+  recognise the guest by a code it handed out. Each such mint first deletes the guests
+  never admitted a day after theirs (`mecha_auth.guest_admission`).
 - `POST /auth/guest {cookie: false}` mints a guest without the cookie, for a
   page minting ahead of its reader; `POST /auth/session/adopt` with that
   guest's token makes it the device's session, unless the device has one (409)

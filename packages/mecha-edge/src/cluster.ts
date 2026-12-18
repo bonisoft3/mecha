@@ -31,6 +31,8 @@ export interface EdgeClusterConfig {
   armFlagAudit?: () => Promise<void>
   publishFlagEvent?: (event: Row) => Promise<void>
   admission?: boolean
+  /** Admission decides guests too (services/auth/core.ts). */
+  admissionGuests?: boolean
   passkeys?: Passkeys
   accountsOnly?: boolean
   admin?: AdminPolicy
@@ -311,6 +313,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const auth = authCore({
     db: authDb,
     admission: cfg.admission,
+    admissionGuests: cfg.admissionGuests,
     passkeys: cfg.passkeys,
     accountsOnly,
     admin: cfg.admin,
@@ -489,7 +492,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
       await ensureShapes()
       await compute()
       await drains()
-      if (accountsOnly && path === '/auth/guest') return json(403, { error: 'account required' })
+      if (accountsOnly && !auth.admittedGuests && path === '/auth/guest') return json(403, { error: 'account required' })
       const answered = auth.route(req)
       if (answered !== null) return await answered
       if (req.method === 'POST' && path === '/auth/shape') return await shapeToken(req)

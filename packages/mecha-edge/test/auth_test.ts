@@ -1240,3 +1240,67 @@ Deno.test('brokered ways expose manageUrl and sync updated email with CAEP notif
     await db.close()
   }
 })
+
+// Guests under admission on the edge, in parity with the auth service: a
+// client that is no browser mints a guest (no cookie), which reads nothing
+// until admit_session recognises its account, and is refused again the
+// request after it no longer does; mints are limited per address.
+Deno.test({
+  name: 'edge: under admission a recognised guest is an account, an unrecognised one gets nothing, and mints are limited',
+  sanitizeResources: false,
+  sanitizeOps: false,
+  async fn() {
+    const origin = 'https://test.local'
+    const db = await PGlite.create()
+    try {
+      await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+      await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+      await db.exec(`CREATE TABLE recognised_guest (account uuid PRIMARY KEY);
+        CREATE SCHEMA IF NOT EXISTS mecha_auth;
+        CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+          RETURN e->>'method' = 'guest' AND e->>'handle' IS NOT NULL
+            AND EXISTS (SELECT 1 FROM public.recognised_guest r WHERE r.account = (e->>'account')::uuid);`)
+      const plain = await createEdgeCluster({ db, tables: ['note', 'board'], secret: 'edge-auth-secret', origin, rpId: 'test.local', admission: true, log: () => {}, fail: (e) => { throw e } })
+      const refused = await plain.handle(new Request(`${origin}/auth/guest`, { method: 'POST', body: '{}' }))
+      assert.equal(refused.status, 403)
+      await refused.body?.cancel()
+
+      const cluster = await createEdgeCluster({ db, tables: ['note', 'board'], secret: 'edge-auth-secret', origin, rpId: 'test.local', admission: true, admissionGuests: true, log: () => {}, fail: (e) => { throw e } })
+      const mint = (address: string) => cluster.handle(new Request(`${origin}/auth/guest`, {
+        method: 'POST', headers: { 'content-type': 'application/json', 'cf-connecting-ip': address }, body: JSON.stringify({ cookie: false, refresh: true }),
+      }))
+      const minted = await mint('198.51.100.1')
+      assert.equal(minted.status, 200)
+      assert.deepEqual(minted.headers.getSetCookie(), [])
+      const guest = (await minted.json()) as AuthSession & { admitted: boolean }
+      assert.equal(guest.admitted, false)
+      const read = (token: string) => cluster.handle(new Request(`${origin}/crud/board?select=id`, { headers: { authorization: `Bearer ${token}` } }))
+      const before = await read(guest.token)
+      assert.equal(before.status, 403)
+      await before.body?.cancel()
+      await db.query('INSERT INTO recognised_guest VALUES ($1)', [guest.user.id])
+      const after = await read(guest.token)
+      assert.equal(after.status, 200)
+      await after.body?.cancel()
+      const renewed = await cluster.handle(new Request(`${origin}/auth/refresh`, { method: 'POST', headers: { 'content-type': 'application/json' }, body: JSON.stringify({ refresh_token: guest.refresh_token }) }))
+      assert.equal(renewed.status, 200)
+      await renewed.body?.cancel()
+      await db.query('DELETE FROM recognised_guest WHERE account = $1', [guest.user.id])
+      const gone = await read(guest.token)
+      assert.equal(gone.status, 403)
+      await gone.body?.cancel()
+
+      const statuses: number[] = []
+      for (let i = 0; i < 10; i++) {
+        const r = await mint('198.51.100.2')
+        statuses.push(r.status)
+        await r.body?.cancel()
+      }
+      const over = await mint('198.51.100.2')
+      assert.deepEqual([...statuses, over.status], [...Array(10).fill(200), 429])
+      await over.body?.cancel()
+    } finally {
+      await db.close()
+    }
+  },
+})

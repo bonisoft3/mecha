@@ -755,6 +755,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		admin?: {emails: [...string], membership: {table: string, group: string, user: string}, conversions?: bool, flags?: bool}
 		accountsOnly?: true
 		admission?: true
+		// Admission decides guests too: a guest is minted for a client that
+		// is no browser, and is an account where admit_session admits it.
+		admissionGuests?: true
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
@@ -1347,6 +1350,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							}
 							if X.capabilities.accountsOnly != _|_ {AUTH_ACCOUNTS_ONLY: "true"}
 							if X.capabilities.admission != _|_ {AUTH_ADMISSION: "true"}
+							if X.capabilities.admissionGuests != _|_ {AUTH_ADMISSION_GUESTS: "true"}
 							if X.capabilities.recovery != _|_ {
 								AUTH_RECOVERY_DELAY_S:  "\(X.capabilities.recovery.delaySeconds)"
 								AUTH_RECOVERY_CODES:    "\(X.capabilities.recovery.codes)"

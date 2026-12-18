@@ -462,3 +462,36 @@ Deno.test('the browser database honors case and accent insensitive ICU collation
     await db.close()
   }
 })
+
+Deno.test('browser cluster routes POST /electric/v1/live through serveLive', async () => {
+  const db = await PGlite.create()
+  const cluster = await createCluster({ db, sql: [rls, schema], tables: ['flag'], log: console.error, fail: (e) => { throw e } })
+  try {
+    const init = await cluster.handle(new Request('http://cluster.local/electric/v1/shape?table=flag&offset=now'))
+    assert.equal(init.status, 200)
+    const livePromise = cluster.handle(new Request('http://cluster.local/electric/v1/live', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        polls: [{
+          id: 'p1',
+          query: `table=flag&live=true&offset=${init.headers.get('electric-offset')}&handle=${init.headers.get('electric-handle')}`,
+          authorization: '',
+        }],
+      }),
+    }))
+    await new Promise((r) => setTimeout(r, 25))
+    await db.query("INSERT INTO flag (id, featured, n) VALUES ('00000000-0000-4000-8000-000000000002', false, 7)")
+    const res = await livePromise
+    assert.equal(res.status, 200)
+    const { answers } = (await res.json()) as { answers: Array<{ id: string; status: number; body: string }> }
+    assert.equal(answers.length, 1)
+    assert.equal(answers[0].id, 'p1')
+    assert.equal(answers[0].status, 200)
+    const msgs = JSON.parse(answers[0].body) as Array<{ value?: { n: string } }>
+    assert.deepEqual(msgs.filter((m) => m.value).map((m) => m.value!.n), ['7'])
+  } finally {
+    await cluster.stop()
+    await db.close()
+  }
+})

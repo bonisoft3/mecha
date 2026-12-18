@@ -421,3 +421,209 @@ Deno.test('a row inserted and deleted before read-back does not expire a client 
     ])
   } finally { await f.close() }
 })
+
+Deno.test('serveLive batches, dedupes identical (auth, query), answers ready polls immediately, and wakes on insert', async () => {
+  const f = await fixture(['item', 'other'])
+  try {
+    const item0 = await f.serve('offset=now')
+    const other0 = await f.shapes.serve(new Request('http://shape/?table=other&offset=now'), () => Promise.resolve(['public:']))
+
+    // Immediate reply when already ready (item has a change, other does not).
+    await f.write("INSERT INTO item VALUES (1, 10, 'public:')")
+    let resolvedCalls = 0
+    const immediate = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        polls: [
+          { id: 'i1', query: `table=item&live=true&${position(item0)}`, authorization: 'Bearer tok-a' },
+          { id: 'i2', query: `table=item&live=true&${position(item0)}`, authorization: 'Bearer tok-a' },
+          { id: 'o1', query: `table=other&live=true&${position(other0)}`, authorization: 'Bearer tok-a' },
+        ],
+      }),
+    }), async () => {
+      resolvedCalls++
+      return { ok: true, reach: () => Promise.resolve(['public:']) }
+    })
+    assert.equal(immediate.status, 200)
+    assert.equal(immediate.headers.get('cache-control'), 'no-store')
+    assert.equal(resolvedCalls, 2, 'identical (authorization, query) must be resolved once')
+    const immBody = await immediate.json() as { answers: Array<{ id: string; status: number; body: string }> }
+    // Only ready polls (i1, i2) are answered; non-ready other (o1) stays out until ready or timeout.
+    assert.deepEqual(immBody.answers.map((a) => a.id).sort(), ['i1', 'i2'])
+    for (const ans of immBody.answers) {
+      assert.equal(ans.status, 200)
+      const msgs = JSON.parse(ans.body) as Array<{ value?: { id: string; value: string } }>
+      assert.deepEqual(msgs.filter((m) => m.value).map((m) => m.value), [{ id: '1', value: '10', scope_id: 'public:' }])
+    }
+
+    // Wake on insert: wait on item (at new offset) and other; write to other and verify prompt wakeup.
+    const item1 = await f.serve('offset=now')
+    const livePromise = f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      headers: { 'content-type': 'application/json' },
+      body: JSON.stringify({
+        polls: [
+          { id: 'i-wait', query: `table=item&live=true&${position(item1)}`, authorization: '' },
+          { id: 'o-wait', query: `table=other&live=true&${position(other0)}`, authorization: '' },
+        ],
+      }),
+    }), async () => ({ ok: true, reach: () => Promise.resolve(['public:']) }))
+    await new Promise((r) => setTimeout(r, 25))
+    const t0 = Date.now()
+    await f.write("INSERT INTO other VALUES (9, 99, 'public:')")
+    const woken = await livePromise
+    assert.ok(Date.now() - t0 < 2000, 'serveLive should wake promptly on insert')
+    assert.equal(woken.status, 200)
+    const wokenBody = await woken.json() as { answers: Array<{ id: string; status: number; body: string }> }
+    assert.deepEqual(wokenBody.answers.map((a) => a.id), ['o-wait'])
+    const otherMsgs = JSON.parse(wokenBody.answers[0].body) as Array<{ value?: { id: string; value: string } }>
+    assert.deepEqual(otherMsgs.filter((m) => m.value).map((m) => m.value), [{ id: '9', value: '99', scope_id: 'public:' }])
+  } finally { await f.close() }
+})
+
+Deno.test('serveLive validates bodies, propagates refused:true, and aborts with 499', async () => {
+  const f = await fixture()
+  try {
+    const snap = await f.serve('offset=now')
+    const resolveOk = async () => ({ ok: true as const, reach: () => Promise.resolve(['public:']) })
+
+    const badJson = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: '{not json',
+    }), resolveOk)
+    assert.equal(badJson.status, 400)
+
+    const emptyPolls = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: JSON.stringify({ polls: [] }),
+    }), resolveOk)
+    assert.equal(emptyPolls.status, 400)
+
+    const badPoll = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: JSON.stringify({ polls: [{ id: 'p1', query: 'table=item&offset=-1', authorization: '' }] }),
+    }), resolveOk)
+    assert.equal(badPoll.status, 200)
+    const badPollBody = await badPoll.json() as { answers: Array<{ id: string; status: number }> }
+    assert.equal(badPollBody.answers[0].status, 400)
+
+    // 413 oversized body (> 4 MiB)
+    const big = new Uint8Array(4 * 1024 * 1024 + 1)
+    const tooBig = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: big,
+    }), resolveOk)
+    assert.equal(tooBig.status, 413)
+
+    // Refusal propagation with refused: true
+    const refused = await f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: JSON.stringify({
+        polls: [
+          { id: 'r1', query: `table=item&live=true&${position(snap)}`, authorization: 'Bearer bad' },
+          { id: 'ok1', query: `table=item&live=true&${position(snap)}`, authorization: 'Bearer good' },
+        ],
+      }),
+    }), async (_req, poll) => {
+      if (poll.authorization === 'Bearer bad') {
+        return {
+          ok: false,
+          response: new Response(JSON.stringify({ error: 'invalid shape token' }), { status: 401, headers: { 'content-type': 'application/json' } }),
+          refused: true,
+        }
+      }
+      return { ok: true, reach: () => Promise.resolve(['public:']) }
+    })
+    assert.equal(refused.status, 200)
+    const refusedBody = await refused.json() as { answers: Array<{ id: string; status: number; refused?: boolean }> }
+    assert.deepEqual(refusedBody.answers.map((a) => ({ id: a.id, status: a.status, refused: a.refused })), [
+      { id: 'r1', status: 401, refused: true },
+    ])
+
+    // Aborted request returns 499
+    const ac = new AbortController()
+    const waiting = f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      signal: ac.signal,
+      body: JSON.stringify({ polls: [{ id: 'a1', query: `table=item&live=true&${position(snap)}`, authorization: '' }] }),
+    }), resolveOk)
+    await new Promise((r) => setTimeout(r, 20))
+    ac.abort()
+    assert.equal((await waiting).status, 499)
+  } finally { await f.close() }
+})
+
+Deno.test('serveLive stays scoped on shared tables and stops collecting once batch budget is reached', async () => {
+  const f = await fixture(['item', 'other'])
+  try {
+    await f.db.exec('CREATE TABLE third (LIKE item INCLUDING ALL)')
+    const snapItem = await f.serve('offset=now')
+
+    let settled = false
+    const scopedWait = f.shapes.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: JSON.stringify({ polls: [{ id: 'scope-a', query: `table=item&live=true&${position(snapItem)}`, authorization: '' }] }),
+    }), async () => ({ ok: true, reach: () => Promise.resolve(['scope:a']) })).then((r) => {
+      settled = true
+      return r
+    })
+
+    // A write to another scope on the same table must not wake or complete a scoped batch.
+    await f.write("INSERT INTO item VALUES (1, 10, 'scope:b')")
+    await new Promise((r) => setTimeout(r, 60))
+    assert.equal(settled, false)
+
+    await f.write("INSERT INTO item VALUES (2, 20, 'scope:a')")
+    const scopedRes = await scopedWait
+    assert.equal(scopedRes.status, 200)
+    const scopedBody = await scopedRes.json() as { answers: Array<{ id: string; body: string }> }
+    const msgs = JSON.parse(scopedBody.answers[0].body) as Array<{ value?: { id: string; scope_id: string } }>
+    assert.deepEqual(msgs.filter((m) => m.value).map((m) => m.value), [{ id: '2', value: '20', scope_id: 'scope:a' }])
+
+    // Now test the 16 MiB LIVE_ANSWER_BYTES budget before materializing remaining ready polls.
+    const db3 = await PGlite.create()
+    await db3.exec("CREATE TABLE a(id integer PRIMARY KEY, pad text NOT NULL, scope_id text NOT NULL DEFAULT 'public:')")
+    await db3.exec('CREATE TABLE b (LIKE a INCLUDING ALL)')
+    await db3.exec('CREATE TABLE c (LIKE a INCLUDING ALL)')
+    let qTail: Promise<unknown> = Promise.resolve()
+    const ser = <T>(fn: () => Promise<T>): Promise<T> => {
+      const r = qTail.then(fn)
+      qTail = r.then(() => {}, () => {})
+      return r
+    }
+    const shapes3 = await createShapes({ db: db3, tables: ['a', 'b', 'c'], serialize: ser, fail: (e) => { throw e } })
+    const bigText = 'x'.repeat(256 * 1024)
+    const snapA = await shapes3.serve(new Request('http://shape/?table=a&offset=now'), () => Promise.resolve(['public:']))
+    const snapB = await shapes3.serve(new Request('http://shape/?table=b&offset=now'), () => Promise.resolve(['public:']))
+    const snapC = await shapes3.serve(new Request('http://shape/?table=c&offset=now'), () => Promise.resolve(['public:']))
+    for (const tbl of ['a', 'b', 'c']) {
+      await ser(() => db3.exec(`INSERT INTO ${tbl} SELECT i, '${bigText}' FROM generate_series(1, 36) i`))
+    }
+    await ser(async () => {})
+    let cReachCalls = 0
+    const budgetRes = await shapes3.serveLive(new Request('http://shape/electric/v1/live', {
+      method: 'POST',
+      body: JSON.stringify({
+        polls: [
+          { id: 'pa', query: `table=a&live=true&${position(snapA)}`, authorization: '' },
+          { id: 'pb', query: `table=b&live=true&${position(snapB)}`, authorization: '' },
+          { id: 'pc', query: `table=c&live=true&${position(snapC)}`, authorization: '' },
+        ],
+      }),
+    }), async (_req, poll) => ({
+      ok: true,
+      reach: async () => {
+        if (poll.id === 'pc') cReachCalls++
+        return ['public:']
+      },
+    }))
+    assert.equal(budgetRes.status, 200)
+    const budgetBody = await budgetRes.json() as { answers: Array<{ id: string }> }
+    // Polls pa + pb exceed 16 MiB (~9 MiB each -> pa kept, pb stopped/skipped or 2nd pushed -> check < 3).
+    assert.ok(budgetBody.answers.length < 3, `expected batch budget to stop before pc, got ${budgetBody.answers.map((x) => x.id)}`)
+    // pc was checked in isGroupReady (1 call), and must never be served by serve() after budget exhaustion.
+    assert.equal(cReachCalls, 1)
+    await db3.close()
+  } finally { await f.close() }
+})

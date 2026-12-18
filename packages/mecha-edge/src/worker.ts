@@ -145,7 +145,7 @@ export function accountResources(req: Request, env: EdgeEnv): Promise<Response> 
   const path = new URL(req.url).pathname
   if (path.startsWith('/blob-claim/')) return json({ error: 'upload claims unavailable' }, 403)
   if (path.startsWith('/blobs/') || path.startsWith('/img/')) return privateDocument(req, env, path)
-  if (path.startsWith('/crud/') || path === '/electric/v1/shape') {
+  if (path.startsWith('/crud/') || path === '/electric/v1/shape' || path === '/electric/v1/live') {
     const object = () => env.CLUSTER.get(env.CLUSTER.idFromName('cluster'))
     const response = req.method === 'GET' && (path === '/electric/v1/shape' || entityPath.test(path)) ? forwardRead(object, req) : object().fetch(req)
     return response.then(res => {
@@ -269,10 +269,12 @@ export const edgeWorker = {
       const forward = () => forwardRead(object, req)
       const epochKey = keyOf(version, 'epoch')
       const epoch = await (await cache.match(epochKey))?.text()
+      const rememberEpoch = async (seen: string | null) => {
+        if (seen && seen !== epoch) await cache.put(epochKey, new Response(seen, { headers: { 'cache-control': `max-age=${SHAPE_TTL_S}` } }))
+      }
       // Awaited when it moves, so the refetch a 409 sends finds the new key.
       const learn = async (res: Response) => {
-        const seen = epochOf(res.headers.get('electric-handle'))
-        if (seen && seen !== epoch) await cache.put(epochKey, new Response(seen, { headers: { 'cache-control': `max-age=${SHAPE_TTL_S}` } }))
+        await rememberEpoch(epochOf(res.headers.get('electric-handle')))
         return res
       }
       const live = p.get('live') === 'true'
@@ -288,6 +290,22 @@ export const edgeWorker = {
       const params = [...p].filter(([k]) => k !== 'cursor').sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0))
       const cacheKey = anonShape ? keyOf(version, epoch, 'anon', ...params.flat()) : keyOf(version, epoch, ...params.flat())
       return cached(cacheKey, async () => learn(await forward()), SHAPE_TTL_S, ctx)
+    }
+    if (req.method === 'POST' && path === '/electric/v1/live') {
+      const res = await object().fetch(req)
+      if (res.status !== 200) return marked(res, 'bypass')
+      const text = await res.text()
+      const body = JSON.parse(text) as { answers?: Array<{ headers?: Record<string, string> }> }
+      const epochKey = keyOf(version, 'epoch')
+      const epoch = await (await cache.match(epochKey))?.text()
+      for (const answer of body.answers ?? []) {
+        const seen = epochOf(answer.headers?.['electric-handle'] ?? answer.headers?.['Electric-Handle'] ?? null)
+        if (seen && seen !== epoch) {
+          await cache.put(epochKey, new Response(seen, { headers: { 'cache-control': `max-age=${SHAPE_TTL_S}` } }))
+          break
+        }
+      }
+      return marked(new Response(text, res), 'bypass')
     }
 
     const session = isSession(claims)

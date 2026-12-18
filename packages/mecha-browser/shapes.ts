@@ -39,12 +39,23 @@ export interface ShapesConfig {
 
 export type ShapeRead = ShapesDb['query']
 
+export type LivePollResolver = (
+  req: Request,
+  poll: { id: string; query: string; authorization: string },
+) => Promise<
+  | { ok: true; reach: () => Promise<string[]>; subject?: string | null; read?: ShapeRead }
+  | { ok: false; response: Response; refused?: true }
+>
+
 export interface Shapes {
   has: (table: string) => boolean
   /** Answers `/electric/v1/shape` for `subject`, who reaches `reach()`'s
    * scopes and, of a table that declares its reach (mecha.reach), the rows it
    * names for them. */
   serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null, read?: ShapeRead) => Promise<Response>
+  /** Batched live shape endpoint (`/electric/v1/live`), resolving each poll
+   * independently and returning ready continuations together. */
+  serveLive: (req: Request, resolve: LivePollResolver) => Promise<Response>
   /** The predicate a shape over `table` carries for `subject`, or null where
    * the table declares no reach and its scopes are the predicate: answered
    * then without a turn of the connection, which a public table's token
@@ -445,6 +456,15 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     })
   }
 
+  async function readEdgedPending(table: string, l: Log, after: number, edged: string, subject?: string | null) {
+    const upTo = l.filled
+    const since = l.entries.filter((e) => e.offset > after && e.offset <= upTo)
+    const named = [...new Set(since.map((e) => (e.message as { value: Row }).value[edged]).filter((v) => v !== null && v !== undefined).map(String))]
+    const held = new Set(named.length === 0 || !subject ? [] : (await serialize(() => db.query<{ v: string }>(
+      'SELECT mecha.reach_holds($1, $2, $3::text[]) AS v', [`public.${table}`, subject, named]))).rows.map((r) => r.v))
+    return { entries: since.filter((e) => held.has(String((e.message as { value: Row }).value[edged]))), upTo }
+  }
+
   let cursor = Date.now()
   const refetch = (l: Log) => new Response(JSON.stringify([{ headers: { control: 'must-refetch' } }]), {
     status: 409, headers: { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' },
@@ -514,14 +534,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     // What of the log is the reader's: an entry of a scope they hold, or,
     // of a table that states its reach, a row the edges name for them now.
     const pending = async () => {
-      if (edged !== undefined) {
-        const upTo = l.filled
-        const since = l.entries.filter((e) => e.offset > after && e.offset <= upTo)
-        const named = [...new Set(since.map((e) => (e.message as { value: Row }).value[edged]).filter((v) => v !== null && v !== undefined).map(String))]
-        const held = new Set(named.length === 0 || !subject ? [] : (await serialize(() => db.query<{ v: string }>(
-          'SELECT mecha.reach_holds($1, $2, $3::text[]) AS v', [`public.${table}`, subject, named]))).rows.map((r) => r.v))
-        return { entries: since.filter((e) => held.has(String((e.message as { value: Row }).value[edged]))), upTo }
-      }
+      if (edged !== undefined) return await readEdgedPending(table, l, after, edged, subject)
       const reach = reached ??= await reachOf()
       const upTo = l.filled
       const candidates = l.entries.filter((e) => e.offset > after && e.offset <= upTo && e.scope !== null)
@@ -615,5 +628,240 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     })
   }
 
-  return { has: (table) => logs.has(table), serve, reachWhere }
+  const LIVE_MAX_POLLS = 1024
+  const LIVE_MAX_BYTES = 4 * 1024 * 1024
+  const LIVE_ANSWER_BYTES = 16 * 1024 * 1024
+  const LIVE_OFFSET = /^[0-9]+_([0-9]+|inf)$/
+  const liveBytes = new TextEncoder()
+
+  const isLiveContinuation = (p: URLSearchParams): boolean => {
+    if (p.get('live') !== 'true') return false
+    if (!LIVE_OFFSET.test(p.get('offset') ?? '')) return false
+    if (!p.get('handle')) return false
+    for (const k of p.keys()) if (k.startsWith('subset__') || k.endsWith('live_sse')) return false
+    return true
+  }
+
+  async function readBoundedText(body: ReadableStream<Uint8Array> | null, limit: number): Promise<string | null> {
+    if (body === null) return ''
+    const chunks: Uint8Array[] = []
+    let bytes = 0
+    for await (const chunk of body) {
+      bytes += chunk.byteLength
+      if (bytes > limit) return null
+      chunks.push(chunk)
+    }
+    return await new Blob(chunks as BlobPart[]).text()
+  }
+
+  async function serveLive(req: Request, resolve: LivePollResolver): Promise<Response> {
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+    const rawText = await readBoundedText(req.body, LIVE_MAX_BYTES)
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+    if (rawText === null) {
+      return json(413, { error: `a batch is at most ${LIVE_MAX_BYTES} bytes` })
+    }
+    let parsedBody: unknown
+    try {
+      parsedBody = JSON.parse(rawText)
+    } catch {
+      return json(400, { error: 'live request body must be JSON' })
+    }
+    const rawPolls = (parsedBody as { polls?: unknown } | null)?.polls
+    if (!Array.isArray(rawPolls) || rawPolls.length === 0 || rawPolls.length > LIVE_MAX_POLLS) {
+      return json(400, { error: `polls must be 1 to ${LIVE_MAX_POLLS} of {id, query, authorization}` })
+    }
+    type Stated = {
+      query: string
+      authorization: string
+      ids: string[]
+      params: URLSearchParams
+      resolved?: { reach: () => Promise<string[]>; subject?: string | null; read?: ShapeRead }
+      reach?: string[]
+      reachSet?: Set<string>
+      checkedFilled?: number
+      checkedHandle?: string
+    }
+    const ids = new Set<string>()
+    const stated = new Map<string, Stated>()
+    for (const p of rawPolls) {
+      if (typeof p !== 'object' || p === null) return json(400, { error: 'invalid poll entry' })
+      const { id, query, authorization = '' } = p as Record<string, unknown>
+      if (typeof id !== 'string' || id.length === 0 || id.length > 64 || ids.has(id)) {
+        return json(400, { error: 'poll id must be unique non-empty string' })
+      }
+      if (typeof query !== 'string' || typeof authorization !== 'string') {
+        return json(400, { error: 'poll query and authorization must be strings' })
+      }
+      ids.add(id)
+      const dedupeKey = `${authorization}\n${query}`
+      const existing = stated.get(dedupeKey)
+      if (existing) {
+        existing.ids.push(id)
+      } else {
+        stated.set(dedupeKey, { query, authorization, ids: [id], params: new URLSearchParams(query) })
+      }
+    }
+
+    type AnswerPayload = { id: string; status: number; headers: Record<string, string>; body: string; refused?: true }
+    const answers: AnswerPayload[] = []
+    let written = 0
+    const pushAnswers = (group: Stated, res: { status: number; headers: Record<string, string>; body: string; refused?: true }): boolean => {
+      const size = liveBytes.encode(res.body).byteLength
+      for (const id of group.ids) {
+        if (answers.length > 0 && written + size > LIVE_ANSWER_BYTES) return false
+        written += size
+        answers.push({ id, status: res.status, headers: res.headers, body: res.body, ...(res.refused ? { refused: true } : {}) })
+      }
+      return true
+    }
+
+    const admitted: Stated[] = []
+    for (const group of stated.values()) {
+      if (req.signal.aborted) return new Response(null, { status: 499 })
+      if (!isLiveContinuation(group.params)) {
+        pushAnswers(group, { status: 400, headers: { 'content-type': 'application/json' }, body: JSON.stringify({ error: 'not a live poll' }) })
+        continue
+      }
+      const verdict = await resolve(req, { id: group.ids[0], query: group.query, authorization: group.authorization })
+      if (!verdict.ok) {
+        pushAnswers(group, {
+          status: verdict.response.status,
+          headers: Object.fromEntries(verdict.response.headers.entries()),
+          body: await verdict.response.text(),
+          ...(verdict.refused ? { refused: true } : {}),
+        })
+        continue
+      }
+      group.resolved = { reach: verdict.reach, subject: verdict.subject, read: verdict.read }
+      admitted.push(group)
+    }
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+
+    if (answers.length > 0 || admitted.length === 0) {
+      return new Response(JSON.stringify({ answers }), {
+        status: 200,
+        headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+      })
+    }
+
+    const isGroupReady = async (g: Stated): Promise<boolean> => {
+      const p = g.params
+      const table = p.get('table') ?? ''
+      const l = logs.get(table)
+      if (!l || l.broken !== undefined) return true
+      const handle = p.get('handle')
+      if (handle !== null && handle !== l.handle) return true
+      const after = parseOffset(p.get('offset') ?? '-1')
+      if (!Number.isFinite(after) || after < l.trimmed) return true
+      g.checkedHandle = l.handle
+      g.checkedFilled = l.filled
+      if (l.filled <= after) return false
+      const edged = reaches.get(table)
+      if (edged !== undefined) {
+        return (await readEdgedPending(table, l, after, edged, g.resolved!.subject)).entries.length > 0
+      }
+      const reach = g.reach ??= await g.resolved!.reach()
+      const reachSet = g.reachSet ??= new Set(reach)
+      return l.entries.some((e) => e.offset > after && e.offset <= l.filled && e.scope !== null && reachSet.has(e.scope))
+    }
+
+    const findReady = async (): Promise<Stated[]> => {
+      const out: Stated[] = []
+      for (const g of admitted) {
+        if (req.signal.aborted) break
+        if (await isGroupReady(g)) out.push(g)
+      }
+      return out
+    }
+
+    const waitStart = Date.now()
+    let ready = await findReady()
+    while (ready.length === 0 && !req.signal.aborted) {
+      const remaining = 20_000 - (Date.now() - waitStart)
+      if (remaining <= 0) break
+      await new Promise<void>((resolveWait) => {
+        let settled = false
+        const cleanups: Array<() => void> = []
+        const done = () => {
+          if (settled) return
+          settled = true
+          clearTimeout(t)
+          req.signal.removeEventListener('abort', done)
+          for (const fn of cleanups) fn()
+          resolveWait()
+        }
+        const t = setTimeout(done, remaining)
+        req.signal.addEventListener('abort', done, { once: true })
+        void (async () => {
+          for (const g of admitted) {
+            if (settled || req.signal.aborted) break
+            const table = g.params.get('table') ?? ''
+            const l = logs.get(table)
+            if (!l || l.broken !== undefined || l.handle !== g.checkedHandle || l.filled !== g.checkedFilled) {
+              done()
+              return
+            }
+            const edged = reaches.get(table)
+            if (edged !== undefined) {
+              l.waitersAll.add(done)
+              cleanups.push(() => { l.waitersAll.delete(done) })
+              continue
+            }
+            const reach = g.reach ??= await g.resolved!.reach()
+            if (settled || req.signal.aborted || l.broken !== undefined || l.handle !== g.checkedHandle || l.filled !== g.checkedFilled) {
+              done()
+              return
+            }
+            if (reach.length === 0) {
+              l.waitersAll.add(done)
+              cleanups.push(() => { l.waitersAll.delete(done) })
+            } else {
+              for (const s of reach) {
+                let set = l.waiters.get(s)
+                if (!set) {
+                  set = new Set()
+                  l.waiters.set(s, set)
+                }
+                set.add(done)
+                cleanups.push(() => {
+                  set!.delete(done)
+                  if (set!.size === 0) l.waiters.delete(s)
+                })
+              }
+            }
+          }
+          if (settled) for (const fn of cleanups) fn()
+        })()
+      })
+      if (req.signal.aborted) break
+      ready = await findReady()
+    }
+    if (req.signal.aborted) return new Response(null, { status: 499 })
+
+    const toAnswer = ready.length > 0 ? ready : admitted
+    for (const group of toAnswer) {
+      if (req.signal.aborted) return new Response(null, { status: 499 })
+      if (answers.length > 0 && written >= LIVE_ANSWER_BYTES) break
+      const qp = new URLSearchParams(group.params)
+      qp.set('live', 'false')
+      const headers = new Headers()
+      if (group.authorization) headers.set('authorization', group.authorization)
+      const url = new URL(`/electric/v1/shape?${qp.toString()}`, req.url).href
+      const res = await serve(
+        new Request(url, { headers, signal: req.signal }),
+        group.resolved!.reach,
+        group.resolved!.subject,
+        group.resolved!.read,
+      )
+      const body = await res.text()
+      if (!pushAnswers(group, { status: res.status, headers: Object.fromEntries(res.headers.entries()), body })) break
+    }
+    return new Response(JSON.stringify({ answers }), {
+      status: 200,
+      headers: { 'content-type': 'application/json', 'cache-control': 'no-store' },
+    })
+  }
+
+  return { has: (table) => logs.has(table), serve, serveLive, reachWhere }
 }

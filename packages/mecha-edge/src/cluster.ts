@@ -6,7 +6,7 @@
 // Routes: /auth/guest, /auth/refresh, /auth/account, /auth/rename, /auth/whoami,
 // /auth/shape, /auth/register/start, /auth/register/verify, /auth/login/start,
 // /auth/login/verify, /auth/oidc/*, /auth/session*, /auth/signout, /crud/*,
-// /electric/v1/shape.
+// /electric/v1/shape, /electric/v1/live.
 import type { PGlite } from '@electric-sql/pglite'
 import { createRestHandler, scopeSql, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
 import { type AdminPolicy, type AuthDb, authCore, type Passkeys, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
@@ -22,7 +22,7 @@ import { ANON_PUBLIC_SHAPE_SQL, PUBLIC_WHERE, shapeWhere } from '../../../servic
 import type { Provider } from '../../../services/auth/oidc.ts'
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from '../../../services/auth/schema.ts'
 import { createDrains, type Drain, type Drains } from '../../mecha-browser/drains.ts'
-import { createShapes, type ShapeRead } from '../../mecha-browser/shapes.ts'
+import { createShapes, type LivePollResolver, type ShapeRead } from '../../mecha-browser/shapes.ts'
 import { publicSnapshot, PublicSnapshotCapacity, PUBLIC_SNAPSHOT_LIMIT, type PublicSnapshot } from './public-snapshot.ts'
 import { createSnapshotCoordinator, NOTIFY_CHANNEL, type BatchMachine, type Computation, type Output, type Snapshot, type SnapshotCoordinator, type SnapshotIdentity } from '../../compute-snapshot/src/index.ts'
 import { lanes } from './lanes.ts'
@@ -277,9 +277,11 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   }
   const scopesOf = async (sub: string) => (await db.query<{ s: string[] }>('SELECT subject_scopes($1) AS s', [sub])).rows[0].s
 
+  async function bearerHeader(authHeader: string | null): Promise<Claims | null> {
+    return authHeader?.startsWith('Bearer ') ? await verifyJwt(secret, authHeader.slice('Bearer '.length)) : null
+  }
   async function bearer(req: Request): Promise<Claims | null> {
-    const auth = req.headers.get('authorization')
-    return auth?.startsWith('Bearer ') ? await verifyJwt(secret, auth.slice('Bearer '.length)) : null
+    return bearerHeader(req.headers.get('authorization'))
   }
   /** A session's claims, or null: a shape token is no session. */
   async function session(req: Request): Promise<Claims | null> {
@@ -371,49 +373,62 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     return json(200, { token, table, where, expires_in: SHAPE_TOKEN_TTL_S })
   }
 
-  // As the stack's gate: the token names the table and the predicate the
-  // client must send, compared by equality. What a request reaches is the
-  // subject's scopes now, read where the log is filtered.
-  async function shape(req: Request): Promise<Response> {
-    const authHeader = req.headers.get('authorization')
-    const p = new URL(req.url).searchParams
+  type ShapeAccess = Awaited<ReturnType<LivePollResolver>>
+
+  async function resolveShapeAccess(p: URLSearchParams, authHeader: string | null): Promise<ShapeAccess> {
     if (accountsOnly) {
-      const token = await bearer(req)
-      if (!token) return json(401, { error: 'sign-in required' })
+      const token = await bearerHeader(authHeader)
+      if (!token) return { ok: false, response: json(401, { error: 'sign-in required' }), refused: true }
       const table = p.get('table') ?? ''
-      if (!shapes.has(table) || !(await canSelect(table))) return json(403, { error: 'table not authorized' })
+      if (!shapes.has(table) || !(await canSelect(table))) return { ok: false, response: json(403, { error: 'table not authorized' }) }
       const claims = isSession(token) ? token : token.session as Claims | undefined
-      if (!claims || !(await auth.account(claims))) return json(403, { error: 'account required' })
+      if (!claims || !(await auth.account(claims))) return { ok: false, response: json(403, { error: 'account required' }) }
       if (isSession(token) ? p.get('where') !== PUBLIC_WHERE :
         token.typ !== 'shape' || token.sub !== claims.sub || token.table !== table || token.where !== p.get('where')) {
-        return json(403, { error: 'shape not authorized' })
+        return { ok: false, response: json(403, { error: 'shape not authorized' }) }
       }
       const reach = isSession(token) ? async () => ['public:'] : () => serialize(() => scopesOf(claims.sub as string))
-      return shapes.serve(req, reach, claims.sub as string, permissionedShapeRead(claims))
+      return { ok: true, reach, subject: claims.sub as string, read: permissionedShapeRead(claims) }
     }
     if (!authHeader) {
       const table = p.get('table')
       if (!table || !shapes.has(table) || p.get('where') !== PUBLIC_WHERE || !(await serialize(() => anonPublicShape(table)))) {
-        return json(401, { error: 'invalid shape token' })
+        return { ok: false, response: json(401, { error: 'invalid shape token' }), refused: true }
       }
-      return shapes.serve(req, () => Promise.resolve(['public:']))
+      return { ok: true, reach: () => Promise.resolve(['public:']) }
     }
-    const claims = await bearer(req)
+    const claims = await bearerHeader(authHeader)
     // A session stands for its own public shapes, as the auth service's gate admits them.
     if (isSession(claims)) {
       const table = p.get('table')
-      if (!table || !shapes.has(table)) return json(403, { error: 'table not authorized' })
-      if (p.get('where') !== PUBLIC_WHERE) return json(403, { error: 'where not authorized' })
-      return shapes.serve(req, () => Promise.resolve(['public:']))
+      if (!table || !shapes.has(table)) return { ok: false, response: json(403, { error: 'table not authorized' }) }
+      if (p.get('where') !== PUBLIC_WHERE) return { ok: false, response: json(403, { error: 'where not authorized' }) }
+      return { ok: true, reach: () => Promise.resolve(['public:']) }
     }
-    if (!claims || claims.typ !== 'shape' || typeof claims.sub !== 'string') return json(401, { error: 'invalid shape token' })
-    if (p.get('table') !== claims.table) return json(403, { error: 'table not authorized' })
-    if (p.get('where') !== claims.where) return json(403, { error: 'where not authorized' })
+    if (!claims || claims.typ !== 'shape' || typeof claims.sub !== 'string') {
+      return { ok: false, response: json(401, { error: 'invalid shape token' }), refused: true }
+    }
+    if (p.get('table') !== claims.table) return { ok: false, response: json(403, { error: 'table not authorized' }) }
+    if (p.get('where') !== claims.where) return { ok: false, response: json(403, { error: 'where not authorized' }) }
     const table = claims.table as string
-    const reachOf = () => publicCache.get(table) === true
+    const reach = () => publicCache.get(table) === true
       ? Promise.resolve(['public:'])
       : serialize(async () => (await publicOnly(table)) ? ['public:'] : await scopesOf(claims.sub as string))
-    return shapes.serve(req, reachOf, claims.sub)
+    return { ok: true, reach, subject: claims.sub }
+  }
+
+  // As the stack's gate: the token names the table and the predicate the
+  // client must send, compared by equality. What a request reaches is the
+  // subject's scopes now, read where the log is filtered.
+  async function shape(req: Request): Promise<Response> {
+    const access = await resolveShapeAccess(new URL(req.url).searchParams, req.headers.get('authorization'))
+    if (!access.ok) return access.response
+    return shapes.serve(req, access.reach, access.subject, access.read)
+  }
+
+  async function liveBatch(req: Request): Promise<Response> {
+    if (req.method !== 'POST') return json(405, { error: 'live is a POST' })
+    return shapes.serveLive(req, (_req, poll) => resolveShapeAccess(new URLSearchParams(poll.query), poll.authorization || null))
   }
 
   async function isPublicReadWith(check: (table: string) => Promise<boolean>, table: string, search: URLSearchParams): Promise<boolean> {
@@ -498,6 +513,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
       if (req.method === 'POST' && path === '/auth/shape') return await shapeToken(req)
       if (path.startsWith('/crud/')) return await crud(req)
       if (path === '/electric/v1/shape') return await shape(req)
+      if (path === '/electric/v1/live') return await liveBatch(req)
       return json(404, { error: `no route for ${path}` })
     } catch (e) {
       log(`cluster error on ${req.method} ${path}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`)

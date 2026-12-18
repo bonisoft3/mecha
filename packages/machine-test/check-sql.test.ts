@@ -2,12 +2,50 @@ import { coverRow } from "./app-row.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
-import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
+import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.11";
 import { reachedPrefix } from "./guard-battery.ts";
 import { resolveNativeZ3 } from "./solver-execution-planner.ts";
 import { integerBoundaries } from "./integer-boundaries.ts";
 import type { MachineSession, Reducer, TestCase } from "./cases.ts";
-import { checkReplayEvidence } from "./check-sql.ts";
+import { checkReplayEvidence, coverageSql } from "./check-sql.ts";
+
+Deno.test("coverage builds pgroll columns with their defaults, nullability and checks", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		const add = (name: string, type: string, value: string, table = "game") => ({
+			add_column: { table, column: { name, type, default: value, nullable: false } },
+		});
+		const sql = coverageSql("01_game.json", { operations: [
+			{ sql: { up: "CREATE TABLE game(id int); INSERT INTO game VALUES (1); CREATE TABLE analysis(id int)" } },
+			{ add_column: { table: "game", column: {
+				name: "depth", type: "integer", default: "0", nullable: false,
+				check: { name: "depth_check", constraint: "depth BETWEEN 0 AND 20" },
+			} } },
+			add("white_army", "text", "'heroes'"), add("black_army", "text", "'skeletons'"),
+			add("saga", "text", "''"), add("rewarded", "boolean", "false", "analysis"),
+			{ add_column: { table: "analysis", column: { name: "score", type: "integer", default: "0" } } },
+			{ add_column: { table: "analysis", column: { name: "note", type: "text", nullable: true } } },
+		] });
+		await db.use(async (d) => {
+			await d.exec(sql);
+			assertEquals((await d.query("SELECT depth, white_army, black_army, saga FROM game")).rows,
+				[{ depth: 0, white_army: "heroes", black_army: "skeletons", saga: "" }]);
+			assertEquals((await d.query("INSERT INTO analysis DEFAULT VALUES RETURNING rewarded")).rows, [{ rewarded: false }]);
+			assertEquals((await d.query("INSERT INTO analysis(note) VALUES (NULL) RETURNING note")).rows, [{ note: null }]);
+			await assertRejects(() => d.exec("INSERT INTO analysis(score) VALUES (NULL)"), Error, "not-null");
+			await assertRejects(() => d.exec("UPDATE game SET depth = 21"), Error, "depth_check");
+			await assertRejects(() => d.exec("UPDATE game SET saga = NULL"), Error, "not-null");
+		});
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("coverage refuses unsupported pgroll operations by file and operation", () => {
+	for (const op of [{ drop_column: {} }, { add_column: { table: "game", column: { name: "x", type: "text", unique: true } } }]) {
+		assertThrows(() => coverageSql("02_game.json", { operations: [op] }), Error, `02_game.json: ${Object.keys(op)[0]}`);
+	}
+});
 
 Deno.test("native replay preserves source failures and per-root evidence", () => {
 	const source = {

@@ -181,7 +181,7 @@ const SHAPE_TOKEN_TTL_S = 900;
 // unhandled rejection that ends the process. An array is read as JSON instead.
 export const sql = postgres(DATABASE_URL, { fetch_types: false, connection: { statement_timeout: STATEMENT_TIMEOUT_MS } });
 
-const AUTH_SCHEMA_VERSION = 1;
+const AUTH_SCHEMA_VERSION = 2;
 
 async function upgradeAuthSchema(tx: postgres.TransactionSql): Promise<void> {
   await tx.unsafe(prepareAuthTables(AUTH_TABLES));

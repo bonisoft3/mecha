@@ -439,6 +439,33 @@ Deno.test({
 });
 
 Deno.test({
+  name: "a passkey follows its broker link's last verified mailbox, never the requested route",
+  ...opts,
+  async fn() {
+    const issuer = "https://broker.test";
+    const env: Record<string, string> = { OIDC_GOOGLE_ISSUER: issuer, OIDC_GOOGLE_BROKERED: "true", OIDC_GOOGLE_CLIENT_ID: "app" };
+    const serve = createHandler({ admission: true, providers: providersFrom(k => env[k], { providers: ["google"] }) });
+    const profile = { ...alice, issuer, sub: "verified-link" };
+    const user = await signInAs(profile);
+    const token = await signJwt({ iss: STACK_ISSUER, role: "app_user", sub: user.id, handle: user.handle, signin: { method: "passkey" },
+      exp: Math.floor(Date.now() / 1000) + 60 });
+    const verify = async () => (await serve(new Request("http://auth/auth/account/verify", { headers: { authorization: `Bearer ${token}` } }))).status;
+    await sql`CREATE FUNCTION mecha_auth.admit_session(e jsonb) RETURNS boolean LANGUAGE sql STABLE
+      RETURN e->'links'->0->'email_verification'->>'provider' = 'google'`;
+    try {
+      assertEquals(await verify(), 403);
+      await signInAs({ ...profile, proof: { signin: { method: "provider", issuer, sub: profile.sub, email: profile.email!,
+        requested_provider: "google", email_verification: { provider: "google", verified_at: 1700000000 } } } });
+      assertEquals(await verify(), 204);
+      await signInAs({ ...profile, email: "changed@example.test" });
+      assertEquals(await verify(), 403);
+    } finally {
+      await sql`DROP FUNCTION mecha_auth.admit_session(jsonb)`;
+    }
+  },
+});
+
+Deno.test({
   name: "session admission follows the sign-in method through CRUD and Electric authorization",
   ...opts,
   async fn() {

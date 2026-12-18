@@ -60,6 +60,7 @@ const columns: Record<AuthTable, string> = {
     name text,
     picture text,
     email text,
+    email_verification jsonb,
     created_at timestamptz not null default now(),
     primary key (provider, issuer, sub)`,
   // A sign-in's challenge, spent: its state token is stateless, so a passkey's
@@ -146,7 +147,8 @@ const list = (tables: AuthTable[]) => `ARRAY[${tables.map((t) => `'${t}'`).join(
  * one-per-account constraint goes. */
 export const EVOLVE_AUTH_TABLES = `
 ALTER TABLE mecha_auth.identity_link ADD COLUMN IF NOT EXISTS name text,
-  ADD COLUMN IF NOT EXISTS picture text, ADD COLUMN IF NOT EXISTS email text;
+  ADD COLUMN IF NOT EXISTS picture text, ADD COLUMN IF NOT EXISTS email text,
+  ADD COLUMN IF NOT EXISTS email_verification jsonb;
 ALTER TABLE mecha_auth.identity_link DROP CONSTRAINT IF EXISTS identity_link_user_id_key;
 ALTER TABLE mecha_auth.webauthn_credential ADD COLUMN IF NOT EXISTS created_at timestamptz;
 ALTER TABLE mecha_auth.webauthn_credential ALTER COLUMN created_at SET DEFAULT now();

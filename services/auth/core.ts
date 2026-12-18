@@ -224,6 +224,12 @@ async function readBody(req: Request): Promise<Record<string, unknown> | null> {
   }
 }
 
+function emailVerification(p: Profile) {
+  const proof = p.proof.signin;
+  return proof?.method === "provider" && proof.email_verification && proof.email === p.email &&
+      proof.issuer === p.issuer && proof.sub === p.sub ? JSON.stringify(proof.email_verification) : null;
+}
+
 /** Whether `id` is still a guest, holding neither a passkey nor a link, under
  * a lock its promotion takes too: a guest becomes an account once. */
 async function stillGuest(q: Query, id: string): Promise<boolean> {
@@ -542,7 +548,7 @@ export function authCore(cfg: AuthCoreConfig) {
     let evidence: Row = proof.signin;
     if (user !== null && (proof.signin.method === "passkey" || proof.signin.method === "recovery_code")) {
       const links = await query(
-        `select provider, issuer, sub, email from mecha_auth.identity_link
+        `select provider, issuer, sub, email, email_verification from mecha_auth.identity_link
            where user_id = $1::uuid order by provider, issuer, sub`,
         [user],
       );
@@ -551,6 +557,8 @@ export function authCore(cfg: AuthCoreConfig) {
         account: user,
         links: links.map((l) => ({
           ...(direct(l.provider as string, l.issuer as string) ? { provider: l.provider } : { requested_provider: l.provider }),
+          ...(l.email_verification && cfg.providers[l.provider as string]?.brokered && cfg.providers[l.provider as string].issuer === l.issuer
+            ? { email_verification: l.email_verification } : {}),
           issuer: l.issuer, sub: l.sub, ...(l.email ? { email: l.email } : {}),
         })),
       };
@@ -623,18 +631,18 @@ export function authCore(cfg: AuthCoreConfig) {
         );
         const [link] = existing
           ? await q(
-            `update mecha_auth.identity_link set name = $1, picture = $2, email = $3
+            `update mecha_auth.identity_link set name = $1, picture = $2, email = $3, email_verification = $7::text::jsonb
                where provider = $4 and issuer = $5 and sub = $6 returning user_id`,
-            [p.name, p.picture, p.email, existing.provider as string, p.issuer, p.sub],
+            [p.name, p.picture, p.email, existing.provider as string, p.issuer, p.sub, emailVerification(p)],
           )
           : [];
         // The name the provider gives, the first name before the whole one.
         const called = p.given ?? p.name ?? "";
         const link_ = async (id: string) =>
           await q(
-            `insert into mecha_auth.identity_link (provider, issuer, sub, user_id, name, picture, email)
-               values ($1, $2, $3, $4::uuid, $5, $6, $7)`,
-            [p.provider, p.issuer, p.sub, id, p.name, p.picture, p.email],
+            `insert into mecha_auth.identity_link (provider, issuer, sub, user_id, name, picture, email, email_verification)
+               values ($1, $2, $3, $4::uuid, $5, $6, $7, $8::text::jsonb)`,
+            [p.provider, p.issuer, p.sub, id, p.name, p.picture, p.email, emailVerification(p)],
           );
         const handleOf = async (id: string) => (await q("select handle from app_user where id = $1::uuid", [id]))[0].handle as string;
         if (link) {
@@ -688,9 +696,9 @@ export function authCore(cfg: AuthCoreConfig) {
         );
         const [link] = existing
           ? await q(
-            `update mecha_auth.identity_link set name = $1, picture = $2, email = $3
+            `update mecha_auth.identity_link set name = $1, picture = $2, email = $3, email_verification = $7::text::jsonb
                where provider = $4 and issuer = $5 and sub = $6 returning user_id`,
-            [p.name, p.picture, p.email, existing.provider as string, p.issuer, p.sub],
+            [p.name, p.picture, p.email, existing.provider as string, p.issuer, p.sub, emailVerification(p)],
           )
           : [];
         if (link) return link.user_id === owner ? "added" : "taken";
@@ -699,9 +707,9 @@ export function authCore(cfg: AuthCoreConfig) {
         const [held] = await q("select 1 from mecha_auth.identity_link where issuer = $1 and user_id = $2::uuid", [p.issuer, owner]);
         if (held) return "held";
         await q(
-          `insert into mecha_auth.identity_link (provider, issuer, sub, user_id, name, picture, email)
-             values ($1, $2, $3, $4::uuid, $5, $6, $7)`,
-          [p.provider, p.issuer, p.sub, owner, p.name, p.picture, p.email],
+          `insert into mecha_auth.identity_link (provider, issuer, sub, user_id, name, picture, email, email_verification)
+             values ($1, $2, $3, $4::uuid, $5, $6, $7, $8::text::jsonb)`,
+          [p.provider, p.issuer, p.sub, owner, p.name, p.picture, p.email, emailVerification(p)],
         );
         events.push(await recordEvent(q, owner, "credential_added", CAEP_CREDENTIAL_CHANGE, by.way, {
           credentialType: "oidc",
@@ -749,9 +757,9 @@ export function authCore(cfg: AuthCoreConfig) {
         const nextEmail = p.email ?? null;
         const emailChanged = (previousEmail?.toLowerCase() ?? null) !== (nextEmail?.toLowerCase() ?? null);
         await q(
-          `update mecha_auth.identity_link set name = $1, picture = $2, email = $3
+          `update mecha_auth.identity_link set name = $1, picture = $2, email = $3, email_verification = $8::text::jsonb
              where provider = $4 and issuer = $5 and sub = $6 and user_id = $7::uuid`,
-          [p.name, p.picture, nextEmail, existing.provider as string, p.issuer, p.sub, owner],
+          [p.name, p.picture, nextEmail, existing.provider as string, p.issuer, p.sub, owner, emailVerification(p)],
         );
         if (emailChanged) {
           events.push(await recordEvent(q, owner, "email_changed", CAEP_CREDENTIAL_CHANGE, by, {

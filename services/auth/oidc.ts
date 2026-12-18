@@ -409,7 +409,12 @@ export async function verifyIdToken(
   const proof = providerProof(c, Math.floor(Date.now() / 1000));
   if (admission) {
     const verifiedEmail = email && typeof c.email === "string" && c.email.toLowerCase() === email && /^[^\s@]+@[^\s@]+$/.test(email);
+    const verification = c.email_verification;
+    const google = p.brokered && verifiedEmail && isObject(verification) && verification.provider === "google" &&
+      typeof verification.verified_at === "number" && Number.isSafeInteger(verification.verified_at) &&
+      verification.verified_at > 0 && verification.verified_at <= Date.now() / 1000;
     proof.signin = { method: "provider", issuer: p.issuer, sub: c.sub,
+      ...(google ? { email_verification: { provider: "google" as const, verified_at: verification.verified_at as number } } : {}),
       ...(p.brokered ? { requested_provider: provider } : { provider }),
       ...(verifiedEmail ? { email } : {}), ...(!p.brokered && typeof c.hd === "string" ? { hd: c.hd } : {}) };
   }

@@ -1650,3 +1650,21 @@ Deno.test("brokered manage, reauth, and sync refresh proof and sync claims witho
   assert(Boolean(jar(okRes)[SESSION_COOKIE]), "reauth refreshes session cookie");
   assertEquals(s.links.users.get("google:https://broker.test:alice-sub")?.email, "alice-v2@example.test");
 });
+
+Deno.test("only a broker's signed Google verification of a verified email reaches admission and the session", async () => {
+  const proof = { provider: "google", verified_at: 1700000000 } as const;
+  for (const [provider, email_verified, evidence, expected] of [
+    [BROKERED, true, proof, proof],
+    [GOOGLE, true, proof, undefined],
+    [BROKERED, false, proof, undefined],
+    [BROKERED, true, { ...proof, verified_at: -1 }, undefined],
+    [BROKERED, true, { ...proof, provider: "other" }, undefined],
+  ] as const) {
+    const s = await setup(provider, memory(), ORIGIN, undefined, ON, undefined, async ({ signin }) => {
+      assertEquals(signin?.method === "provider" && signin.email_verification, expected);
+    });
+    s.idp.bend({ email_verified, email_verification: evidence });
+    const session = await s.serve(exchange(jar(await signIn(s))[SESSION_COOKIE]));
+    assertEquals(claimsOf((await session.json()).token).signin.email_verification, expected);
+  }
+});

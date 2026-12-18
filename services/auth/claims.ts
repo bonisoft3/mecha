@@ -7,7 +7,7 @@ type Route = { provider: string; requested_provider?: never } | { requested_prov
 
 type SignIn =
   | { method: "passkey" | "guest" | "recovery_code" }
-  | (Route & { method: "provider"; issuer: string; sub: string; email?: string; hd?: string });
+  | (Route & { method: "provider"; issuer: string; sub: string; email?: string; hd?: string; email_verification?: { provider: "google"; verified_at: number } });
 
 /** How a session was signed in. Renewing a session keeps it. `auth_time` is
  * there only when the sign-in is known to have happened then. */

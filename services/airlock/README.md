@@ -541,3 +541,16 @@ state, logs the refusal, and records it on the ledger row as `refused`
 in [reentry.ts](reentry.ts)). Each later delivery applies the same outcome
 again, and the one that lands clears `refused`: a release that changes the
 program ends the fault, or an operator ends the invocation.
+
+**Sweep deliveries stop at `moves` and an operator can end a stuck row.** Each
+effect declares `moves` (default `10`), the sweep deliveries `settleDead`
+tolerates after Graphile gives up before setting `dead_at`, recording
+`last_error`, and skipping the key. `airlock.dead_letter` (readable by
+`service`, omitting `input`) exposes parked keys; `airlock.redrive(key)` clears
+the dead mark and count so the next sweep delivers again. To abandon or force a
+stuck invocation out of its invoking state without re-running `onDone`, an owner
+calls `airlock.end_invocation(key, table, field, target, reason)`: it records
+`ended = {at, by, target, reason}` without rewriting `outcome` or `refused`,
+passes `airlock.ending` to the machine trigger, and removes the Graphile job
+(any `airlock.secret` rows expire on their 5-minute TTL, and ended invocations
+no longer pin shared secrets).

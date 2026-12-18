@@ -1,11 +1,18 @@
-/** A stored document's stable URL also opens in a new tab, where the device
+/** A stored object's stable URL also opens in a new tab, where the device
  * cookie carries the account. Only the local auth service exchanges that cookie. */
 export async function authorizeStoredDocument(
   req: Request, path: string,
   session: (request: Request) => Promise<Response>,
   allowed: (authorization: string, path: string) => Promise<boolean>,
+  buckets: readonly string[] = ['mecha-objects'],
+  method: string = req.method,
 ): Promise<number> {
-  if (!['GET', 'HEAD'].includes(req.method) || !/^\/blobs\/mecha-objects\/effects\/[a-f0-9]{64}\.pdf$/.test(path)) return 403;
+  if (!['GET', 'HEAD'].includes(method)) return 403;
+  const match = /^\/blobs\/([^/]+)\/(.+)$/.exec(path);
+  if (!match) return 403;
+  const [, bucket, key] = match;
+  if (!buckets.includes(bucket) || !/^[A-Za-z0-9._-]+(?:\/[A-Za-z0-9._-]+)*$/.test(key)) return 403;
+  if (key.split('/').some(s => s === '.' || s === '..')) return 403;
   let authorization = req.headers.get('authorization');
   if (authorization === null) {
     const cookie = req.headers.get('cookie');

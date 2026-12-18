@@ -7,7 +7,7 @@
 
 import pg from "pg";
 import { hold, start } from "./airlock.ts";
-import { daprBlobs } from "./blobs.ts";
+import { daprBlobs, s3Blobs } from "./blobs.ts";
 import { load, reaches } from "./config.ts";
 import { admitAll, meshTransport, tieredTransport } from "./handler.ts";
 import { parseReads } from "./read.ts";
@@ -60,8 +60,10 @@ if (import.meta.main) {
   const db = new pg.Pool({ connectionString });
   const { key } = await hold(connectionString);
   // Set where the cluster has a blob plane: the URL a stored key is served at.
-  const blobUrl = Deno.env.get("BLOB_URL");
-  const blobs = blobUrl === undefined ? undefined : daprBlobs(mesh, blobUrl);
+  const blobUrl = Deno.env.get("BLOB_URL") || undefined;
+  const blobsS3Url = Deno.env.get("BLOBS_S3_URL") || undefined;
+  if (blobsS3Url !== undefined && blobUrl === undefined) throw new Error("BLOB_URL is required when BLOBS_S3_URL is set");
+  const blobs = blobUrl === undefined ? undefined : blobsS3Url !== undefined ? s3Blobs(blobsS3Url, blobUrl) : daprBlobs(mesh, blobUrl);
   // A release with no origin yet runs every effect that does not link back.
   const origin = Deno.env.get("ORIGIN");
   const runner = await start({ connectionString, db, effects, handlers, transport: tieredTransport(deployment, meshTransport(mesh)), secrets, headers, blobs, origin, deployment, reads, mesh, seal }, key);

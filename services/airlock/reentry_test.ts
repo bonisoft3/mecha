@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { type Effect, encodedBody, ledgerKeySql, outcome, parseManifest, refusal, skipped, step } from "./reentry.ts";
+import { DEFAULT_MOVES, type Effect, encodedBody, ledgerKeySql, moveLimit, outcome, parseManifest, refusal, skipped, step } from "./reentry.ts";
 
 const effect = (over: Partial<Effect> = {}): Effect => ({
   table: "payment",
@@ -57,11 +57,17 @@ Deno.test("a manifest the airlock would misread is refused", () => {
       [{ reentry: { repeat: "the partner keeps the first and drops the rest" } }, "reentry"],
       [{ reentry: "again" }, "reentry"],
       [{ attempts: 0 }, "attempts"],
+      [{ moves: 0 }, "moves"],
+      [{ moves: -1 }, "moves"],
+      [{ moves: 1.5 }, "moves"],
+      [{ moves: "10" }, "moves"],
       [{}, "DNS label", "charge_card"],
     ] as [Record<string, unknown>, string, string?][]
   ) {
     assertThrows(() => parseManifest(manifest(e, name)), Error, why);
   }
+  assertEquals(moveLimit(parseManifest(manifest({})).charge), DEFAULT_MOVES);
+  assertEquals(moveLimit(parseManifest(manifest({ moves: 3 })).charge), 3);
   assertThrows(() => parseManifest("{}"), Error, "no `effects` map");
 });
 

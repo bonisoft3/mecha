@@ -20,7 +20,7 @@
 import { run, type Runner, type Task } from "graphile-worker";
 import { EventEmitter } from "node:events";
 import pg from "pg";
-import { type Answer, type Effect, LANDED_SQL, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, refusal, refusedSql, skipped, step } from "./reentry.ts";
+import { type Answer, DEFAULT_MOVES, type Effect, LANDED_SQL, LEDGER_OPS_SQL, LEDGER_RUN_SQL, ledgerKeySql, moveLimit, outcome, type Outcome, RECORD_SWEEP_FAILURE_SQL, refusal, refusedSql, skipped, step } from "./reentry.ts";
 import { type Deployment, notDeployed } from "./config.ts";
 import { BreakerOpen, type Handler, type Transport } from "./handler.ts";
 import { type BlobStore, stowed } from "./blobs.ts";
@@ -132,7 +132,7 @@ async function settle(a: Airlock, key: string, l: { row: Record<string, unknown>
   // effect naming its field still awaits on this row (claimed, unsettled) is
   // kept for that one, until the last of them settles or it expires.
   if (consumed.length === 0) {
-    await a.db.query("UPDATE airlock.external_effect_ledger SET outcome = $2, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL", [key, settled]);
+    await a.db.query("UPDATE airlock.external_effect_ledger SET outcome = $2, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL AND ended IS NULL", [key, settled]);
   } else {
     // Which effects name each field of this table, by the field.
     const naming: Record<string, string[]> = {};
@@ -146,10 +146,10 @@ async function settle(a: Airlock, key: string, l: { row: Record<string, unknown>
       // the second reads the first's outcome committed and deletes.
       await client.query("SELECT 1 FROM airlock.secret WHERE tbl = $1 AND row = $2 AND value = ANY($3) FOR UPDATE", [effect.table, l.row, consumed]);
       await client.query(
-        `WITH done AS (UPDATE airlock.external_effect_ledger SET outcome = $2, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL RETURNING key)
+        `WITH done AS (UPDATE airlock.external_effect_ledger SET outcome = $2, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL AND ended IS NULL RETURNING key)
          DELETE FROM airlock.secret s WHERE EXISTS (SELECT 1 FROM done) AND s.tbl = $3 AND s.row = $4 AND s.value = ANY($5)
            AND NOT EXISTS (SELECT 1 FROM airlock.external_effect_ledger o
-                            WHERE o.key <> $1 AND o.outcome IS NULL AND o.row = $4
+                            WHERE o.key <> $1 AND o.outcome IS NULL AND o.ended IS NULL AND o.row = $4
                               AND o.effect IN (SELECT jsonb_array_elements_text($6::jsonb -> s.field)))`,
         [key, settled, effect.table, l.row, consumed, JSON.stringify(naming)],
       );
@@ -162,7 +162,8 @@ async function settle(a: Airlock, key: string, l: { row: Record<string, unknown>
     }
   }
   // Another delivery may have recorded first; its outcome is the one that moves.
-  const { rows: [recorded] } = await a.db.query("SELECT outcome FROM airlock.external_effect_ledger WHERE key = $1", [key]);
+  const { rows: [recorded] } = await a.db.query("SELECT outcome, ended FROM airlock.external_effect_ledger WHERE key = $1", [key]);
+  if (recorded === undefined || recorded.ended !== null || recorded.outcome === null) return;
   await move(a, key, l, effect, recorded.outcome as Outcome);
 }
 
@@ -219,11 +220,13 @@ export async function settleDead(a: Airlock): Promise<string[]> {
       FROM graphile_worker._private_jobs j
       JOIN graphile_worker._private_tasks t ON t.id = j.task_id
       JOIN airlock.external_effect_ledger l ON l.key = j.payload->>'key'
-     WHERE t.identifier = 'external_effect' AND j.key IS NOT NULL AND j.attempts >= j.max_attempts AND j.locked_at IS NULL`);
+     WHERE t.identifier = 'external_effect' AND j.key IS NOT NULL AND j.attempts >= j.max_attempts AND j.locked_at IS NULL
+       AND l.dead_at IS NULL AND l.ended IS NULL`);
   const settled: string[] = [];
   for (const r of rows) {
+    let effect: Effect | undefined;
     try {
-      const effect = a.effects[r.effect] ?? die(`${r.key}: effect ${r.effect} is not in effects.json`);
+      effect = a.effects[r.effect] ?? die(`${r.key}: effect ${r.effect} is not in effects.json`);
       if (r.outcome === null) {
         console.error(`${r.key}: the queue gave up with no outcome, so unknown:`, r.last_error);
         await settle(a, r.key, r, effect, { ...outcome(effect, "unknown", false), data: { dead: r.last_error } });
@@ -232,7 +235,17 @@ export async function settleDead(a: Airlock): Promise<string[]> {
       }
       settled.push(r.key);
     } catch (e) {
-      console.error(`${r.key}: not settled at this sweep:`, e);
+      const limit = effect ? moveLimit(effect) : DEFAULT_MOVES;
+      const message = e instanceof Error ? e.message : String(e);
+      const { rows: [recorded] } = await a.db.query<{ moves: number; dead: boolean }>(
+        RECORD_SWEEP_FAILURE_SQL,
+        [r.key, message, limit],
+      );
+      if (recorded?.dead) {
+        console.error(`${r.key}: parked as dead letter after ${recorded.moves} sweep deliveries: ${message}`);
+      } else {
+        console.error(`${r.key}: not settled at this sweep (${recorded?.moves ?? "?"}/${limit}):`, e);
+      }
     }
   }
   return settled;
@@ -446,10 +459,11 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
   if (a.deployment === undefined) throw new Error("the airlock is told no deployment: it settles by its sinks (config.ts)");
   const { rows: [schema] } = await a.db.query(`
     SELECT to_regprocedure('airlock.job_key(text)') IS NOT NULL AND count(*) FILTER (WHERE attname = 'input') = 1 AS supported,
-           count(*) FILTER (WHERE attname IN ('entered_at', 'refused')) = 2 AS stamped
+           count(*) FILTER (WHERE attname IN ('entered_at', 'refused', 'moves', 'dead_at', 'last_error', 'ended')) = 6 AS stamped
       FROM pg_attribute WHERE attrelid = 'airlock.external_effect_ledger'::regclass AND NOT attisdropped`);
   if (!schema.supported) throw new Error("Airlock requires the v1.32 ledger schema. Stop the workers and run the v1.32 Airlock upgrade first.");
   if (!schema.stamped) await a.db.query(LEDGER_RUN_SQL);
+  await a.db.query(LEDGER_OPS_SQL);
   await a.db.query(READ_JOURNAL_SQL);
   if (Object.values(a.effects).some((e) => e.secretFields?.length)) {
     if (a.seal === undefined) throw new Error("an effect reads a secret field, and the airlock holds no seal key (AIRLOCK_SEAL_KEY)");
@@ -484,19 +498,26 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
     await recorded;
     const { key } = payload as { key: string };
     const { rows: [l] } = await a.db.query(
-      "SELECT effect, row, input, outcome FROM airlock.external_effect_ledger WHERE key = $1",
+      "SELECT effect, row, input, outcome, ended FROM airlock.external_effect_ledger WHERE key = $1",
       [key],
     );
     if (l === undefined) throw new Error(`airlock.external_effect_ledger holds no ${key}`);
+    if (l.ended !== null) return;
     const effect = a.effects[l.effect] ?? die(`${key}: effect ${l.effect} is not in effects.json`);
     let settled = l.outcome ?? notDeployed(a.deployment, l.effect, effect.onError);
     const consumed: string[] = [];
     if (settled === null) {
       const { rows: [c] } = await a.db.query(
-        "UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 RETURNING entered, entered_at",
+        "UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL AND ended IS NULL RETURNING entered, entered_at",
         [key],
       );
-      settled = await perform(a, l.effect, effect, key, l.input, c.entered, (c.entered_at as Date).toISOString(), l.row, consumed);
+      if (c === undefined) {
+        const { rows: [current] } = await a.db.query("SELECT outcome, ended FROM airlock.external_effect_ledger WHERE key = $1", [key]);
+        if (current === undefined || current.ended !== null || current.outcome === null) return;
+        settled = current.outcome;
+      } else {
+        settled = await perform(a, l.effect, effect, key, l.input, c.entered, (c.entered_at as Date).toISOString(), l.row, consumed);
+      }
     }
     await settle(a, key, l, effect, settled, consumed);
   };

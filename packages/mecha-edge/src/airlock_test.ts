@@ -46,7 +46,7 @@ function released(effects: Effects, sinks: Record<string, Sink> = {}): { deploym
 
 // The object enqueues; this plays the dispatcher Worker, reaching the object
 // through the same two calls its RPC stub makes.
-function harness(db: PGlite, effects: Effects, cfg: PerformConfig = {}, gate?: Promise<void>, lease: { leaseMs?: number; leaseCapMs?: number; handlerTimeoutMs?: number; send?: (run: DispatchedRun) => void } = {}, sinks: Record<string, Sink> = {}) {
+function harness(db: PGlite, effects: Effects, cfg: PerformConfig = {}, gate?: Promise<void>, lease: { leaseMs?: number; leaseCapMs?: number; handlerTimeoutMs?: number; housekeepingMs?: number; send?: (run: DispatchedRun) => void } = {}, sinks: Record<string, Sink> = {}) {
   const { deployment, bridges } = released(effects, sinks)
   const queued: DispatchedRun[] = []
   const lines: string[] = []
@@ -64,6 +64,7 @@ function harness(db: PGlite, effects: Effects, cfg: PerformConfig = {}, gate?: P
     leaseMs: lease.leaseMs,
     leaseCapMs: lease.leaseCapMs,
     handlerTimeoutMs: lease.handlerTimeoutMs,
+    housekeepingMs: lease.housekeepingMs,
   })
   const cluster = { effectClaim: airlock.claim, effectAnswer: airlock.answer }
   const deliver = async () => {
@@ -1084,4 +1085,193 @@ Deno.test('an answer refused while the directory loads is held until the run\'s 
   const stuck = { ...cluster, effectAnswer: async () => { now += 400; throw loading() } }
   now = 0
   await assert.rejects(dispatchRun(stuck, { e: draft(3, () => ({ done: {} })) }, { key: 'e:d1', token: '1:0' }, DRAFTING, {}, { rpcBackoffMs: 1, now: () => now }), /loading/)
+})
+
+Deno.test('dead sweep deliveries stop at moves, surface in airlock.dead_letter, and resume only on redrive', async () => {
+  const db = await ledger(`
+    DO $$ BEGIN IF NOT EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service') THEN CREATE ROLE service; END IF; END $$;
+    ${ONE_DRAFT}
+    INSERT INTO generation_draft (id) VALUES ('d2');
+    INSERT INTO airlock.external_effect_ledger (key, effect, row, input) VALUES ('e:d2', 'e', '{"id":"d2"}', '{"secret":"keep"}');
+    SELECT graphile_worker.add_job('external_effect', json_build_object('key', 'e:d2'), job_key => airlock.job_key('e:d2'));
+    UPDATE graphile_worker._private_jobs SET attempts = max_attempts, last_error = 'sink unreachable'
+     WHERE key IN (airlock.job_key('e:d1'), airlock.job_key('e:d2'));
+    CREATE FUNCTION refuse_move() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF NEW.status IN ('done', 'failed') THEN RAISE EXCEPTION 'deterministic action failure' USING ERRCODE = '21000'; END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER refuse_move BEFORE UPDATE ON generation_draft FOR EACH ROW EXECUTE FUNCTION refuse_move();
+  `)
+  try {
+    const { airlock, lines } = harness(db, { e: draft(3, () => ({ done: {} }), { moves: 2 }) }, {}, undefined, { housekeepingMs: 0 })
+    const done = { target: 'done', kind: 'done' as const, data: {}, reconciled: false }
+    await db.query("UPDATE airlock.external_effect_ledger SET outcome = $1::jsonb WHERE key = 'e:d1'", [JSON.stringify(done)])
+
+    await airlock.drain()
+    assert.deepEqual((await db.query("SELECT key, moves, dead_at IS NOT NULL AS dead FROM airlock.external_effect_ledger ORDER BY key")).rows, [
+      { key: 'e:d1', moves: 1, dead: false },
+      { key: 'e:d2', moves: 1, dead: false },
+    ])
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM airlock.dead_letter")).rows[0].n, 0)
+
+    await airlock.drain()
+    const dead = (await db.query<{ key: string; effect: string; row: unknown; last_error: string; moves: number; refused: { sqlstate: string } | null }>(
+      "SELECT key, effect, row, last_error, moves, refused FROM airlock.dead_letter ORDER BY key")).rows
+    assert.equal(dead.length, 2)
+    assert.equal(dead[0].key, 'e:d1')
+    assert.equal(dead[0].moves, 2)
+    assert.match(dead[0].last_error, /deterministic action failure/)
+    assert.equal(dead[0].refused?.sqlstate, '21000')
+    assert.equal(dead[1].key, 'e:d2')
+    assert.equal(dead[1].moves, 2)
+    assert.ok(!('input' in dead[1]), 'dead_letter omits input')
+    assert.ok(lines.some((l) => l.startsWith('e:d1: parked as dead letter after 2 sweep deliveries:')), lines.join('\n'))
+
+    const linesBefore = lines.length
+    await airlock.drain()
+    assert.equal(lines.length, linesBefore, 'parked dead letters are skipped on later sweeps')
+
+    const priv = (await db.query<{ dl: boolean; ledger: boolean; redrive: boolean; end_inv: boolean }>(`
+      SELECT has_table_privilege('service', 'airlock.dead_letter', 'SELECT') AS dl,
+             has_table_privilege('service', 'airlock.external_effect_ledger', 'SELECT') AS ledger,
+             has_function_privilege('service', 'airlock.redrive(text)', 'EXECUTE') AS redrive,
+             has_function_privilege('service', 'airlock.end_invocation(text, text, text, text, text)', 'EXECUTE') AS end_inv`)).rows[0]
+    assert.deepEqual(priv, { dl: true, ledger: false, redrive: false, end_inv: false })
+
+    await assert.rejects(db.query("SELECT airlock.redrive('e:missing')"), /holds no e:missing/)
+    await db.exec("DROP TRIGGER refuse_move ON generation_draft")
+    await db.query("SELECT airlock.redrive('e:d1')")
+    await assert.rejects(db.query("SELECT airlock.redrive('e:d1')"), /not a dead letter/)
+
+    await airlock.drain()
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'done')
+    assert.equal(await status(db, 'generation_draft', 'd2'), 'drafting', 'd2 stays parked until redriven')
+    assert.deepEqual((await db.query("SELECT key FROM airlock.dead_letter")).rows, [{ key: 'e:d2' }])
+  } finally {
+    await db.close()
+  }
+})
+
+Deno.test('end_invocation forces a stuck row out without re-running onDone and fences late runs', async () => {
+  const db = await ledger(`
+    ${ONE_DRAFT}
+    INSERT INTO generation_draft (id) VALUES ('d2');
+    INSERT INTO airlock.external_effect_ledger (key, effect, row, input) VALUES ('e:d2', 'e', '{"id":"d2"}', '{}');
+    SELECT graphile_worker.add_job('external_effect', json_build_object('key', 'e:d2'), job_key => airlock.job_key('e:d2'));
+    CREATE FUNCTION guard_draft() RETURNS trigger LANGUAGE plpgsql AS $$
+    DECLARE
+      outcome jsonb;
+      ending_ok boolean;
+    BEGIN
+      IF TG_OP = 'UPDATE' AND OLD.status = NEW.status THEN RETURN NEW; END IF;
+      IF TG_OP = 'UPDATE' AND OLD.status = 'drafting' THEN
+        IF coalesce(current_setting('airlock.ending', true), '') <> '' THEN
+          IF current_setting('airlock.ending', true) IS DISTINCT FROM jsonb_build_object('key', 'e:' || OLD.id, 'target', NEW.status)::text THEN
+            RAISE EXCEPTION 'bad ending guc';
+          END IF;
+          EXECUTE 'SELECT EXISTS (SELECT 1 FROM airlock.external_effect_ledger WHERE key = $1 AND ended->>''target'' = $2)'
+            INTO ending_ok USING 'e:' || OLD.id, NEW.status;
+          IF NOT ending_ok THEN RAISE EXCEPTION 'missing ended record'; END IF;
+          PERFORM set_config('airlock.ending', 'ended', true);
+          RETURN NEW;
+        END IF;
+        SELECT l.outcome INTO outcome FROM airlock.external_effect_ledger l WHERE l.key = 'e:' || OLD.id;
+        IF outcome IS NULL OR outcome->>'target' IS DISTINCT FROM NEW.status THEN
+          RAISE EXCEPTION 'leaves drafting only by recorded outcome';
+        END IF;
+        IF NEW.status = 'done' THEN
+          RAISE EXCEPTION 'onDone bug' USING ERRCODE = '21000';
+        END IF;
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER guard_draft BEFORE UPDATE ON generation_draft FOR EACH ROW EXECUTE FUNCTION guard_draft();
+  `)
+  try {
+    const { airlock } = harness(db, { e: draft(3, () => ({ done: {} }), { moves: 1 }) }, {}, undefined, { housekeepingMs: 0 })
+    const done = { target: 'done', kind: 'done' as const, data: { paid: true }, reconciled: false }
+    await db.query("UPDATE airlock.external_effect_ledger SET outcome = $1::jsonb WHERE key = 'e:d1'", [JSON.stringify(done)])
+    await db.query("UPDATE graphile_worker._private_jobs SET attempts = max_attempts, last_error = 'dead' WHERE key = airlock.job_key('e:d1')")
+    await airlock.drain()
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM airlock.dead_letter WHERE key = 'e:d1'")).rows[0].n, 1)
+
+    await assert.rejects(db.query("SELECT airlock.end_invocation('e:d1', 'generation_draft', 'status', 'failed', '   ')"), /reason is required/)
+    await assert.rejects(db.query("SELECT airlock.end_invocation('e:d1', 'generation_draft', 'status', NULL, 'abort')"), /target state is required/)
+    await assert.rejects(db.query("SELECT airlock.end_invocation('e:missing', 'generation_draft', 'status', 'failed', 'abort')"), /holds no e:missing/)
+
+    await db.query("SELECT airlock.end_invocation('e:d1', 'generation_draft', 'status', 'failed', 'onDone broken')")
+    assert.equal(await status(db, 'generation_draft', 'd1'), 'failed')
+    const l1 = (await db.query<{ outcome: unknown; refused: { sqlstate: string }; dead_at: unknown; ended: { target: string; reason: string; by: string } }>(
+      "SELECT outcome, refused, dead_at, ended FROM airlock.external_effect_ledger WHERE key = 'e:d1'")).rows[0]
+    assert.deepEqual(l1.outcome, done, 'recorded outcome stands')
+    assert.equal(l1.refused.sqlstate, '21000', 'recorded refusal stands')
+    assert.equal(l1.dead_at, null)
+    assert.equal(l1.ended.target, 'failed')
+    assert.equal(l1.ended.reason, 'onDone broken')
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM airlock.dead_letter WHERE key = 'e:d1'")).rows[0].n, 0)
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM graphile_worker._private_jobs WHERE key = airlock.job_key('e:d1')")).rows[0].n, 0)
+
+    await assert.rejects(db.query("SELECT airlock.end_invocation('e:d1', 'generation_draft', 'status', 'failed', 'again')"), /already ended/)
+    await assert.rejects(db.query("SELECT airlock.redrive('e:d1')"), /was ended/)
+
+    // Ending an in-flight (outcome IS NULL) invocation fences subsequent claim/answer/drain.
+    await airlock.drain()
+    const token = (await db.query<{ t: string }>("SELECT id || ':' || revision AS t FROM graphile_worker._private_jobs WHERE key = airlock.job_key('e:d2')")).rows[0].t
+    await db.query("SELECT airlock.end_invocation('e:d2', 'generation_draft', 'status', 'failed', 'operator cancel')")
+    assert.equal(await status(db, 'generation_draft', 'd2'), 'failed')
+    assert.equal(await airlock.claim('e:d2', token, 'worker-1'), null)
+    await airlock.answer('e:d2', 1, { outcome: done })
+    assert.equal(await status(db, 'generation_draft', 'd2'), 'failed')
+    assert.equal((await db.query<{ outcome: unknown }>("SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'e:d2'")).rows[0].outcome, null)
+
+    // A row no longer in its invoking state cannot be ended.
+    await db.query("UPDATE generation_draft SET status = 'done' WHERE id = 'd2'")
+    await db.query("UPDATE airlock.external_effect_ledger SET ended = NULL WHERE key = 'e:d2'")
+    await assert.rejects(db.query("SELECT airlock.end_invocation('e:d2', 'generation_draft', 'status', 'failed', 'too late')"), /not in its invoking state/)
+
+    // A late answer or LANDED_SQL cannot clear refused after end_invocation.
+    await db.query("UPDATE airlock.external_effect_ledger SET ended = jsonb_build_object('target', 'failed') WHERE key = 'e:d2'")
+    await db.query("UPDATE airlock.external_effect_ledger SET refused = jsonb_build_object('message', 'kept') WHERE key = 'e:d2'")
+    await airlock.answer('e:d2', 1, { outcome: done })
+    assert.deepEqual((await db.query<{ refused: unknown }>("SELECT refused FROM airlock.external_effect_ledger WHERE key = 'e:d2'")).rows[0].refused, { message: 'kept' })
+  } finally {
+    await db.close()
+  }
+})
+
+Deno.test('readDue schedules next housekeeping sweep while exhausted un-parked jobs remain', async () => {
+  const db = await ledger(`
+    ${ONE_DRAFT}
+    CREATE FUNCTION refuse_done() RETURNS trigger LANGUAGE plpgsql AS $$
+    BEGIN
+      IF TG_OP = 'UPDATE' AND OLD.status = 'drafting' AND NEW.status = 'done' THEN
+        RAISE EXCEPTION 'onDone bug';
+      END IF;
+      RETURN NEW;
+    END $$;
+    CREATE TRIGGER refuse_done BEFORE UPDATE ON generation_draft FOR EACH ROW EXECUTE FUNCTION refuse_done();
+  `)
+  try {
+    const { airlock, retried } = harness(db, { e: draft(3, () => ({ done: {} }), { moves: 2 }) }, {}, undefined, { housekeepingMs: 50 })
+    const done = { target: 'done', kind: 'done' as const, data: {}, reconciled: false }
+    await db.query("UPDATE airlock.external_effect_ledger SET outcome = $1::jsonb WHERE key = 'e:d1'", [JSON.stringify(done)])
+    await db.query("UPDATE graphile_worker._private_jobs SET attempts = max_attempts, last_error = 'dead' WHERE key = airlock.job_key('e:d1')")
+
+    // First sweep fails once (moves=1/2); retryAt() stays scheduled for the next housekeeping sweep.
+    const beforeFirst = Date.now()
+    await airlock.drain()
+    const firstDue = airlock.retryAt()
+    assert.notEqual(firstDue, null)
+    assert.ok(firstDue! >= beforeFirst && firstDue! <= beforeFirst + 500)
+    assert.equal(retried(), 1)
+
+    await new Promise((r) => setTimeout(r, 60))
+    await airlock.drain()
+    // Second sweep parks dead_at (moves=2/2); retryAt() clears to null.
+    assert.equal(airlock.retryAt(), null)
+    assert.equal((await db.query<{ n: number }>("SELECT count(*)::int AS n FROM airlock.dead_letter WHERE key = 'e:d1'")).rows[0].n, 1)
+  } finally {
+    await db.close()
+  }
 })

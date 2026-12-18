@@ -9,7 +9,7 @@
 // machine here, in the object's database
 // ([[../../../docs/archive/2026-11-06-edge-airlock-dispatcher]]).
 import type { PGlite } from '@electric-sql/pglite'
-import { type Effect, LANDED_SQL, LEDGER_RUN_SQL, ledgerKeySql, outcome, type Outcome, refusal, refusedSql, skipped, step } from '../../../services/airlock/reentry.ts'
+import { DEFAULT_MOVES, type Effect, LANDED_SQL, LEDGER_OPS_SQL, LEDGER_RUN_SQL, ledgerKeySql, moveLimit, outcome, type Outcome, RECORD_SWEEP_FAILURE_SQL, refusal, refusedSql, skipped, step } from '../../../services/airlock/reentry.ts'
 import { type Deployment, notDeployed } from '../../../services/airlock/config.ts'
 import { Logger, runOnce } from 'graphile-worker'
 import type { EventEmitter } from 'node:events'
@@ -44,6 +44,7 @@ export interface EdgeAirlockConfig {
   /** The dispatcher's bound on one handler call, which a claimed run's lease
    * is derived from. */
   handlerTimeoutMs?: number
+  housekeepingMs?: number
 }
 
 export interface EdgeAirlock {
@@ -76,7 +77,7 @@ const q = (name: string) => `"${name.replaceAll('"', '""')}"`
 const backoffSeconds = (entered: number) => Math.round(Math.exp(Math.min(entered, 10)))
 
 export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
-  const { db, serialize, effects, deployment, dispatch, log = console.error, retry, leaseMs = LEASE_MS, leaseCapMs = LEASE_CAP_MS, handlerTimeoutMs = HANDLER_TIMEOUT_MS } = cfg
+  const { db, serialize, effects, deployment, dispatch, log = console.error, retry, leaseMs = LEASE_MS, leaseCapMs = LEASE_CAP_MS, handlerTimeoutMs = HANDLER_TIMEOUT_MS, housekeepingMs = HOUSEKEEPING_MS } = cfg
   const pool = new GraphilePool(db, serialize)
   const failed = (e: unknown) => log(`graphile's pool: ${e instanceof Error ? e.message : String(e)}`)
   pool.on('error', failed)
@@ -104,38 +105,45 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
     return { token: `${j.id}:${j.revision}`, until: new Date(j.run_at).getTime() }
   }
 
-  // The column a claim records its run's instant in (sink.at), brought once
-  // per object before its first claim, as the container airlock brings it at
-  // its start: a retained database's recorded airlock.sql stays as it was.
-  let ledgerReady: Promise<void> | undefined
-  // A failed bringing is asked again by the next claim, not kept as every
-  // claim's answer.
-  const ledgerRun = () => ledgerReady ??= serialize(async () => { await db.exec(LEDGER_RUN_SQL) }, 'low')
-    .catch((e) => {
-      ledgerReady = undefined
+  // The ledger extensions (run instant, refusal, dead letters, operator end),
+  // brought once per object before any claim, move, or sweep: a retained
+  // database's recorded airlock.sql stays as it was.
+  let ledgerReady = false
+  let ledgerLoading: Promise<void> | undefined
+  const ensureLedger = async () => {
+    if (ledgerReady) return
+    await db.exec(LEDGER_RUN_SQL)
+    await db.exec(LEDGER_OPS_SQL)
+    ledgerReady = true
+  }
+  // A failed bringing is asked again by the next caller, not kept as every
+  // caller's answer.
+  const ledgerRun = () => {
+    if (ledgerReady) return Promise.resolve()
+    return ledgerLoading ??= serialize(ensureLedger, 'low').catch((e) => {
+      ledgerLoading = undefined
       throw e
     })
+  }
 
   // The outcome is recorded once; the move follows the recorded one, so an
   // answer delivered again, or a later run's, moves nothing differently.
   async function settle(key: string, rowKey: Record<string, unknown>, effect: Effect, settled: Outcome): Promise<void> {
+    await ensureLedger()
     await db.query(
-      'UPDATE airlock.external_effect_ledger SET outcome = $2::jsonb, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL',
+      'UPDATE airlock.external_effect_ledger SET outcome = $2::jsonb, settled_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL AND ended IS NULL',
       [key, JSON.stringify(settled)],
     )
-    const { rows: [{ outcome: recorded }] } = await db.query<{ outcome: Outcome }>('SELECT outcome FROM airlock.external_effect_ledger WHERE key = $1', [key])
-    await move(key, rowKey, effect, recorded)
+    const { rows: [recorded] } = await db.query<{ outcome: Outcome | null; ended: unknown | null }>('SELECT outcome, ended FROM airlock.external_effect_ledger WHERE key = $1', [key])
+    if (recorded === undefined || recorded.ended !== null || recorded.outcome === null) return
+    await move(key, rowKey, effect, recorded.outcome)
   }
 
   // A move the database refuses is recorded on the ledger and thrown; the
   // outcome stands, as the container airlock does (services/airlock/airlock.ts
-  // move). Settles run serialized, so the column is brought here directly.
-  let refusable = false
+  // move). Settles run serialized, so the ledger columns are brought here directly.
   async function move(key: string, rowKey: Record<string, unknown>, effect: Effect, recorded: Outcome): Promise<void> {
-    if (!refusable) {
-      await db.exec(LEDGER_RUN_SQL)
-      refusable = true
-    }
+    await ensureLedger()
     // Only the invocation the ledger key names moves: a row back in the state
     // for another invocation is that one's, and a late answer leaves it there.
     const match = effect.row.map((c, i) => `${q(c)}::text = $${i + 4}`).join(' AND ')
@@ -167,10 +175,32 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
     await db.query(LANDED_SQL, [key])
   }
 
+  const hasOpsColumns = async (): Promise<boolean> =>
+    ledgerReady || (await db.query<{ ok: boolean }>(`
+      SELECT count(*) = 2 AS ok FROM pg_attribute
+       WHERE attrelid = to_regclass('airlock.external_effect_ledger')
+         AND attname IN ('dead_at', 'ended') AND NOT attisdropped`)).rows[0]?.ok === true
+
   async function readDue(): Promise<void> {
     const { rows: [next] } = await db.query<{ at: Date | null }>(`SELECT min(run_at) AS at FROM graphile_worker._private_jobs
                                                                     WHERE locked_at IS NULL AND attempts < max_attempts`)
-    due = next.at === null ? null : new Date(next.at).getTime()
+    const hasOps = await hasOpsColumns()
+    const { rows: [exhausted] } = await db.query<{ pending: boolean }>(`
+      SELECT EXISTS (
+        SELECT 1 FROM graphile_worker._private_jobs j
+        JOIN graphile_worker._private_tasks t ON t.id = j.task_id
+        JOIN airlock.external_effect_ledger l ON l.key = j.payload->>'key'
+        WHERE t.identifier = 'external_effect' AND j.key IS NOT NULL
+          AND j.attempts >= j.max_attempts AND j.locked_at IS NULL
+          ${hasOps ? 'AND l.dead_at IS NULL AND l.ended IS NULL' : ''}
+      ) AS pending`)
+    const jobDue = next.at === null ? null : new Date(next.at).getTime()
+    if (exhausted.pending) {
+      const sweepAt = Math.max(housekept + housekeepingMs, Date.now())
+      due = jobDue === null ? sweepAt : Math.min(jobDue, sweepAt)
+    } else {
+      due = jobDue
+    }
   }
 
   // An object holds the only worker, so a job locked when it boots was locked
@@ -189,24 +219,37 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
   // stripped of its key when a lease replaced it is superseded, not the key's.
   let housekept = -Infinity
   async function settleDead(): Promise<number> {
-    if (Date.now() - housekept < HOUSEKEEPING_MS) return 0
+    if (Date.now() - housekept < housekeepingMs) return 0
     housekept = Date.now()
-    const { rows } = await serialize(() =>
-      db.query<{ key: string; last_error: string | null; effect: string; row: Record<string, unknown>; outcome: Outcome | null }>(`
+    const { rows } = await serialize(async () => {
+      const hasOps = await hasOpsColumns()
+      return db.query<{ key: string; last_error: string | null; effect: string; row: Record<string, unknown>; outcome: Outcome | null }>(`
         SELECT l.key, j.last_error, l.effect, l.row, l.outcome
           FROM graphile_worker._private_jobs j
           JOIN graphile_worker._private_tasks t ON t.id = j.task_id
           JOIN airlock.external_effect_ledger l ON l.key = j.payload->>'key'
-         WHERE t.identifier = 'external_effect' AND j.key IS NOT NULL AND j.attempts >= j.max_attempts AND j.locked_at IS NULL`), 'low')
+         WHERE t.identifier = 'external_effect' AND j.key IS NOT NULL AND j.attempts >= j.max_attempts AND j.locked_at IS NULL
+           ${hasOps ? 'AND l.dead_at IS NULL AND l.ended IS NULL' : ''}`)
+    }, 'low')
+    if (rows.length > 0) await ledgerRun()
     let settled = 0
     for (const r of rows) {
+      let declaration: Effect | undefined
       try {
-        const declaration = spec(r.key, r.effect).declaration
+        declaration = spec(r.key, r.effect).declaration
         if (r.outcome === null) log(`${r.key}: the queue gave up with no outcome, so unknown: ${r.last_error}`)
-        await serialize(() => settle(r.key, r.row, declaration, r.outcome ?? { ...outcome(declaration, 'unknown', false), data: { dead: r.last_error } }), 'low')
+        await serialize(() => settle(r.key, r.row, declaration!, r.outcome ?? { ...outcome(declaration!, 'unknown', false), data: { dead: r.last_error } }), 'low')
         settled++
       } catch (e) {
-        log(`${r.key}: not settled at this sweep: ${e instanceof Error ? e.message : String(e)}`)
+        const limit = declaration ? moveLimit(declaration) : DEFAULT_MOVES
+        const message = e instanceof Error ? e.message : String(e)
+        const { rows: [recorded] } = await serialize(() =>
+          db.query<{ moves: number; dead: boolean }>(RECORD_SWEEP_FAILURE_SQL, [r.key, message, limit]), 'low')
+        if (recorded?.dead) {
+          log(`${r.key}: parked as dead letter after ${recorded.moves} sweep deliveries: ${message}`)
+        } else {
+          log(`${r.key}: not settled at this sweep (${recorded?.moves ?? '?'}/${limit}): ${message}`)
+        }
       }
     }
     return settled
@@ -241,9 +284,15 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
   // object was evicted after the commit, leaves the lease to send it again.
   async function pass(): Promise<number> {
     if (Object.keys(effects).length === 0) return 0
-    const present = await serialize(async () => {
-      const { rows } = await db.query<{ ok: boolean }>(`SELECT to_regclass('airlock.external_effect_ledger') IS NOT NULL AS ok`)
-      return rows[0]?.ok ?? false
+    const { ok: present, has_ended: hasEnded } = await serialize(async () => {
+      const { rows } = await db.query<{ ok: boolean; has_ended: boolean }>(`
+        SELECT to_regclass('airlock.external_effect_ledger') IS NOT NULL AS ok,
+               EXISTS (
+                 SELECT 1 FROM pg_attribute
+                  WHERE attrelid = to_regclass('airlock.external_effect_ledger')
+                    AND attname = 'ended' AND NOT attisdropped
+               ) AS has_ended`)
+      return rows[0] ?? { ok: false, has_ended: false }
     }, 'low')
     if (!present) return 0
     await unlockEvicted()
@@ -264,10 +313,12 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
       taskList: {
         external_effect: async (payload) => {
           const { key, sends = 0 } = payload as { key: string } & Lease
+          const selectEnded = hasEnded || ledgerReady
           const { rows: [l] } = await serialize(() =>
-            db.query<{ effect: string; row: Record<string, unknown>; entered: number; outcome: Outcome | null }>(
-              'SELECT effect, row, entered, outcome FROM airlock.external_effect_ledger WHERE key = $1', [key]), 'low')
+            db.query<{ effect: string; row: Record<string, unknown>; entered: number; outcome: Outcome | null; ended?: unknown | null }>(
+              `SELECT effect, row, entered, outcome${selectEnded ? ', ended' : ''} FROM airlock.external_effect_ledger WHERE key = $1`, [key]), 'low')
           if (l === undefined) throw new Error(`airlock.external_effect_ledger holds no ${key}`)
+          if (selectEnded && l.ended !== null) return
           const declaration = spec(key, l.effect).declaration
           const known = l.outcome ?? notDeployed(deployment ?? die(`${key}: the object runs as no deployment, which says whether it reaches ${l.effect}`), l.effect, declaration.onError) ?? beyond(declaration, l.entered + 1)
           if (known !== null) {
@@ -346,7 +397,7 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
         if (current.payload.claimed !== token || current.payload.claimant !== claimant) return null
         const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown>; entered_at: Date }>(
           `UPDATE airlock.external_effect_ledger SET entered_at = coalesce(entered_at, clock_timestamp())
-            WHERE key = $1 AND outcome IS NULL AND entered = $2
+            WHERE key = $1 AND outcome IS NULL AND ended IS NULL AND entered = $2
             RETURNING effect, input, row, entered_at`, [key, current.payload.entered])
         if (l === undefined) return null
         const declaration = spec(key, l.effect).declaration
@@ -355,7 +406,7 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
         return { kind: 'run' as const, run: { effect: l.effect, input: l.input, row: l.row, entered: current.payload.entered!, at: l.entered_at.toISOString(), until: new Date(current.run_at).getTime() } }
       }
       const { rows: [l] } = await tx.query<{ effect: string; input: unknown; row: Record<string, unknown>; entered: number; entered_at: Date }>(
-        `UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL
+        `UPDATE airlock.external_effect_ledger SET entered = entered + 1, entered_at = clock_timestamp() WHERE key = $1 AND outcome IS NULL AND ended IS NULL
          RETURNING effect, input, row, entered, entered_at`, [key])
       if (l === undefined) return null
       const declaration = spec(key, l.effect).declaration
@@ -384,12 +435,14 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
   }
 
   async function answer(key: string, entered: number, given: RunAnswer): Promise<void> {
+    await ledgerRun()
     // Answers, drains and settles share the object's one serialized
     // connection, so a read here holds until this answer is applied.
     const settled = await serialize(async () => {
-      const { rows: [l] } = await db.query<{ effect: string; row: Record<string, unknown>; entered: number; outcome: Outcome | null }>(
-        'SELECT effect, row, entered, outcome FROM airlock.external_effect_ledger WHERE key = $1', [key])
+      const { rows: [l] } = await db.query<{ effect: string; row: Record<string, unknown>; entered: number; outcome: Outcome | null; ended: unknown | null }>(
+        'SELECT effect, row, entered, outcome, ended FROM airlock.external_effect_ledger WHERE key = $1', [key])
       if (l === undefined) throw new Error(`airlock.external_effect_ledger holds no ${key}`)
+      if (l.ended !== null) return false
       const declaration = spec(key, l.effect).declaration
       if ('outcome' in given) {
         await settle(key, l.row, declaration, given.outcome)
@@ -418,8 +471,9 @@ export function createEdgeAirlock(cfg: EdgeAirlockConfig): EdgeAirlock {
 
   async function awaiting(names: string[], pk: string, id: string, except: string): Promise<boolean> {
     if (names.length === 0) return false
+    await ledgerRun()
     return await serialize(async () => (await db.query<{ awaited: boolean }>(
-      `SELECT EXISTS (SELECT 1 FROM airlock.external_effect_ledger WHERE key <> $1 AND outcome IS NULL AND effect = ANY($2) AND row->>$3 = $4) AS awaited`,
+      `SELECT EXISTS (SELECT 1 FROM airlock.external_effect_ledger WHERE key <> $1 AND outcome IS NULL AND ended IS NULL AND effect = ANY($2) AND row->>$3 = $4) AS awaited`,
       [except, names, pk, id])).rows[0].awaited, 'low')
   }
 

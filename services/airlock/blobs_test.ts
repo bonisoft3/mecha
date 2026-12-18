@@ -1,5 +1,5 @@
 import { assertEquals, assertMatch, assertRejects } from "@std/assert";
-import { type BlobStore, contentBlob, daprBlobs, stowed } from "./blobs.ts";
+import { type BlobStore, contentBlob, daprBlobs, s3Blobs, stowed } from "./blobs.ts";
 
 const plane = () => {
   const objects = new Map<string, { bytes: Uint8Array; type: string }>();
@@ -108,6 +108,44 @@ Deno.test("daprBlobs sends exact-case Content-Type when storing a blob", async (
       data: btoa("%PDF-1.7"),
       metadata: { key: "effects/a.pdf", "Content-Type": "application/pdf" },
     });
+  } finally {
+    globalThis.fetch = originalFetch;
+  }
+});
+
+Deno.test("s3Blobs puts, gets, and round-trips stowed and contentBlob against rclone-s3", async () => {
+  const originalFetch = globalThis.fetch;
+  const objects = new Map<string, { bytes: Uint8Array; type: string | null }>();
+  globalThis.fetch = (async (input: string | URL | Request, init?: RequestInit) => {
+    const url = String(input);
+    const key = url.replace(/^http:\/\/127\.0\.0\.1:3900\/mecha-objects\//, "");
+    if (init?.method === "PUT") {
+      if (key.endsWith("fail.png")) return new Response("denied", { status: 403 });
+      const headers = new Headers(init.headers);
+      objects.set(key, { bytes: new Uint8Array(init.body as Uint8Array), type: headers.get("content-type") });
+      return new Response(null, { status: 200 });
+    }
+    const found = objects.get(key);
+    return found ? new Response(found.bytes as Uint8Array<ArrayBuffer>, { status: 200 }) : new Response("not found", { status: 404 });
+  }) as typeof fetch;
+  try {
+    const store = s3Blobs("http://127.0.0.1:3900/", "/img/insecure/plain/s3://mecha-objects/");
+    const png = new TextEncoder().encode("png-data");
+    const pdf = new TextEncoder().encode("%PDF-1.7");
+    const pngAnswer = await stowed({ done: { image: { $blob: { bytes: png, type: "image/png" } } } }, "k1", store);
+    const pdfAnswer = await stowed({ done: { file: { $blob: { bytes: pdf, type: "application/pdf" } } } }, "k2", store);
+    const pngUrl = (pngAnswer as { done: { image: string } }).done.image;
+    const pdfUrl = (pdfAnswer as { done: { file: string } }).done.file;
+    assertMatch(pngUrl, /^\/img\/insecure\/plain\/s3:\/\/mecha-objects\/effects\/[0-9a-f]{64}\.png$/);
+    assertMatch(pdfUrl, /^\/blobs\/mecha-objects\/effects\/[0-9a-f]{64}\.pdf$/);
+    const pngKey = pngUrl.slice("/img/insecure/plain/s3://mecha-objects/".length);
+    const pdfKey = pdfUrl.slice("/blobs/mecha-objects/".length);
+    assertEquals(objects.get(pngKey)?.type, "image/png");
+    assertEquals(objects.get(pdfKey)?.type, "application/pdf");
+    assertEquals(await contentBlob(store, pngKey), png);
+    assertEquals(await contentBlob(store, pdfKey), pdf);
+    await assertRejects(() => store.put("effects/fail.png", png, "image/png"), Error, "PUT effects/fail.png answered 403");
+    await assertRejects(() => store.get("effects/missing.png"), Error, "GET effects/missing.png answered 404");
   } finally {
     globalThis.fetch = originalFetch;
   }

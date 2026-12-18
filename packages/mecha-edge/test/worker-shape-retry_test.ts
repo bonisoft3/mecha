@@ -116,7 +116,9 @@ Deno.test('account-only reads bypass the edge cache and private bytes require an
     assert.equal(await res?.text(), String(reads))
   }
   assert.equal(reads, 3)
-  for (const path of ['/blobs/mecha-objects/effects/file.pdf', '/img/insecure/plain/s3://mecha-objects/effects/file.pdf']) {
+  assert.equal((await accountResources(new Request('https://test/blobs/mecha-objects/effects/file.pdf'), env))?.status, 401)
+  assert.equal((await accountResources(new Request('https://test/blobs/mecha-objects/effects/file.pdf', { method: 'POST', headers: { 'x-forwarded-method': 'GET' } }), env))?.status, 403)
+  for (const path of ['/blobs/other-bucket/file.pdf', '/blobs/mecha-objects/../secret.pdf', '/blobs/mecha-objects/%2e%2e/secret.pdf', '/blobs/mecha-objects/a%5Cb.pdf', '/blobs/mecha-objects/a%20b.pdf', '/img/insecure/plain/s3://mecha-objects/effects/file.pdf']) {
     const res = await accountResources(new Request('https://test' + path), env)
     assert.equal(res?.status, 403)
   }

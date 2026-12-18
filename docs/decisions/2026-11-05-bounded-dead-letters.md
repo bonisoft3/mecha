@@ -2,12 +2,12 @@
 type: decision
 title: Bounded dead letters
 description: Caps how often Airlock re-delivers a move that keeps failing, parks the key as a dead letter the program can read, and resumes it only by an explicit redrive.
-status: unbuilt
+status: built
 ---
 
 # Bounded dead letters
 
-**Status: unbuilt, proposed 5 November 2026.**
+**Status: built, proposed 5 November 2026.**
 
 ## The problem
 

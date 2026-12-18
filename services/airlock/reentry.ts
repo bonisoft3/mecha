@@ -12,9 +12,141 @@
 import { endowable } from "../compute/language.ts";
 
 /** The instant each run began, recorded as the ledger counts it and handed to
- * the handler as `sink.at`. Brought at the airlock's start, as read.ts's
- * journal is, so a retained edge database's recorded airlock.sql is unchanged. */
-export const LEDGER_RUN_SQL = "ALTER TABLE airlock.external_effect_ledger ADD COLUMN IF NOT EXISTS entered_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS refused JSONB";
+ * the handler as `sink.at`, along with refusal, dead-letter, and operator-end
+ * columns. Brought at the airlock's start, as read.ts's journal is, so a
+ * retained edge database's recorded airlock.sql is unchanged. */
+export const LEDGER_RUN_SQL =
+  "ALTER TABLE airlock.external_effect_ledger ADD COLUMN IF NOT EXISTS entered_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS refused JSONB, ADD COLUMN IF NOT EXISTS moves INT NOT NULL DEFAULT 0, ADD COLUMN IF NOT EXISTS dead_at TIMESTAMPTZ, ADD COLUMN IF NOT EXISTS last_error TEXT, ADD COLUMN IF NOT EXISTS ended JSONB";
+
+export const DEFAULT_MOVES = 10;
+
+export const moveLimit = (effect: Pick<Effect, "moves">): number => effect.moves ?? DEFAULT_MOVES;
+
+export const RECORD_SWEEP_FAILURE_SQL =
+  "UPDATE airlock.external_effect_ledger SET moves = moves + 1, last_error = $2, dead_at = CASE WHEN moves + 1 >= $3 THEN clock_timestamp() ELSE dead_at END WHERE key = $1 AND ended IS NULL AND dead_at IS NULL RETURNING moves, dead_at IS NOT NULL AS dead";
+
+/** Dead-letter view and operator recovery routines, brought idempotently at
+ * the airlock's start and edge boot after LEDGER_RUN_SQL. `service` reads
+ * `airlock.dead_letter` without seeing `input`; `redrive` and
+ * `end_invocation` remain owner-only. */
+export const LEDGER_OPS_SQL = `
+CREATE OR REPLACE VIEW airlock.dead_letter AS
+SELECT key, effect, row, last_error, moves, dead_at, refused
+  FROM airlock.external_effect_ledger
+ WHERE dead_at IS NOT NULL AND ended IS NULL;
+
+CREATE OR REPLACE FUNCTION airlock.redrive(p_key text) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = airlock, pg_catalog AS $$
+DECLARE
+  v_dead_at timestamptz;
+  v_ended jsonb;
+BEGIN
+  SELECT dead_at, ended INTO v_dead_at, v_ended
+    FROM airlock.external_effect_ledger
+   WHERE key = p_key
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'airlock.external_effect_ledger holds no %', p_key USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_ended IS NOT NULL THEN
+    RAISE EXCEPTION 'invocation % was ended and cannot be redriven', p_key USING ERRCODE = 'check_violation';
+  END IF;
+  IF v_dead_at IS NULL THEN
+    RAISE EXCEPTION 'invocation % is not a dead letter', p_key USING ERRCODE = 'check_violation';
+  END IF;
+  UPDATE airlock.external_effect_ledger
+     SET dead_at = NULL, moves = 0, last_error = NULL
+   WHERE key = p_key;
+END
+$$;
+
+CREATE OR REPLACE FUNCTION airlock.end_invocation(p_key text, p_table text, p_field text, p_target text, p_reason text) RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = airlock, public, pg_catalog AS $$
+DECLARE
+  v_row jsonb;
+  v_ended jsonb;
+  v_where text;
+  v_count integer;
+BEGIN
+  IF p_reason IS NULL OR btrim(p_reason) = '' THEN
+    RAISE EXCEPTION 'reason is required to end an invocation' USING ERRCODE = 'check_violation';
+  END IF;
+  IF p_target IS NULL OR btrim(p_target) = '' THEN
+    RAISE EXCEPTION 'target state is required to end an invocation' USING ERRCODE = 'check_violation';
+  END IF;
+  IF NOT EXISTS (
+    SELECT 1 FROM pg_class c JOIN pg_namespace n ON n.oid = c.relnamespace
+     WHERE n.nspname = 'public' AND c.relname = p_table AND c.relkind IN ('r', 'p')
+  ) THEN
+    RAISE EXCEPTION 'table % does not exist in public', p_table USING ERRCODE = 'undefined_table';
+  END IF;
+  SELECT row, ended INTO v_row, v_ended
+    FROM airlock.external_effect_ledger
+   WHERE key = p_key
+   FOR UPDATE;
+  IF NOT FOUND THEN
+    RAISE EXCEPTION 'airlock.external_effect_ledger holds no %', p_key USING ERRCODE = 'no_data_found';
+  END IF;
+  IF v_ended IS NOT NULL THEN
+    RAISE EXCEPTION 'invocation % was already ended', p_key USING ERRCODE = 'check_violation';
+  END IF;
+  UPDATE airlock.external_effect_ledger
+     SET ended = jsonb_build_object('at', clock_timestamp(), 'by', session_user, 'target', p_target, 'reason', p_reason),
+         dead_at = NULL
+   WHERE key = p_key;
+  SELECT string_agg(format('%I::text = %L', k, v), ' AND ') INTO v_where
+    FROM jsonb_each_text(v_row) AS t(k, v);
+  IF v_where IS NULL THEN
+    RAISE EXCEPTION 'invocation % holds no row key', p_key USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM set_config('airlock.ending', jsonb_build_object('key', p_key, 'target', p_target)::text, true);
+  EXECUTE format('UPDATE public.%I SET %I = $1 WHERE %s', p_table, p_field, v_where) USING p_target;
+  GET DIAGNOSTICS v_count = ROW_COUNT;
+  IF v_count <> 1 THEN
+    PERFORM set_config('airlock.ending', '', true);
+    RAISE EXCEPTION 'invocation % matched % rows in %', p_key, v_count, p_table USING ERRCODE = 'check_violation';
+  END IF;
+  IF current_setting('airlock.ending', true) IS DISTINCT FROM 'ended' THEN
+    PERFORM set_config('airlock.ending', '', true);
+    RAISE EXCEPTION 'invocation % is not in its invoking state', p_key USING ERRCODE = 'check_violation';
+  END IF;
+  PERFORM set_config('airlock.ending', '', true);
+  IF to_regprocedure('graphile_worker.remove_job(text)') IS NOT NULL AND to_regprocedure('airlock.job_key(text)') IS NOT NULL THEN
+    PERFORM graphile_worker.remove_job(airlock.job_key(p_key));
+  END IF;
+END
+$$;
+
+REVOKE ALL ON airlock.dead_letter FROM PUBLIC;
+REVOKE ALL ON FUNCTION airlock.redrive(text) FROM PUBLIC;
+REVOKE ALL ON FUNCTION airlock.end_invocation(text, text, text, text, text) FROM PUBLIC;
+DO $$
+DECLARE g RECORD;
+BEGIN
+  FOR g IN
+    SELECT DISTINCT 'TABLE' AS kind, 'airlock.' || quote_ident(c.relname) AS name, a.grantee
+      FROM pg_class c, aclexplode(c.relacl) a
+     WHERE c.oid = 'airlock.dead_letter'::regclass AND a.grantee <> c.relowner
+    UNION
+    SELECT DISTINCT 'FUNCTION', p.oid::regprocedure::text, a.grantee
+      FROM pg_proc p, aclexplode(p.proacl) a
+     WHERE p.oid IN ('airlock.redrive(text)'::regprocedure, 'airlock.end_invocation(text, text, text, text, text)'::regprocedure)
+       AND a.grantee <> p.proowner
+  LOOP
+    EXECUTE format('REVOKE ALL ON %s %s FROM %s', g.kind, g.name,
+      CASE WHEN g.grantee = 0 THEN 'PUBLIC' ELSE quote_ident(pg_get_userbyid(g.grantee)) END);
+  END LOOP;
+  IF EXISTS (SELECT 1 FROM pg_roles WHERE rolname = 'service') THEN
+    GRANT USAGE ON SCHEMA airlock TO service;
+    GRANT SELECT ON airlock.dead_letter TO service;
+  END IF;
+END
+$$;
+`;
 
 /** What the program declared for an effect, as pronto emits it into
  * effects.json. */
@@ -32,6 +164,7 @@ export type Effect = {
   idempotent: boolean;
   reentry?: "reconcile" | "unknown" | "repeat";
   attempts: number;
+  moves?: number;
   handler: string;
   /** The environment variables whose values the handler is handed. */
   secrets?: string[];
@@ -115,7 +248,7 @@ export function refusal(e: unknown): { sqlstate: string; message: string } | und
 export const refusedSql = (awaiting: string) =>
   `UPDATE airlock.external_effect_ledger SET refused = jsonb_build_object('at', clock_timestamp(), 'sqlstate', $2::text, 'message', $3::text) WHERE key = $1 AND EXISTS (SELECT 1 FROM ${awaiting})`;
 /** Clears it once the outcome's move has landed. */
-export const LANDED_SQL = "UPDATE airlock.external_effect_ledger SET refused = NULL WHERE key = $1 AND refused IS NOT NULL";
+export const LANDED_SQL = "UPDATE airlock.external_effect_ledger SET refused = NULL WHERE key = $1 AND refused IS NOT NULL AND ended IS NULL";
 
 /** The outcome of a run whose precondition did not hold: done, skipped, and
  * no handler called. */
@@ -256,6 +389,7 @@ export function parseManifest(text: string): Record<string, Effect> {
       if (r !== "reconcile" && r !== "unknown" && r !== "repeat") bad("reentry is not reconcile, unknown or repeat");
     }
     if (!Number.isInteger(e.attempts) || e.attempts < 1) bad("attempts is not a positive integer");
+    if (e.moves !== undefined && (!Number.isInteger(e.moves) || e.moves < 1)) bad("moves is not a positive integer");
     if (e.endowments !== undefined) endowable(e.endowments, `effects.json: effect ${name}`);
     if (e.secrets !== undefined && (!Array.isArray(e.secrets) || !e.secrets.every((s) => typeof s === "string" && SECRET.test(s)))) {
       bad("secrets is not a list of environment variables' names");

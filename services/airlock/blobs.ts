@@ -128,3 +128,36 @@ export function daprBlobs(mesh: string, url: string): BlobStore {
     url: (key) => `${url}${key}`,
   };
 }
+
+/**
+ * The Cloud Run tier's plane: rclone-s3 over loopback HTTP, without daprd, with
+ * imgproxy or the raw route serving each key under `url`.
+ */
+export function s3Blobs(endpoint: string, url: string): BlobStore {
+  const base = endpoint.replace(/\/+$/, "");
+  return {
+    async put(key, bytes, type) {
+      const res = await fetch(`${base}/mecha-objects/${key}`, {
+        method: "PUT",
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+        headers: { "content-type": type },
+        body: bytes as Uint8Array<ArrayBuffer>,
+      });
+      const text = await res.text();
+      if (res.status !== 200 && res.status !== 201 && res.status !== 204) {
+        throw new Error(`s3 blobs: PUT ${key} answered ${res.status} ${text}`);
+      }
+    },
+    async get(key) {
+      const res = await fetch(`${base}/mecha-objects/${key}`, {
+        signal: AbortSignal.timeout(CALL_TIMEOUT_MS),
+      });
+      const bytes = new Uint8Array(await res.arrayBuffer());
+      if (res.status !== 200) {
+        throw new Error(`s3 blobs: GET ${key} answered ${res.status} ${new TextDecoder().decode(bytes)}`);
+      }
+      return bytes;
+    },
+    url: (key) => `${url}${key}`,
+  };
+}

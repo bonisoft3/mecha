@@ -646,8 +646,13 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
         return new Response(null, { status: 204 });
       }
       if (req.method === "GET" && path === "/auth/blob/verify") {
-        const path = req.headers.get("x-forwarded-uri") ?? "";
-        const status = await authorizeStoredDocument(req, path, request => auth.route(request)!, async (authorization, objectPath) => {
+        const objectPath = (req.headers.get("x-forwarded-uri") ?? "").split("?")[0];
+        const method = req.headers.get("x-forwarded-method") ?? req.method;
+        const buckets = (Deno.env.get("PRONTO_BLOB_BUCKETS") ?? "mecha-objects")
+          .split("|")
+          .map(b => b.replaceAll("\\.", "."))
+          .filter(Boolean);
+        const status = await authorizeStoredDocument(req, objectPath, request => auth.route(request)!, async (authorization, checkedPath) => {
           if (!authorization.startsWith("Bearer ")) return false;
           const claims = await verifyJwt(authorization.slice("Bearer ".length));
           if (!isSession(claims) || claims.iss !== STACK_ISSUER || claims.guest === true || claims.acr === "0") return false;
@@ -658,10 +663,10 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
             await tx`SELECT set_config('request.jwt.claims', ${JSON.stringify(claims)}, true),
               set_config('app.scopes', array_to_string(public.subject_scopes(${claims.sub}), ','), true)`;
             await tx`SET LOCAL ROLE app_user`;
-            const [result] = await tx`SELECT public.blob_read_allowed(${objectPath}) AS allowed`;
+            const [result] = await tx`SELECT public.blob_read_allowed(${checkedPath}) AS allowed`;
             return result.allowed === true;
           });
-        });
+        }, buckets, method);
         return new Response(null, { status, headers: { "cache-control": "private, no-store" } });
       }
       if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req, account);

@@ -7,7 +7,51 @@ import { reachedPrefix } from "./guard-battery.ts";
 import { resolveNativeZ3 } from "./solver-execution-planner.ts";
 import { integerBoundaries } from "./integer-boundaries.ts";
 import type { MachineSession, Reducer, TestCase } from "./cases.ts";
-import { checkReplayEvidence } from "./check-sql.ts";
+import { checkReplayEvidence, replayMigrations } from "./check-sql.ts";
+
+Deno.test("checked coverage provisions the proof database before checking access and running a reducer", async () => {
+	const app = await Deno.makeTempDir();
+	const db = await ForkableDatabase.create();
+	try {
+		await Deno.mkdir(`${app}/.pronto/database`, { recursive: true });
+		await Deno.writeTextFile(`${app}/.pronto/database/provision.sql`, `
+			CREATE ROLE app_user NOLOGIN;
+			CREATE ROLE authenticator LOGIN NOINHERIT;
+			GRANT app_user TO authenticator;
+			ALTER ROLE app_user SET statement_timeout = '5s';
+			GRANT USAGE ON SCHEMA public TO app_user;`);
+		const roles = { name: "001_roles.sql", sql: `DO $access$
+			BEGIN
+				IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'authenticator' AND rolcanlogin)
+					OR NOT pg_has_role('authenticator', 'app_user', 'MEMBER') THEN
+					RAISE EXCEPTION 'the database differs from the access model this release declares';
+				END IF;
+			END $access$;` };
+		await replayMigrations(db, app, [roles, { name: "005_counter.sql", sql: `
+			CREATE TABLE counter (value integer);
+			INSERT INTO counter VALUES (0);
+			CREATE FUNCTION increment() RETURNS integer LANGUAGE sql AS $$
+				UPDATE counter SET value = value + 1 RETURNING value
+			$$;
+			GRANT SELECT, UPDATE ON counter TO app_user;` }]);
+		await db.use(async (d) => {
+			await d.exec("SET ROLE app_user");
+			assertEquals((await d.query("SELECT increment() AS value")).rows, [{ value: 1 }]);
+			await d.exec("RESET ROLE");
+		});
+		// A generated migration ignores the old provision.sql. A subsequent checked
+		// replay on a cluster with existing roles must still detect a missing grant.
+		await replayMigrations(db, app, [{ name: "001_roles.sql", sql: "REVOKE app_user FROM authenticator" }]);
+		await assertRejects(
+			() => replayMigrations(db, app, [roles], true),
+			Error,
+			"the database differs from the access model this release declares",
+		);
+	} finally {
+		await db.close();
+		await Deno.remove(app, { recursive: true });
+	}
+});
 
 Deno.test("native replay preserves source failures and per-root evidence", () => {
 	const source = {

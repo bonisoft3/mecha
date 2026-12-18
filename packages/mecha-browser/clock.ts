@@ -12,13 +12,19 @@ import type { PGlite } from '@electric-sql/pglite'
 import type { Crud } from '../../services/ticker/crud.ts'
 import { nextOwed, type Schedule } from '../../services/ticker/due.ts'
 import { type Report, sweep } from '../../services/ticker/sweep.ts'
+import { SPAN_KIND, startTrace, type Telemetry, type TraceContext } from './telemetry.ts'
 export type { Report } from '../../services/ticker/sweep.ts'
 
-export function serviceCrud(service: (req: Request) => Promise<Response>): Crud {
+export function serviceCrud(service: (req: Request) => Promise<Response>, traceparent?: () => string | undefined): Crud {
   return async (method, path, opts = {}) => {
+    const tp = traceparent?.()
     const res = await service(new Request(`https://cluster/crud${path}`, {
       method,
-      headers: { 'content-type': 'application/json', ...(opts.prefer === undefined ? {} : { prefer: opts.prefer }) },
+      headers: {
+        'content-type': 'application/json',
+        ...(opts.prefer === undefined ? {} : { prefer: opts.prefer }),
+        ...(tp === undefined ? {} : { traceparent: tp }),
+      },
       body: opts.body === undefined ? undefined : JSON.stringify(opts.body),
     }))
     const text = await res.text()
@@ -100,6 +106,8 @@ export interface ClockConfig {
   timer: Timer
   /** The host's instant in ms: Date.now, or a clock a driver holds. */
   now?: () => number
+  telemetry?: Telemetry
+  onSweepContext?: (ctx: TraceContext | null) => void
 }
 
 export interface Clock {
@@ -145,8 +153,17 @@ export function createClock(cfg: ClockConfig): Clock {
   return {
     arm: () => queued(() => arm()),
     sweep: (caller) => queued(async () => {
+      const ctx = cfg.telemetry ? startTrace() : null
+      const startClockMs = cfg.telemetry?.now()
+      const startWallMs = cfg.telemetry?.wallNow()
       const instant = new Date(now())
-      const report = await sweepDue(cfg.crud, instant, caller)
+      cfg.onSweepContext?.(ctx)
+      let report: Report
+      try {
+        report = await sweepDue(cfg.crud, instant, caller)
+      } finally {
+        cfg.onSweepContext?.(null)
+      }
       const owed = report.schedules.filter((s) => s.error !== undefined || s.held > 0 || s.behind).map((s) => s.schedule)
       stuck = owed.length ? stuck + 1 : 0
       const at = new Date(now() + backoff(stuck))
@@ -155,6 +172,37 @@ export function createClock(cfg: ClockConfig): Clock {
       // instant it could not act on and did not report (a zone's skipped hour)
       // would otherwise arm the timer at once, again and again.
       await arm({ through: instant, at })
+      if (cfg.telemetry && ctx) {
+        const failedCount = report.schedules.filter((s) => s.error !== undefined).length
+        cfg.telemetry.record({
+          ctx,
+          name: 'clock.sweep',
+          kind: SPAN_KIND.INTERNAL,
+          startClockMs,
+          startWallMs,
+          attributes: {
+            'pronto.kind': 'clock.sweep',
+            'pronto.clock.caller': caller ?? '',
+            'pronto.clock.emitted': report.schedules.reduce((acc, s) => acc + s.emitted, 0),
+            'pronto.clock.late': report.schedules.reduce((acc, s) => acc + s.late, 0),
+            'pronto.clock.held': report.schedules.reduce((acc, s) => acc + s.held, 0),
+            'pronto.clock.errors': failedCount,
+          },
+          events: report.schedules.map((s) => ({
+            name: 'schedule.tick',
+            clockMs: now(),
+            attributes: {
+              'pronto.schedule.name': s.schedule,
+              'pronto.schedule.emitted': s.emitted,
+              'pronto.schedule.late': s.late,
+              'pronto.schedule.held': s.held,
+              'pronto.schedule.behind': s.behind,
+              ...(s.error !== undefined ? { 'pronto.schedule.error': s.error } : {}),
+            },
+          })),
+          ...(failedCount > 0 ? { error: `${failedCount} schedule(s) failed` } : {}),
+        })
+      }
       return { report, failed: report.schedules.some((s) => s.error !== undefined) }
     }),
     settled: () => queued(() => Promise.resolve()),

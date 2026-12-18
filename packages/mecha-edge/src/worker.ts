@@ -56,16 +56,28 @@ const json = (body: unknown, status = 200) => new Response(JSON.stringify(body),
 // Cache API keys are URLs; none of these is ever fetched.
 const keyOf = (...parts: string[]) => new Request(`https://edge-cache.invalid/${parts.map(encodeURIComponent).join('/')}`)
 
+function withTraceparent(res: Response, tp: string | null): Response {
+  if (tp) res.headers.set('traceparent', tp)
+  return res
+}
+
+function stripTraceHeaders(res: Response): void {
+  res.headers.delete('traceparent')
+  res.headers.delete('tracestate')
+}
+
 async function cached(key: Request, miss: () => Promise<Response>, ttl: number, ctx: ExecutionContext): Promise<Response> {
   const cache = (caches as unknown as { default: Cache }).default
   const hit = await cache.match(key)
   if (hit) return marked(hit, 'hit')
   const res = await miss()
   if (res.status !== 200) return marked(res, 'miss')
+  const tp = res.headers.get('traceparent')
   const stored = new Response(res.body, res)
+  stripTraceHeaders(stored)
   stored.headers.set('cache-control', `max-age=${ttl}`)
   ctx.waitUntil(cache.put(key, stored.clone()))
-  return marked(stored, 'miss')
+  return withTraceparent(marked(stored, 'miss'), tp)
 }
 
 function marked(res: Response, state: string): Response {
@@ -81,6 +93,7 @@ function marked(res: Response, state: string): Response {
 function storedPublic(res: Response): Response {
   const stored = new Response(res.body, res)
   stored.headers.delete('x-mecha-scope')
+  stripTraceHeaders(stored)
   stored.headers.set('cache-control', `max-age=${PUBLIC_CRUD_KEEP_S}`)
   stored.headers.set(STORED_AT, String(Date.now()))
   return stored
@@ -337,9 +350,10 @@ export const edgeWorker = {
       if (anonHit) return servePublicHit(anonKey, anonHit, lastPublicWrite)
       const res = entityRead ? await forwardRead(object, req) : await object().fetch(req)
       if (res.status !== 200 || res.headers.get('x-mecha-scope') !== 'public') return marked(res, 'miss')
+      const tp = res.headers.get('traceparent')
       const stored = storedPublic(res)
       ctx.waitUntil(cache.put(anonKey, stored.clone()))
-      return marked(stored, 'miss')
+      return withTraceparent(marked(stored, 'miss'), tp)
     }
     if (path.startsWith('/crud/') && session) {
       const reset = (await (await cache.match(keyOf(version, 'reset')))?.text()) ?? '0'
@@ -363,11 +377,15 @@ export const edgeWorker = {
         if (subjectHit) return marked(subjectHit, 'hit')
         const res = entityRead ? await forwardRead(object, req) : await object().fetch(req)
         if (res.status !== 200) return marked(res, 'miss')
+        const tp = res.headers.get('traceparent')
         const isPublic = res.headers.get('x-mecha-scope') === 'public'
         const stored = isPublic ? storedPublic(res) : new Response(res.body, res)
-        if (!isPublic) stored.headers.set('cache-control', `max-age=${CRUD_TTL_S}`)
+        if (!isPublic) {
+          stripTraceHeaders(stored)
+          stored.headers.set('cache-control', `max-age=${CRUD_TTL_S}`)
+        }
         ctx.waitUntil(cache.put(isPublic ? publicKey : subjectKey, stored.clone()))
-        return marked(stored, 'miss')
+        return withTraceparent(marked(stored, 'miss'), tp)
       }
       if (req.method !== 'GET' && req.method !== 'HEAD') {
         const res = await object().fetch(req)

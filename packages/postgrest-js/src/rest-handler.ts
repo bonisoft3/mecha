@@ -372,15 +372,18 @@ export async function applyScopeSession(
 }
 
 const quote = (s: string) => `'${s.replace(/'/g, "''")}'`
+const W3C_TRACEPARENT = /^[0-9a-f]{2}-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/
 
 /** `local` decides whether the settings die with the transaction. */
-export function scopeSql(scopes: string[], role: string, local: boolean, claims?: Record<string, unknown>): string {
+export function scopeSql(scopes: string[], role: string, local: boolean, claims?: Record<string, unknown>, traceparent?: string): string {
   for (const s of scopes) {
     if (s.includes(',')) {
       throw new Error(`Invalid scope ${s}: a comma would split it into two scopes`)
     }
   }
+  const tp = traceparent && W3C_TRACEPARENT.test(traceparent) ? `SELECT set_config('mecha.traceparent', ${quote(traceparent)}, ${local});` : ''
   return (
+    tp +
     (claims ? `SELECT set_config('request.jwt.claims', ${quote(JSON.stringify(claims))}, ${local});` : '') +
     `SELECT set_config('app.scopes', ${quote(scopes.join(','))}, ${local});` +
     `SET${local ? ' LOCAL' : ''} ROLE "${validateIdentifier(role)}";`
@@ -409,8 +412,11 @@ export function createRestHandler(
         const scopes = auth ? await auth.scopes(req) : undefined
         const claims = auth?.claims ? await auth.claims(req) : undefined
         const role = auth ? (auth.role ?? 'app_user') : undefined
+        const tpRaw = req.headers.get('traceparent')?.trim()
+        const tp = tpRaw && W3C_TRACEPARENT.test(tpRaw) ? tpRaw : undefined
         const res = await db.transaction(async (tx) => {
-          if (auth) await tx.exec(scopeSql(scopes!, role!, true, claims))
+          if (auth) await tx.exec(scopeSql(scopes!, role!, true, claims, tp))
+          else if (tp) await tx.exec(`SELECT set_config('mecha.traceparent', ${quote(tp)}, true);`)
           return await route(tx, req, schema, db, role)
         })
         // PGlite yields undefined for a transaction it rolled back without

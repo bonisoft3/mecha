@@ -15,6 +15,7 @@ import {
   subsetParams,
   subsetPositions,
 } from '../../services/auth/where.ts'
+import { childSpan, parseTraceparent, SPAN_KIND, startTrace, type Telemetry } from './telemetry.ts'
 
 export interface ShapesDb {
   query<T = Record<string, unknown>>(text: string, params?: unknown[]): Promise<{ rows: T[] }>
@@ -35,6 +36,7 @@ export interface ShapesConfig {
   /** Where a failure no request can answer is raised: a change whose row
    * could not be read back, after which every read of its table is a 410. */
   fail: (error: Error) => void
+  telemetry?: Telemetry
 }
 
 export type ShapeRead = ShapesDb['query']
@@ -52,15 +54,16 @@ export interface Shapes {
   /** Answers `/electric/v1/shape` for `subject`, who reaches `reach()`'s
    * scopes and, of a table that declares its reach (mecha.reach), the rows it
    * names for them. */
-  serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null, read?: ShapeRead) => Promise<Response>
+  serve: (req: Request, reach: () => Promise<string[]>, subject?: string | null, read?: ShapeRead, traceparent?: string) => Promise<Response>
   /** Batched live shape endpoint (`/electric/v1/live`), resolving each poll
    * independently and returning ready continuations together. */
-  serveLive: (req: Request, resolve: LivePollResolver) => Promise<Response>
+  serveLive: (req: Request, resolve: LivePollResolver, traceparent?: string) => Promise<Response>
   /** The predicate a shape over `table` carries for `subject`, or null where
    * the table declares no reach and its scopes are the predicate: answered
    * then without a turn of the connection, which a public table's token
    * must not wait for. */
   reachWhere: (table: string, subject: string | null | undefined) => Promise<string | null>
+  close: () => Promise<void>
 }
 
 /** Entries kept per table; a client further behind than this refetches. */
@@ -112,7 +115,23 @@ const ident = (s: string) => `"${s.replaceAll('"', '""')}"`
 const literal = (s: string) => `'${s.replaceAll("'", "''")}'`
 
 export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
-  const { db, serialize, serializeLow = serialize, fail } = cfg
+  const { db, serialize, serializeLow = serialize, fail, telemetry } = cfg
+  const emitReset = (table: string, oldHandle: string, newHandle: string, reason: string) => {
+    if (!telemetry) return
+    telemetry.record({
+      ctx: startTrace(),
+      name: `electric.reset ${table}`,
+      kind: SPAN_KIND.INTERNAL,
+      attributes: {
+        'pronto.kind': 'shape.reset',
+        'pronto.shape.table': table,
+        'pronto.shape.old_handle': oldHandle,
+        'pronto.shape.new_handle': newHandle,
+        'pronto.shape.reset_reason': reason,
+      },
+      ...(reason === 'readback_failed' ? { error: reason } : {}),
+    })
+  }
   const logs = new Map<string, Log>()
   const bootId = crypto.randomUUID().slice(0, 8)
   for (const table of cfg.tables) {
@@ -331,20 +350,26 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
   // request queued after the write runs: a subset snapshot taken then counts it
   // as seen. Its row is read back by its key, in the order the notifications
   // came; a row already gone by then is left to the delete that follows it.
-  await db.listen('shape', (payload: string) => {
+  const resetLog = (name: string, handlePrefix: string, reason: string) => {
+    const l = logs.get(name)
+    if (!l) return
+    const prev = l.handle
+    l.handle = `${handlePrefix}-${crypto.randomUUID().slice(0, 8)}`
+    l.tail = l.filled = l.trimmed = 0
+    l.entries = []
+    wakeAll(l)
+    l.waiters.clear()
+    l.waitersAll.clear()
+    emitReset(name, prev, l.handle, reason)
+  }
+
+  const unlisten = await db.listen('shape', (payload: string) => {
     const said = JSON.parse(payload) as { table: string; op: string; key: Row; scope: string | null; txid: number | null; row?: string }
     const { table, op, scope, txid } = said
     if (cfg.permissioned) {
-      const affected = op === 'AUTHORIZATION' ? logs.keys() : [table]
+      const affected = op === 'AUTHORIZATION' ? [...logs.keys()] : [table]
       for (const name of affected) {
-        const l = logs.get(name)
-        if (!l) continue
-        l.handle = `${name}-${crypto.randomUUID().slice(0, 8)}`
-        l.tail = l.filled = l.trimmed = 0
-        l.entries = []
-        wakeAll(l)
-        l.waiters.clear()
-        l.waitersAll.clear()
+        resetLog(name, name, op === 'AUTHORIZATION' ? 'permissioned' : op.toLowerCase())
       }
       return
     }
@@ -367,13 +392,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     // the key that names the row above it.
     const rooted = op === 'DELETE' && roots.has(table)
     for (const reset of rooted ? roots.get(table)! : op === 'RESET' ? [table] : []) {
-      const l = logs.get(reset)!
-      l.handle = `${table}-${crypto.randomUUID().slice(0, 8)}`
-      l.tail = l.filled = l.trimmed = 0
-      l.entries = []
-      wakeAll(l)
-      l.waiters.clear()
-      l.waitersAll.clear()
+      resetLog(reset, table, rooted ? 'reach_lost' : 'reset')
     }
     if (rooted || op === 'RESET') return
     const under = op === 'DELETE' ? reaches.get(table) : undefined
@@ -415,7 +434,10 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       const first = l.broken === undefined
       l.broken ??= e instanceof Error ? e : new Error(String(e))
       wakeAll(l)
-      if (first) fail(new Error(`cluster lost a change to ${table}: ${l.broken.message}`, { cause: l.broken }))
+      if (first) {
+        emitReset(table, l.handle, l.handle, 'readback_failed')
+        fail(new Error(`cluster lost a change to ${table}: ${l.broken.message}`, { cause: l.broken }))
+      }
     })
   }
 
@@ -470,7 +492,72 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     status: 409, headers: { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' },
   })
 
-  async function serve(req: Request, reachOf: () => Promise<string[]>, subject?: string | null, read: ShapeRead = db.query.bind(db)): Promise<Response> {
+  type ServeCapture = { table: string; handle: string; offsetFrom: string; offsetTo: string; isSubset: boolean; msgCount: number; txids: number[] }
+  async function serve(req: Request, reachOf: () => Promise<string[]>, subject?: string | null, read: ShapeRead = db.query.bind(db), traceparent?: string): Promise<Response> {
+    if (!telemetry) return serveInner(req, reachOf, subject, read)
+    const p = new URL(req.url).searchParams
+    const table = p.get('table') ?? ''
+    const offset = p.get('offset') ?? '-1'
+    const live = p.get('live') === 'true'
+    const parsed = parseTraceparent(traceparent ?? req.headers.get('traceparent'))
+    const ctx = parsed ? childSpan(parsed) : startTrace()
+    const startClockMs = telemetry.now()
+    const startWallMs = telemetry.wallNow()
+    const cap: ServeCapture = { table, handle: p.get('handle') ?? '', offsetFrom: offset, offsetTo: offset, isSubset: false, msgCount: 0, txids: [] }
+    let res: Response
+    try {
+      res = await serveInner(req, reachOf, subject, read, cap)
+    } catch (e) {
+      telemetry.record({
+        ctx,
+        name: `electric.shape ${table}`,
+        kind: SPAN_KIND.SERVER,
+        startClockMs,
+        startWallMs,
+        attributes: {
+          'pronto.kind': 'shape.emit',
+          'pronto.shape.table': table,
+          'pronto.shape.offset_from': offset,
+          'pronto.shape.live': live,
+        },
+        error: e instanceof Error ? e.message : String(e),
+      })
+      throw e
+    }
+    const links: Array<{ traceId: string; spanId: string; rel: string }> = []
+    const seenSpan = new Set<string>()
+    for (const txid of cap.txids) {
+      const link = telemetry.txLink(txid, 'delivers')
+      if (link && !seenSpan.has(link.spanId)) {
+        seenSpan.add(link.spanId)
+        links.push(link)
+      }
+    }
+    telemetry.record({
+      ctx,
+      name: `electric.shape ${table}`,
+      kind: SPAN_KIND.SERVER,
+      startClockMs,
+      startWallMs,
+      links,
+      attributes: {
+        'pronto.kind': 'shape.emit',
+        'pronto.shape.table': table,
+        'pronto.shape.handle': res.headers.get('electric-handle') ?? cap.handle,
+        'pronto.shape.offset_from': cap.offsetFrom,
+        'pronto.shape.offset_to': res.headers.get('electric-offset') ?? cap.offsetTo,
+        'pronto.shape.live': live,
+        'pronto.shape.is_subset': cap.isSubset,
+        'pronto.shape.status': res.status,
+        'pronto.shape.msg_count': cap.msgCount,
+        'pronto.shape.txids': cap.txids,
+      },
+      ...(res.status >= 400 ? { error: `HTTP ${res.status}` } : {}),
+    })
+    return res
+  }
+
+  async function serveInner(req: Request, reachOf: () => Promise<string[]>, subject?: string | null, read: ShapeRead = db.query.bind(db), cap?: ServeCapture): Promise<Response> {
     const p = new URL(req.url).searchParams
     const table = p.get('table') ?? ''
     const offset = p.get('offset') ?? '-1'
@@ -502,9 +589,13 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     const base: Record<string, string> = { 'electric-handle': l.handle, 'cache-control': 'no-store', 'content-type': 'application/json' }
     const upToDate = () => ({ headers: { control: 'up-to-date', global_last_seen_lsn: String(l.filled) } })
 
-    if (subset.length > 0) return await snapshot(table, l, p, predicate, base, read)
+    if (subset.length > 0) {
+      if (cap) cap.isSubset = true
+      return await snapshot(table, l, p, predicate, base, read, cap)
+    }
     // From now, or from the start with no snapshot: no rows, only the position.
     if (offset === 'now' || (offset === '-1' && changesOnly)) {
+      if (cap) cap.offsetTo = offsetOf(l.filled)
       return new Response(JSON.stringify([upToDate()]), {
         headers: { ...base, 'electric-offset': offsetOf(l.filled), 'electric-cursor': String(++cursor), 'electric-schema': JSON.stringify(l.schema), 'electric-up-to-date': 'true' },
       })
@@ -520,6 +611,11 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       }))
       if (l.handle !== generation) return refetch(l)
       const msgs: unknown[] = rows.map((x) => rowMessage(table, 'insert', x.r, Number(x.x)))
+      if (cap) {
+        cap.msgCount = rows.length
+        cap.txids = [...new Set(rows.map((x) => Number(x.x)).filter((n) => Number.isFinite(n)))]
+        cap.offsetTo = offsetOf(l.filled)
+      }
       msgs.push({ headers: { control: 'snapshot-end', xmin: seen.xmin, xmax: seen.xmax, xip_list: seen.xip } }, upToDate())
       return new Response(JSON.stringify(msgs), {
         headers: { ...base, 'electric-offset': offsetOf(l.filled), 'electric-cursor': String(++cursor), 'electric-schema': JSON.stringify(l.schema), 'electric-up-to-date': 'true' },
@@ -560,6 +656,16 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     }
     if (!live) headers['electric-schema'] = JSON.stringify(l.schema)
     const msgs: unknown[] = entries.map((e) => e.message)
+    if (cap) {
+      cap.msgCount = entries.length
+      const txidSet = new Set<number>()
+      for (const e of entries) {
+        const m = e.message as { headers?: { txids?: number[] } } | null
+        if (m?.headers?.txids) for (const t of m.headers.txids) if (Number.isFinite(t)) txidSet.add(t)
+      }
+      cap.txids = [...txidSet]
+      cap.offsetTo = headers['electric-offset']
+    }
     msgs.push(upToDate())
     return new Response(JSON.stringify(msgs), { headers })
   }
@@ -573,7 +679,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     'SELECT pg_snapshot_xmin(s)::xid::text AS xmin, pg_snapshot_xmax(s)::xid::text AS xmax, ARRAY(SELECT pg_snapshot_xip(s)::xid::text) AS xip FROM pg_current_snapshot() s',
   )).rows[0]
   let marks = 0
-  async function snapshot(table: string, l: Log, p: URLSearchParams, predicate: () => Promise<string>, base: Record<string, string>, readRows: ShapeRead): Promise<Response> {
+  async function snapshot(table: string, l: Log, p: URLSearchParams, predicate: () => Promise<string>, base: Record<string, string>, readRows: ShapeRead, cap?: ServeCapture): Promise<Response> {
     const bound = subsetParams(p.get('subset__params'))
     if (bound === undefined) return refuse('params', `subset__params=${p.get('subset__params')} is not an object of positions to strings`)
     const where = p.get('subset__where')
@@ -623,6 +729,10 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
       m.headers.snapshot_mark = mark
       return m
     })
+    if (cap) {
+      cap.msgCount = data.length
+      cap.offsetTo = own ?? offsetOf(l.filled)
+    }
     return new Response(JSON.stringify({ metadata, data }), {
       headers: { ...base, 'electric-offset': own ?? offsetOf(l.filled), 'electric-schema': JSON.stringify(l.schema), 'electric-snapshot': 'true', 'electric-up-to-date': 'true' },
     })
@@ -654,7 +764,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     return await new Blob(chunks as BlobPart[]).text()
   }
 
-  async function serveLive(req: Request, resolve: LivePollResolver): Promise<Response> {
+  async function serveLive(req: Request, resolve: LivePollResolver, traceparent?: string): Promise<Response> {
     if (req.signal.aborted) return new Response(null, { status: 499 })
     const rawText = await readBoundedText(req.body, LIVE_MAX_BYTES)
     if (req.signal.aborted) return new Response(null, { status: 499 })
@@ -853,6 +963,7 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
         group.resolved!.reach,
         group.resolved!.subject,
         group.resolved!.read,
+        traceparent,
       )
       const body = await res.text()
       if (!pushAnswers(group, { status: res.status, headers: Object.fromEntries(res.headers.entries()), body })) break
@@ -863,5 +974,5 @@ export async function createShapes(cfg: ShapesConfig): Promise<Shapes> {
     })
   }
 
-  return { has: (table) => logs.has(table), serve, serveLive, reachWhere }
+  return { has: (table) => logs.has(table), serve, serveLive, reachWhere, close: unlisten }
 }

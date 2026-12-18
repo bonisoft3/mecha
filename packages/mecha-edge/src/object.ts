@@ -24,6 +24,7 @@ import type { StorageFormat } from '../../pglite-workerd/src/storage-block.ts'
 import { createEdgeCluster, type EdgeCluster, type EdgeClusterConfig } from './cluster.ts'
 import { type Clock, createClock, hasSchedules, serviceCrud } from './clock.ts'
 import type { Drain } from '../../mecha-browser/drains.ts'
+import { createOtlpHttpSink, createTelemetry, type Telemetry, type TraceContext } from '../../mecha-browser/telemetry.ts'
 import { type EdgeFunctions, type EdgeMachines, installEngines, installFlagHost, installFlags } from './machines.ts'
 import { createEdgeAirlock, die, type EdgeAirlock, type EdgeEffectDeclarations } from './airlock.ts'
 import { SealedValues } from './sealed.ts'
@@ -70,6 +71,8 @@ export interface EdgeEnv {
   SECURITY_NOTIFY_URL?: string
   SECURITY_NOTIFY_SECRET?: string
   RECOVERY_CODE_SECRET?: string
+  OTEL_EXPORTER_OTLP_ENDPOINT?: string
+  OTEL_SERVICE_NAME?: string
 }
 
 export interface EdgeOptions {
@@ -155,7 +158,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
     #flagEdits = 0
     #flagAuditAt: number | null = null
     #flagTableReady = !flags
-    #cluster: Promise<{ db: PGlite; cluster: EdgeCluster; clock: Clock; airlock: EdgeAirlock; ticks: boolean }> | null = null
+    #cluster: Promise<{ db: PGlite; cluster: EdgeCluster; clock: Clock; airlock: EdgeAirlock; ticks: boolean; telemetry?: Telemetry }> | null = null
 
     // One instance per hatch for this object's life, so what it remembers between
     // requests, such as a rate limit, holds. One that fails to create is not kept.
@@ -212,6 +215,13 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
           envCodeSecret: env('RECOVERY_CODE_SECRET'),
           override: recovery,
         })
+        const otlpEndpoint = env('OTEL_EXPORTER_OTLP_ENDPOINT')
+        const telemetry: Telemetry | undefined = otlpEndpoint
+          ? createTelemetry(createOtlpHttpSink(otlpEndpoint, {
+              serviceName: env('OTEL_SERVICE_NAME') ?? 'pronto-cloudflare',
+              onError: (e) => console.error(`otlp: ${e.message}`),
+            }))
+          : undefined
         const cluster = await createEdgeCluster({
           armFlagAudit: async () => {
             this.#flagEdits++
@@ -225,7 +235,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
             if (!this.env.EVENTS) throw new Error('flag audit needs the events stream')
             await this.env.EVENTS.send([{ ...event, received_at: new Date().toISOString() }])
           },
-          db, tables, schema, admission, admissionGuests, passkeys, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers,
+          db, tables, schema, admission, admissionGuests, passkeys, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers, telemetry,
           recovery: resolvedRecovery,
           androidApkKeyHashes: env('ANDROID_APK_KEY_HASHES'),
           nativeSchemes: env('NATIVE_SCHEMES'),
@@ -261,8 +271,14 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         })
         // The alarm, at what the schedules owe and a failed drain's or effect's retry.
         // A frozen archive's stands at the retry alone.
+        let sweepCtx: TraceContext | null = null
         const clock = createClock({
-          db, read: (fn) => cluster.read(fn), crud: serviceCrud(cluster.service), ticks,
+          db,
+          read: (fn) => cluster.read(fn),
+          crud: serviceCrud((req) => cluster.service(req, 'clock'), () => sweepCtx?.traceparent),
+          ticks,
+          telemetry,
+          onSweepContext: (ctx) => { sweepCtx = ctx },
           also: () => earliest(cluster.installed()?.retryAt() ?? null, airlock.retryAt(), this.#flagAuditAt),
           timer: {
             get: () => this.ctx.storage.getAlarm(),
@@ -284,7 +300,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         if (hasAirlock) await db.listen('"jobs:insert"', () => this.ctx.waitUntil(airlock.drain()))
         await clock.arm()
         if (this.#flagTableReady) this.#signalCompute()
-        return { db, cluster, clock, airlock, ticks }
+        return { db, cluster, clock, airlock, ticks, telemetry }
       })().catch((e) => {
         // A boot that failed leaves nothing to answer with; the next request
         // meets a fresh object.
@@ -684,7 +700,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
       if (clockMode === 'disabled' && drains.length === 0 && !hasAirlock && !admin?.flags) {
         return this.ctx.storage.deleteAlarm()
       }
-      const { cluster, clock, airlock, ticks } = await this.#boot()
+      const { cluster, clock, airlock, ticks, telemetry } = await this.#boot()
       if (!this.#flagTableReady) return
       const runJobs = async () => {
         await (await cluster.drains()).retryDue()
@@ -698,6 +714,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
       if (this.#flagAuditAt === null) {
         await runJobs()
         if (!ticks) await clock.arm()
+        if (telemetry) this.ctx.waitUntil(telemetry.flush())
         return
       }
       this.#flagAuditAt = Date.now() + 30_000
@@ -708,6 +725,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
       }
       const results = await Promise.allSettled([runJobs(), deliverAudit()])
       await clock.arm()
+      if (telemetry) this.ctx.waitUntil(telemetry.flush())
       const errors = results.flatMap(result => result.status === 'rejected' ? [result.reason] : [])
       if (errors.length === 1) throw errors[0]
       if (errors.length) throw new AggregateError(errors, 'edge jobs and flag audit failed')
@@ -871,7 +889,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         if (req.method !== 'POST') return json({ error: 'poke is a POST' }, 405)
         this.#signalCompute()
         if (clockMode === 'disabled') return compute ? json({ compute: true }) : json({ error: 'the clock is disabled' }, 409)
-        const { db, cluster, clock, airlock, ticks } = await this.#boot()
+        const { db, cluster, clock, airlock, ticks, telemetry } = await this.#boot()
         if (!ticks && hatches.length === 0) return compute ? json({ compute: true }) : json({ error: 'the data directory holds no schedule table' }, 409)
         const caller = new URL(req.url).searchParams.get('caller')
         // The poke stands in for an alarm the platform lost, a drain's included.
@@ -883,6 +901,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         // A standalone Postgres has no checkpointer: without this, every byte ever
         // written stays in pg_wal.
         await cluster.serialize(() => db.exec('CHECKPOINT'))
+        if (telemetry) this.ctx.waitUntil(telemetry.flush())
         return json({ ...report, hatchErrors }, failed || hatchErrors.length ? 500 : 200)
       }
       if (path.startsWith('/signal/')) {
@@ -931,13 +950,14 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         }
       }
       if (CLUSTER_ROUTES.test(path)) {
-        const { cluster, clock, airlock, ticks } = await this.#boot()
+        const { cluster, clock, airlock, ticks, telemetry } = await this.#boot()
         const res = secretTables.size > 0 ? await this.#withoutSecrets(req, (r) => cluster.handle(r)) : await cluster.handle(req)
         // A write may have armed a deadline (a machine's settle) or enqueued an effect.
         if (res.ok && /^\/crud(\/|$)/.test(path) && ['POST', 'PUT', 'PATCH', 'DELETE'].includes(req.method)) {
           if (ticks) await clock.arm()
           if (hasAirlock) this.ctx.waitUntil(airlock.drain())
         }
+        if (telemetry) this.ctx.waitUntil(telemetry.flush())
         return res
       }
       return json({ error: `no route for ${path}` }, 404)

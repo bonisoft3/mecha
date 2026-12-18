@@ -489,6 +489,44 @@ describe('scope session', () => {
     const rows = await (await h2(new Request('http://localhost/posting'))).json()
     expect(rows.map((r: { id: string }) => r.id)).toEqual(['b'])
   })
+
+  it('sets transaction-local mecha.traceparent only for valid W3C traceparent headers', async () => {
+    await db.exec(`
+      CREATE TABLE trace_log (tp text);
+      GRANT INSERT ON trace_log TO app_user;
+      CREATE FUNCTION record_trace() RETURNS trigger LANGUAGE plpgsql SECURITY DEFINER AS $$
+      BEGIN
+        INSERT INTO trace_log (tp) VALUES (coalesce(current_setting('mecha.traceparent', true), ''));
+        RETURN NEW;
+      END $$;
+      CREATE TRIGGER trace_log_trig AFTER INSERT ON "posting" FOR EACH ROW EXECUTE FUNCTION record_trace();
+    `)
+    const validTp = '00-4bf92f3577b34da6a3ce929d0e0e4736-00f067aa0ba902b7-01'
+    const authHandler = createRestHandler(db, { scopes: () => ['household:h1'] })
+    const bareHandler = createRestHandler(db)
+
+    expect((await authHandler(new Request('http://localhost/posting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', traceparent: ` ${validTp} ` },
+      body: JSON.stringify({ id: 'tp-auth', scope_id: 'household:h1' }),
+    }))).status).toBe(201)
+
+    expect((await bareHandler(new Request('http://localhost/posting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', traceparent: validTp },
+      body: JSON.stringify({ id: 'tp-bare', scope_id: 'household:h1' }),
+    }))).status).toBe(201)
+
+    expect((await bareHandler(new Request('http://localhost/posting', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json', traceparent: "bad'; DROP TABLE posting;--" },
+      body: JSON.stringify({ id: 'tp-bad', scope_id: 'household:h1' }),
+    }))).status).toBe(201)
+
+    const logged = (await db.query<{ tp: string }>('SELECT tp FROM trace_log ORDER BY tp')).rows.map((r) => r.tp)
+    expect(logged).toEqual(['', validTp, validTp])
+    expect((await db.query<{ tp: string | null }>("SELECT nullif(current_setting('mecha.traceparent', true), '') AS tp")).rows[0].tp).toBeNull()
+  })
 })
 
 // Regression: the handler bound a written value straight to its column, where

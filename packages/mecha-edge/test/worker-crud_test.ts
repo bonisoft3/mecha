@@ -1,8 +1,10 @@
 import assert from 'node:assert/strict'
 import { PGlite } from '@electric-sql/pglite'
+import { createOtlpMemorySink, createTelemetry } from '../../mecha-browser/telemetry.ts'
 import { createEdgeCluster } from '../src/cluster.ts'
 import { edgeWorker } from '../src/worker.ts'
 import type { EdgeEnv } from '../src/object.ts'
+import { PUBLIC_WHERE } from '../../../services/auth/where.ts'
 
 Deno.test('worker /crud/ cache: guests share public-only reads, isolate private reads even after write markers expire, and invalidate on writes', async () => {
   const secret = 'test-secret'
@@ -229,5 +231,127 @@ Deno.test('the edge door keeps auth cookies on auth routes and removes them befo
   } finally {
     if (savedCaches) Object.defineProperty(globalThis, 'caches', savedCaches)
     else Reflect.deleteProperty(globalThis, 'caches')
+  }
+})
+
+Deno.test('edge cluster removes persistent WAL triggers when reopened without telemetry/WAL', async () => {
+  const db = await PGlite.create()
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    const otlp = createOtlpMemorySink()
+    const telemetry = createTelemetry(otlp)
+
+    const c1 = await createEdgeCluster({
+      db,
+      tables: ['board', 'note'],
+      secret: 'secret',
+      telemetry,
+      log: () => {},
+      fail: (e) => { throw e },
+    })
+    const guest = await (await c1.handle(new Request('http://edge.local/auth/guest', { method: 'POST' }))).json() as { token: string }
+    assert.equal((await c1.handle(new Request('http://edge.local/crud/note', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${guest.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: 'while-enabled' }),
+    }))).status, 201)
+    await c1.stop()
+
+    // Reopen the same persistent DB without telemetry or WAL sink -> lingering triggers must be dropped.
+    const c2 = await createEdgeCluster({
+      db,
+      tables: ['board', 'note'],
+      secret: 'secret',
+      log: () => {},
+      fail: (e) => { throw e },
+    })
+    assert.equal((await c2.handle(new Request('http://edge.local/crud/note', {
+      method: 'POST',
+      headers: { authorization: `Bearer ${guest.token}`, 'content-type': 'application/json' },
+      body: JSON.stringify({ body: 'while-disabled' }),
+    }))).status, 201)
+    const staged = await db.query<{ c: number }>('SELECT count(*)::int AS c FROM mecha.wal_staging')
+    assert.equal(staged.rows[0].c, 0, 'disabled cluster left persistent !wal_capture triggers populating mecha.wal_staging')
+    await c2.stop()
+  } finally {
+    await db.close()
+  }
+})
+
+Deno.test('worker cache strips request traceparent from stored entries so cache hits do not replay another request trace', async () => {
+  const db = await PGlite.create()
+  const cacheStore = new Map<string, Response>()
+  const savedCaches = Object.getOwnPropertyDescriptor(globalThis, 'caches')
+  Object.defineProperty(globalThis, 'caches', {
+    configurable: true,
+    value: {
+      default: {
+        async match(req: Request) { return cacheStore.get(req.url)?.clone() ?? null },
+        async put(req: Request, res: Response) { cacheStore.set(req.url, res.clone()) },
+        async delete(req: Request) { return cacheStore.delete(req.url) },
+      },
+    },
+  })
+  const secret = 'trace-cache-secret'
+  const telemetry = createTelemetry(createOtlpMemorySink())
+  try {
+    await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+    await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+    const cluster = await createEdgeCluster({
+      db,
+      tables: ['board', 'note'],
+      secret,
+      telemetry,
+      log: () => {},
+      fail: (e) => { throw e },
+    })
+    const bg: Promise<unknown>[] = []
+    const ctx = { waitUntil(p: Promise<unknown>) { bg.push(p) } } as ExecutionContext
+    const env: EdgeEnv = {
+      JWT_SECRET: secret,
+      IMPORT_TOKEN: 'import-secret',
+      CF_VERSION_METADATA: { id: 'v1' },
+      CLUSTER: {
+        idFromName: () => ({ toString: () => 'cluster' } as any),
+        get: () => ({ fetch: (req: Request) => cluster.handle(req) }) as any,
+      } as any,
+    }
+
+    const mintGuest = async () => (await (await edgeWorker.fetch(new Request('https://app.example/auth/guest', { method: 'POST' }), env, ctx)).json()) as { token: string }
+    const alice = await mintGuest()
+    const bob = await mintGuest()
+
+    // Public CRUD read: miss preserves Alice's traceparent, Bob's cache hit must not replay it.
+    const missCrud = await edgeWorker.fetch(new Request('https://app.example/crud/board?select=title', {
+      headers: { authorization: `Bearer ${alice.token}` },
+    }), env, ctx)
+    await Promise.all(bg.splice(0))
+    assert.equal(missCrud.headers.get('x-edge-cache'), 'miss')
+    assert.match(missCrud.headers.get('traceparent') ?? '', /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/)
+
+    const hitCrud = await edgeWorker.fetch(new Request('https://app.example/crud/board?select=title', {
+      headers: { authorization: `Bearer ${bob.token}` },
+    }), env, ctx)
+    assert.equal(hitCrud.headers.get('x-edge-cache'), 'hit')
+    assert.equal(hitCrud.headers.get('traceparent'), null)
+
+    // Shape cache path (`cached()`): warm epoch, fetch miss, then assert cache hit has no traceparent.
+    const snap = await edgeWorker.fetch(new Request(`https://app.example/electric/v1/shape?table=board&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=-1`), env, ctx)
+    const handle = snap.headers.get('electric-handle')!
+    const missShape = await edgeWorker.fetch(new Request(`https://app.example/electric/v1/shape?table=board&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=0_0&handle=${encodeURIComponent(handle)}`), env, ctx)
+    await Promise.all(bg.splice(0))
+    assert.equal(missShape.headers.get('x-edge-cache'), 'miss')
+    assert.match(missShape.headers.get('traceparent') ?? '', /^00-[0-9a-f]{32}-[0-9a-f]{16}-[0-9a-f]{2}$/)
+
+    const hitShape = await edgeWorker.fetch(new Request(`https://app.example/electric/v1/shape?table=board&where=${encodeURIComponent(PUBLIC_WHERE)}&offset=0_0&handle=${encodeURIComponent(handle)}`), env, ctx)
+    assert.equal(hitShape.headers.get('x-edge-cache'), 'hit')
+    assert.equal(hitShape.headers.get('traceparent'), null)
+
+    await cluster.stop()
+  } finally {
+    if (savedCaches) Object.defineProperty(globalThis, 'caches', savedCaches)
+    else Reflect.deleteProperty(globalThis, 'caches')
+    await db.close()
   }
 })

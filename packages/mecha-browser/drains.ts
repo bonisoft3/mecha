@@ -21,6 +21,7 @@
 import type { PGlite } from '@electric-sql/pglite'
 import { backoff } from './clock.ts'
 import type { Time } from './cluster.ts'
+import { SPAN_KIND, startTrace, type Telemetry, type TraceContext } from './telemetry.ts'
 
 export interface Drain {
   name: string
@@ -44,6 +45,9 @@ export interface DrainsConfig {
    * alarm), which reads it again from retryAt and calls retryDue when it is
    * due. Without one the dispatcher keeps the retry on its own timer. */
   retry?: () => void
+  telemetry?: Telemetry
+  beforeCommit?: () => Promise<void>
+  onCommit?: (source: 'drain', ctx?: TraceContext) => Promise<void>
 }
 
 export interface Drains {
@@ -85,10 +89,10 @@ function literal(drain: string, v: boolean | number | string): string {
   return `'${String(v).replaceAll("'", "''")}'`
 }
 
-interface State { drain: Drain; sql: string; owed: boolean; failures: number; retryAt: number | null }
+interface State { drain: Drain; sql: string; owed: boolean; failures: number; retryAt: number | null; triggerTables: Set<string>; triggerTxids: Set<number> }
 
 export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
-  const { db, serialize, log } = cfg
+  const { db, serialize, log, telemetry, beforeCommit, onCommit } = cfg
   const time = cfg.time ?? hostTime
   const states: State[] = cfg.drains.map((drain) => {
     if (!IDENTIFIER.test(drain.call)) refuse(`drain ${drain.name} calls ${drain.call}, which is not a function's name`)
@@ -98,7 +102,15 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
       if (!IDENTIFIER.test(k)) refuse(`drain ${drain.name} passes ${k}, which is not an argument's name`)
       return `${ident(k)} => ${literal(drain.name, v)}`
     })
-    return { drain, sql: `SELECT ${ident(drain.call)}(${args.join(', ')})`, owed: true, failures: 0, retryAt: null }
+    return {
+      drain,
+      sql: `SELECT ${ident(drain.call)}(${args.join(', ')})`,
+      owed: true,
+      failures: 0,
+      retryAt: null,
+      triggerTables: new Set(),
+      triggerTxids: new Set(),
+    }
   })
   const tables = [...new Set(states.flatMap((s) => s.drain.on))]
 
@@ -115,7 +127,7 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
         IF TG_OP <> 'TRUNCATE' THEN
           IF NOT EXISTS (SELECT 1 FROM changed_rows) THEN RETURN NULL; END IF;
         END IF;
-        PERFORM pg_notify('drain', TG_TABLE_NAME); RETURN NULL;
+        PERFORM pg_notify('drain', json_build_object('table', TG_TABLE_NAME, 'txid', pg_current_xact_id()::xid::text::bigint)::text); RETURN NULL;
       END $$;` +
       drop +
       tables.map((t) => `
@@ -183,18 +195,73 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
       if (!s.owed) continue
       s.owed = false
       ran = true
+      const triggerTables = [...s.triggerTables]
+      const triggerTxids = [...s.triggerTxids]
+      s.triggerTables.clear()
+      s.triggerTxids.clear()
+      const ctx = telemetry ? startTrace() : undefined
+      const startClockMs = telemetry?.now()
+      const startWallMs = telemetry?.wallNow()
+      const attempt = s.failures + 1
+      let callError: string | undefined
+      let committed = false
       try {
-        await serialize(() => db.transaction(async (tx) => {
-          await tx.exec(`SELECT set_config('request.jwt.claims', '{"role":"service"}', true); SELECT set_config('app.scopes', '', true); SET LOCAL ROLE service;`)
-          await tx.query(s.sql)
-        }))
+        await serialize(async () => {
+          await beforeCommit?.()
+          await db.transaction(async (tx) => {
+            await tx.exec(
+              `SELECT set_config('request.jwt.claims', '{"role":"service"}', true); SELECT set_config('app.scopes', '', true); SET LOCAL ROLE service;` +
+              (ctx ? ` SELECT set_config('mecha.traceparent', '${ctx.traceparent}', true);` : ''),
+            )
+            await tx.query(s.sql)
+          })
+          committed = true
+          await onCommit?.('drain', ctx)
+        })
         s.failures = 0
         s.retryAt = null
       } catch (e) {
+        if (committed) {
+          // SQL already committed; post-commit capture failure halted the cluster, so never retry the write.
+          stopped = true
+          retrying?.()
+          retrying = null
+          break
+        }
         s.failures++
         s.retryAt = time.now() + backoff(s.failures)
         failed = true
-        log(`drain ${s.drain.name} failed (${s.failures} in a row): ${e instanceof Error ? e.message : String(e)}`)
+        callError = e instanceof Error ? e.message : String(e)
+        log(`drain ${s.drain.name} failed (${s.failures} in a row): ${callError}`)
+      }
+      if (telemetry && ctx) {
+        const links: Array<{ traceId: string; spanId: string; rel: string }> = []
+        const seen = new Set<string>()
+        for (const txid of triggerTxids) {
+          const link = telemetry.txLink(txid, 'triggers')
+          if (link && !seen.has(link.spanId)) {
+            seen.add(link.spanId)
+            links.push(link)
+          }
+        }
+        telemetry.record({
+          ctx,
+          name: `drain ${s.drain.name}`,
+          kind: SPAN_KIND.INTERNAL,
+          startClockMs,
+          startWallMs,
+          links,
+          attributes: {
+            'pronto.kind': 'drain.run',
+            'pronto.drain.name': s.drain.name,
+            'pronto.drain.call': s.drain.call,
+            'pronto.drain.trigger_tables': triggerTables,
+            'pronto.drain.trigger_txids': triggerTxids,
+            'pronto.drain.attempt': attempt,
+            ...(s.retryAt !== null ? { 'pronto.drain.retry_at_ms': s.retryAt } : {}),
+          },
+          ...(callError !== undefined ? { error: callError } : {}),
+        })
       }
       // Resolved PGlite promises alone never admit the host's pending requests.
       await new Promise<void>(resolve => setTimeout(resolve, 0))
@@ -212,11 +279,18 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
     if (quiet()) wake()
   }
 
-  const unlisten = await serialize(() => db.listen('drain', (table: string) => {
+  const unlisten = await serialize(() => db.listen('drain', (payload: string) => {
+    const parsed = payload.startsWith('{')
+      ? (JSON.parse(payload) as { table: string; txid?: number | null })
+      : { table: payload, txid: null }
     let woke = false
     for (const s of states) {
-      if (!s.drain.on.includes(table)) continue
+      if (!s.drain.on.includes(parsed.table)) continue
       s.owed = true
+      s.triggerTables.add(parsed.table)
+      if (parsed.txid !== null && parsed.txid !== undefined && Number.isFinite(Number(parsed.txid))) {
+        s.triggerTxids.add(Number(parsed.txid))
+      }
       woke = true
     }
     if (woke) settle()

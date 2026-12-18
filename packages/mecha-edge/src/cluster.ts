@@ -21,8 +21,11 @@ import {
 import { ANON_PUBLIC_SHAPE_SQL, PUBLIC_WHERE, shapeWhere } from '../../../services/auth/where.ts'
 import type { Provider } from '../../../services/auth/oidc.ts'
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, STAMP_EFFECTS } from '../../../services/auth/schema.ts'
+import type { Time } from '../../mecha-browser/cluster.ts'
 import { createDrains, type Drain, type Drains } from '../../mecha-browser/drains.ts'
 import { createShapes, type LivePollResolver, type ShapeRead } from '../../mecha-browser/shapes.ts'
+import { parseTraceparent, SPAN_KIND, startTrace, type Telemetry, type TraceContext } from '../../mecha-browser/telemetry.ts'
+import { installWalCapture, removeWalCapture, type WalSink, type WalSource } from '../../mecha-browser/wal.ts'
 import { publicSnapshot, PublicSnapshotCapacity, PUBLIC_SNAPSHOT_LIMIT, type PublicSnapshot } from './public-snapshot.ts'
 import { createSnapshotCoordinator, NOTIFY_CHANNEL, type BatchMachine, type Computation, type Output, type Snapshot, type SnapshotCoordinator, type SnapshotIdentity } from '../../compute-snapshot/src/index.ts'
 import { lanes } from './lanes.ts'
@@ -57,6 +60,9 @@ export interface EdgeClusterConfig {
   providers?: Record<string, Provider>
   fetcher?: typeof fetch
   recovery?: RecoveryConfig
+  time?: Time
+  telemetry?: Telemetry
+  wal?: WalSink
 }
 
 export interface EdgeCluster {
@@ -64,7 +70,7 @@ export interface EdgeCluster {
   handle: (req: Request) => Promise<Response>
   /** A /crud/* request as the service role, for the object's own clock:
    * what the ticker writes on the container tier. Never routed. */
-  service: (req: Request) => Promise<Response>
+  service: (req: Request, source?: WalSource) => Promise<Response>
   /** Runs `fn` on the cluster's serialized PGlite queue after shape triggers
    * are installed. */
   serialize: <T>(fn: () => Promise<T>, priority?: 'high' | 'low') => Promise<T>
@@ -76,6 +82,7 @@ export interface EdgeCluster {
   installed: () => Drains | null
   compute(): Promise<SnapshotCoordinator | null>
   read<T>(use: () => Promise<T>): Promise<T>
+  stop: () => Promise<void>
 }
 
 // The auth service's lifetimes (services/auth/main.ts).
@@ -101,11 +108,27 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const allowedAndroidOrigins = androidOrigins(cfg.androidApkKeyHashes)
   const allowedNativeSchemes = nativeSchemesFrom(cfg.nativeSchemes)
   const lane = lanes()
+  let halted: Error | null = null
+  const halt = (err: Error) => {
+    if (halted) return
+    halted = err
+    cfg.fail(err)
+  }
+  const shapesFail = (err: Error) => {
+    if (!halted) cfg.fail(err)
+  }
+  const stamp = cfg.time === undefined ? null : async () => {
+    await db.query(`SELECT set_config('mecha.clock', $1, false)`, [new Date(cfg.time!.now()).toISOString()])
+  }
   // Interactive API work takes the api lane, a shape's reach among it: a screen mounts only once
   // its shapes answer, and in the low lane that waited behind every render and background drain.
   // Subset snapshots and prefetches take the low one.
   const serialize = <T>(fn: () => Promise<T>, priority: 'high' | 'low' = 'high'): Promise<T> =>
-    lane(fn, priority === 'high' ? 'api' : 'low')
+    lane(async () => {
+      if (halted) throw halted
+      if (stamp !== null) await stamp()
+      return fn()
+    }, priority === 'high' ? 'api' : 'low')
   const serializeLow = <T>(fn: () => Promise<T>): Promise<T> => serialize(fn, 'low')
   let shapes: Awaited<ReturnType<typeof createShapes>>
   let shapesReady: Promise<void> | undefined
@@ -228,27 +251,60 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     hadAuth = held.auth
     if (hadAuth) await ensureAuthTables()
   }
+  await stamp?.()
+  let walCapture: Awaited<ReturnType<typeof installWalCapture>> | null = null
+  if (cfg.telemetry || cfg.wal) {
+    walCapture = await installWalCapture({
+      db,
+      captureRows: Boolean(cfg.wal),
+      wal: cfg.wal,
+      telemetry: cfg.telemetry,
+      now: () => cfg.time?.now() ?? Date.now(),
+      wallNow: cfg.telemetry?.wallNow,
+      fail: halt,
+    })
+  } else {
+    await removeWalCapture(db)
+  }
 
   // Anonymous rendering needs no change stream. Install its triggers before
   // the first API request can write, on the high-priority database lane.
   const ensureShapes = () => shapesReady ??= serialize(async () => {
-    shapes = await createShapes({ db, permissioned: accountsOnly, tables: cfg.tables, schema: cfg.schema, serialize, serializeLow, fail: cfg.fail })
+    shapes = await createShapes({ db, permissioned: accountsOnly, tables: cfg.tables, schema: cfg.schema, serialize, serializeLow, fail: shapesFail, telemetry: cfg.telemetry })
     await warmPublicCache(cfg.tables)
   })
   let drainsReady: Promise<Drains> | undefined
   let installed: Drains | null = null
   // An install that failed is tried again by the next use, not kept. Drains
   // are background work, so they take the low lane.
-  const drains = () => drainsReady ??= createDrains({ db, drains: cfg.drains ?? [], serialize: serializeLow, log, retry: cfg.retry })
+  const drains = () => drainsReady ??= createDrains({
+    db,
+    drains: cfg.drains ?? [],
+    serialize: serializeLow,
+    log,
+    retry: cfg.retry,
+    time: cfg.time,
+    telemetry: cfg.telemetry,
+    beforeCommit: walCapture ? () => walCapture.drain('direct') : undefined,
+    onCommit: walCapture ? (source, ctx) => walCapture.drain(source, ctx) : undefined,
+  })
     .then((d) => installed = d, (e) => {
       drainsReady = undefined
       throw e
     })
+  const computeSerialize = walCapture
+    ? <T>(fn: () => Promise<T>) => serializeLow(async () => {
+        await walCapture.drain('direct')
+        const out = await fn()
+        await walCapture.drain('compute')
+        return out
+      })
+    : serializeLow
   let computeReady: Promise<SnapshotCoordinator | null> | undefined
   const compute = () => computeReady ??= (async () => {
     if (!cfg.compute?.computations.length) return null
     await ensureShapes()
-    const coordinator = await createSnapshotCoordinator({ db, serialize: serializeLow, ...cfg.compute })
+    const coordinator = await createSnapshotCoordinator({ db, serialize: computeSerialize, ...cfg.compute })
     await serializeLow(() => db.listen(NOTIFY_CHANNEL, () => cfg.compute!.changed()))
     return coordinator
   })().catch(error => { computeReady = undefined; throw error })
@@ -294,15 +350,22 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   const authDb: AuthDb = {
     async query(text, params) {
       await ensureAuthTables()
-      return (await serialize(() => db.query<Row>(text, params))).rows
+      return await serialize(async () => {
+        await walCapture?.drain('direct')
+        const res = await db.query<Row>(text, params)
+        await walCapture?.drain('direct')
+        return res.rows
+      })
     },
     async tx(fn) {
       await ensureAuthTables()
       return await serialize(async () => {
+        await walCapture?.drain('direct')
         await db.query('BEGIN')
         try {
           const done = await fn(async (text, params) => (await db.query<Row>(text, params)).rows)
           await db.query('COMMIT')
+          await walCapture?.drain('direct')
           return done
         } catch (e) {
           await db.query('ROLLBACK')
@@ -420,15 +483,15 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
   // As the stack's gate: the token names the table and the predicate the
   // client must send, compared by equality. What a request reaches is the
   // subject's scopes now, read where the log is filtered.
-  async function shape(req: Request): Promise<Response> {
+  async function shape(req: Request, ctx?: TraceContext): Promise<Response> {
     const access = await resolveShapeAccess(new URL(req.url).searchParams, req.headers.get('authorization'))
     if (!access.ok) return access.response
-    return shapes.serve(req, access.reach, access.subject, access.read)
+    return shapes.serve(req, access.reach, access.subject, access.read, ctx?.traceparent)
   }
 
-  async function liveBatch(req: Request): Promise<Response> {
+  async function liveBatch(req: Request, ctx?: TraceContext): Promise<Response> {
     if (req.method !== 'POST') return json(405, { error: 'live is a POST' })
-    return shapes.serveLive(req, (_req, poll) => resolveShapeAccess(new URLSearchParams(poll.query), poll.authorization || null))
+    return shapes.serveLive(req, (_req, poll) => resolveShapeAccess(new URLSearchParams(poll.query), poll.authorization || null), ctx?.traceparent)
   }
 
   async function isPublicReadWith(check: (table: string) => Promise<boolean>, table: string, search: URLSearchParams): Promise<boolean> {
@@ -443,7 +506,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     }
   }
 
-  async function crud(req: Request): Promise<Response> {
+  async function crud(req: Request, ctx?: TraceContext): Promise<Response> {
     const authHeader = req.headers.get('authorization')
     const claims = authHeader ? await session(req) : null
     if (accountsOnly) {
@@ -455,14 +518,18 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     const u = new URL(req.url)
     u.pathname = u.pathname.replace(/^\/crud/, '')
     const table = u.pathname.split('/').filter(Boolean)[0] ?? ''
-    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD'
+    const body = isWrite ? await req.arrayBuffer() : undefined
     const headers = new Headers(req.headers)
+    if (ctx) headers.set('traceparent', ctx.traceparent)
     // As the container tier's proxy sets it (services/proxy/Caddyfile): a
     // POST repeating a primary key is absorbed, not refused, so at-least-once
     // delivery is safe at this boundary.
     if (req.method === 'POST') headers.set('prefer', 'return=representation,resolution=ignore-duplicates')
     const inner = new Request(u, { method: req.method, headers, body })
     return serialize(async () => {
+      if (isWrite) await walCapture?.drain('direct')
+      let res: Response
       if (!authHeader) {
         if (!(await anonPublicTable(table))) return json(401, { error: 'invalid token' })
         const shared = await isPublicReadWith(anonPublicTable, table, u.searchParams)
@@ -471,54 +538,98 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
           { role: 'anon', scopes: () => ['public:'], claims: () => ({ role: 'anon' }) },
           cfg.schema,
         )
-        const res = await rest(inner)
+        res = await rest(inner)
         if (shared && res.status === 200) res.headers.set('x-mecha-scope', 'public')
-        return res
+      } else {
+        const sub = claims!.sub as string
+        const shared = !accountsOnly && !isWrite && await isPublicReadWith(publicOnly, table, u.searchParams)
+        const rest = createRestHandler(
+          db,
+          shared
+            ? { role: 'app_user', scopes: () => ['public:'], claims: () => ({ role: 'app_user' }) }
+            : { role: 'app_user', scopes: () => scopesOf(sub), claims: () => claims! },
+          cfg.schema,
+        )
+        res = await rest(inner)
+        if (shared && res.status === 200) res.headers.set('x-mecha-scope', 'public')
       }
-      const sub = claims!.sub as string
-      const shared = !accountsOnly && (req.method === 'GET' || req.method === 'HEAD') && await isPublicReadWith(publicOnly, table, u.searchParams)
-      const rest = createRestHandler(
-        db,
-        shared
-          ? { role: 'app_user', scopes: () => ['public:'], claims: () => ({ role: 'app_user' }) }
-          : { role: 'app_user', scopes: () => scopesOf(sub), claims: () => claims! },
-        cfg.schema,
-      )
-      const res = await rest(inner)
-      if (shared && res.status === 200) res.headers.set('x-mecha-scope', 'public')
+      if (isWrite) await walCapture?.drain('crud', ctx)
       return res
     })
   }
 
-  async function service(req: Request): Promise<Response> {
+  async function service(req: Request, source: WalSource = 'direct'): Promise<Response> {
+    if (halted) throw halted
     await ensureShapes()
     await compute()
     await drains()
     const u = new URL(req.url)
     u.pathname = u.pathname.replace(/^\/crud/, '')
-    const body = req.method === 'GET' || req.method === 'HEAD' ? undefined : await req.arrayBuffer()
+    const isWrite = req.method !== 'GET' && req.method !== 'HEAD'
+    const body = isWrite ? await req.arrayBuffer() : undefined
     const inner = new Request(u, { method: req.method, headers: req.headers, body })
-    return serialize(() => createRestHandler(db, { role: 'service', scopes: () => [], claims: () => ({ role: 'service' }) }, cfg.schema)(inner))
+    const parsed = parseTraceparent(req.headers.get('traceparent'))
+    return serialize(async () => {
+      if (isWrite) await walCapture?.drain('direct')
+      const out = await createRestHandler(db, { role: 'service', scopes: () => [], claims: () => ({ role: 'service' }) }, cfg.schema)(inner)
+      if (isWrite) await walCapture?.drain(source, parsed ?? undefined)
+      return out
+    })
   }
 
   async function handle(req: Request): Promise<Response> {
+    if (halted) throw halted
     const path = new URL(req.url).pathname
+    const ctx = cfg.telemetry ? startTrace(req.headers.get('traceparent')) : undefined
+    const startClockMs = cfg.telemetry?.now()
+    const startWallMs = cfg.telemetry?.wallNow()
+    let res: Response
+    let errMsg: string | undefined
     try {
       await ensureShapes()
       await compute()
       await drains()
-      if (accountsOnly && !auth.admittedGuests && path === '/auth/guest') return json(403, { error: 'account required' })
-      const answered = auth.route(req)
-      if (answered !== null) return await answered
-      if (req.method === 'POST' && path === '/auth/shape') return await shapeToken(req)
-      if (path.startsWith('/crud/')) return await crud(req)
-      if (path === '/electric/v1/shape') return await shape(req)
-      if (path === '/electric/v1/live') return await liveBatch(req)
-      return json(404, { error: `no route for ${path}` })
+      if (accountsOnly && !auth.admittedGuests && path === '/auth/guest') res = json(403, { error: 'account required' })
+      else {
+        const answered = auth.route(req)
+        if (answered !== null) res = await answered
+        else if (req.method === 'POST' && path === '/auth/shape') res = await shapeToken(req)
+        else if (path.startsWith('/crud/')) res = await crud(req, ctx)
+        else if (path === '/electric/v1/shape') res = await shape(req, ctx)
+        else if (path === '/electric/v1/live') res = await liveBatch(req, ctx)
+        else res = json(404, { error: `no route for ${path}` })
+      }
     } catch (e) {
-      log(`cluster error on ${req.method} ${path}: ${e instanceof Error ? e.stack ?? e.message : String(e)}`)
-      return json(500, { error: e instanceof Error ? e.message : String(e) })
+      if (halted) throw halted
+      const msg = e instanceof Error ? e.message : String(e)
+      errMsg = msg
+      log(`cluster error on ${req.method} ${path}: ${e instanceof Error ? e.stack ?? msg : msg}`)
+      res = json(500, { error: msg })
     }
+    if (cfg.telemetry && ctx) {
+      const xTxid = res.headers.get('x-txid')
+      cfg.telemetry.record({
+        ctx,
+        name: `${req.method} ${path}`,
+        kind: SPAN_KIND.SERVER,
+        startClockMs,
+        startWallMs,
+        attributes: {
+          'pronto.kind': 'http',
+          'http.request.method': req.method,
+          'url.path': path,
+          'http.response.status_code': res.status,
+          ...(xTxid && Number.isFinite(Number(xTxid)) ? { 'pronto.txid': Number(xTxid) } : {}),
+        },
+        ...(errMsg !== undefined || res.status >= 500 ? { error: errMsg ?? `HTTP ${res.status}` } : {}),
+      })
+      try {
+        res.headers.set('traceparent', ctx.traceparent)
+      } catch {
+        // Ignore immutable response headers if any caller constructs one.
+      }
+    }
+    return res
   }
 
   const pendingSnapshots = { high: 0, low: 0 }
@@ -528,7 +639,12 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     service,
     async serialize<T>(fn: () => Promise<T>, priority: 'high' | 'low' = 'high'): Promise<T> {
       await ensureShapes()
-      return await serialize(fn, priority)
+      return await serialize(async () => {
+        await walCapture?.drain('direct')
+        const out = await fn()
+        await walCapture?.drain('direct')
+        return out
+      }, priority)
     },
     drains,
     installed: () => installed,
@@ -544,6 +660,16 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
         return await lane(() => publicSnapshot(db, generation, use, cfg.schema, priority), priority === 'high' ? 'render' : 'background-render')
       }
       finally { pendingSnapshots[priority]-- }
+    },
+    async stop() {
+      await installed?.stop()
+      await shapes?.close()
+      if (walCapture) {
+        await serialize(() => walCapture.drain('direct'))
+        await walCapture.close()
+      }
+      await cfg.telemetry?.flush()
+      await cfg.telemetry?.close()
     },
   }
 }

@@ -591,7 +591,7 @@ shared_buffer_min_batch_flush_size_mb = 32
       file,
       `services:
   postgres:
-    image: bonitao/mecha-database:0.68.0@sha256:b1bd9e9d3a67a2e4561cb2cefeb873f995ebae2cbea695b011d18cab576e0b5d
+    image: bonitao/mecha-database:0.70.0@sha256:7d531104be9d8f7d736e19cd16832d3f4bdb606f00dfaf2848c302074c01c0f5
     command: [postgres, -c, wal_level=logical, -c, max_replication_slots=20]
     environment: {POSTGRES_PASSWORD: spike, POSTGRES_DB: spike}
     ports: ["127.0.0.1::5432"]

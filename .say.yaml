@@ -5,6 +5,7 @@ say:
     do: "buf lint proto"
 
   test:
+    jobs: 4
     unitCache:
       runtime: ../../plugins/bayt/runtime/cache.nu
       root: ../..
@@ -19,12 +20,75 @@ say:
         - ".mise.toml"
         - "mise.lock"
     rulemap:
+      builtin: null
+      proto:
+        unit: {seeded: false}
+        priority: -2
+        cmds:
+          - do: "mise x -- task buf:generate"
+          - do: "cue vet ./...:tmpl"
+          - do: "buf lint proto"
       # The single-file page's cluster under the pins a bundler takes from it.
       cluster:
         unit: {seeded: false}
         priority: -1
         cmds:
           - do: "mise x -- deno test --no-config --import-map packages/mecha-browser/cluster.deno.json --lock packages/mecha-browser/deno.lock --frozen --allow-read --allow-env packages/mecha-browser/cluster_test.ts packages/mecha-browser/drains_test.ts packages/mecha-browser/shapes_test.ts packages/incremental-views/runtime_test.ts"
+      ticker:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:ticker"
+      compute:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:compute"
+      lake:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:lake"
+      durex:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:durex"
+      airlock:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:airlock"
+      auth:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:auth"
+      pgroll:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:pgroll"
+      cluster-tmpl:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:cluster"
+      isolate:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:isolate"
+      browser:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:browser"
+      machines:
+        unit: {seeded: false}
+        priority: -1
+        cmds:
+          - do: "mise x -- task test:machines"
 
   launch:
     rulemap:

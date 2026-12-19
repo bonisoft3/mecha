@@ -1,6 +1,8 @@
 import type { ExecutionPlanInput, ExecutionStep } from "./execution-planner.ts";
 import {
-	planSolverExecution,
+	caseIndependentFuel,
+	planCoveredExecution,
+	requireSatPlan,
 	type SolverExecutionOptions,
 } from "./solver-execution-planner.ts";
 
@@ -82,9 +84,7 @@ export function casePlanInput(
 			? { requiredCases: [...required] }
 			: {}),
 		fuelBudget: options.fuelBudget ?? cases.reduce(
-			(sum, test) =>
-				sum + resources.openFuel + test.checkFuel +
-				test.steps.reduce((n, step) => n + step.fuel, 0),
+			(sum, test) => sum + caseIndependentFuel(test, resources.openFuel),
 			0,
 		),
 	};
@@ -100,10 +100,10 @@ export async function planCases(
 	const request = options.generatedFuelBudget === undefined
 		? { ...problem, fuelBudget }
 		: problem;
-	const plan = await planSolverExecution(request, options);
-	if (plan.status !== "sat") {
-		throw Error(`case planning failed: ${plan.status}`);
-	}
+	const plan = requireSatPlan(
+		await planCoveredExecution(request, options),
+		"case planning failed",
+	);
 	return {
 		input: plan.budget
 			? {

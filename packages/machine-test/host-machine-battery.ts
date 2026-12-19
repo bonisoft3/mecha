@@ -6,7 +6,8 @@ import {
 import type { ExecutionSchedule } from "./execution-planner.ts";
 import { machineCaseOutcomes } from "./machine-report.ts";
 import {
-	planSolverExecution,
+	caseIndependentFuel,
+	planCoveredExecution,
 	type SolverExecutionOptions,
 } from "./solver-execution-planner.ts";
 import {
@@ -24,13 +25,6 @@ const resources = {
 	checkpointSize: 1,
 	storageBudget: 0,
 };
-
-function independentFuel(test: CompiledMachineCases["cases"][number]) {
-	return test.steps.reduce(
-		(sum, step) => sum + step.fuel,
-		resources.openFuel + test.checkFuel,
-	);
-}
 
 export async function planHostMachines(
 	catalog: { machines: readonly TestMachine[]; cases: readonly MachineCase[] },
@@ -50,14 +44,10 @@ export async function planHostMachines(
 	const requiredCases = compiled.cases.filter((test) =>
 		test.selection === "mandatory" || test.id === options.requiredCase
 	).map((test) => test.id);
-	const obligations = [
-		...new Set(compiled.cases.flatMap((test) => test.covers)),
-	]
-		.map((id) => ({ id, weight: options.obligationWeight?.(id) ?? 1 }));
-	const plan = await planSolverExecution(
+	const plan = await planCoveredExecution(
 		{
 			cases: compiled.cases,
-			obligations,
+			obligationWeight: options.obligationWeight,
 			workers: options.workers,
 			resources,
 			requiredCases,
@@ -69,7 +59,7 @@ export async function planHostMachines(
 		},
 	);
 	const mandatoryIndependentFuel = mandatory.reduce(
-		(sum, test) => sum + independentFuel(test),
+		(sum, test) => sum + caseIndependentFuel(test, resources.openFuel),
 		0,
 	);
 	return { compiled, plan, mandatoryIndependentFuel };
@@ -90,7 +80,7 @@ export function reportHostMachines(
 		origin: test.selection === "mandatory" ? "authored" : "generated",
 		host: options.host,
 		isolation: options.isolation,
-		planningCost: independentFuel(test),
+		planningCost: caseIndependentFuel(test, resources.openFuel),
 		obligations: test.covers,
 		reuse: "explicit",
 	}));

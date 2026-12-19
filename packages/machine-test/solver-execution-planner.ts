@@ -113,6 +113,52 @@ async function solveBudgeted(
 	return { ...plan, solver };
 }
 
+export function caseIndependentFuel(
+	test: Pick<ExecutionPlanInput["cases"][number], "steps" | "checkFuel">,
+	openFuel: number,
+): number {
+	return test.steps.reduce(
+		(sum, step) => sum + step.fuel,
+		openFuel + test.checkFuel,
+	);
+}
+
+export function coverObligations(
+	cases: readonly Pick<ExecutionPlanInput["cases"][number], "covers">[],
+	weight: (id: string) => number = () => 1,
+): ExecutionPlanInput["obligations"] {
+	return [...new Set(cases.flatMap((test) => test.covers))].map((id) => ({
+		id,
+		weight: weight(id),
+	}));
+}
+
+export function requireSatPlan(
+	plan: SolverExecutionPlan,
+	context: string,
+): Extract<SolverExecutionPlan, { status: "sat" }> {
+	if (plan.status !== "sat") throw Error(`${context}: ${plan.status}`);
+	return plan;
+}
+
+export async function planCoveredExecution(
+	input: Omit<SolverExecutionInput, "obligations"> & {
+		obligations?: ExecutionPlanInput["obligations"];
+		obligationWeight?: (id: string) => number;
+	},
+	options: SolverExecutionOptions,
+): Promise<SolverExecutionPlan> {
+	const { obligations, obligationWeight, ...rest } = input;
+	return await planSolverExecution(
+		{
+			...rest,
+			obligations: obligations ??
+				coverObligations(input.cases, obligationWeight),
+		},
+		options,
+	);
+}
+
 export async function planSolverExecution(
 	input: SolverExecutionInput,
 	options: SolverExecutionOptions,

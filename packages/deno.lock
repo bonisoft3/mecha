@@ -6,20 +6,9 @@
     "npm:@electric-sql/pglite-pg_ivm@0.0.9": "0.0.9_@electric-sql+pglite@0.5.17",
     "npm:@electric-sql/pglite@0.5.17": "0.5.17",
     "npm:@electric-sql/pglite@~0.5.17": "0.5.17",
-    "npm:@tanstack/db@0.8.0": "0.8.0_typescript@5.9.3",
-    "npm:@tanstack/electric-db-collection@0.4.0": "0.4.0_typescript@5.9.3",
-    "npm:@tanstack/offline-transactions@1.0.46": "1.0.46_typescript@5.9.3",
-    "npm:@types/js-yaml@^4.0.9": "4.0.9",
     "npm:fake-indexeddb@6.2.5": "6.2.5",
-    "npm:jq-wasm@1.1.0-jq-1.8.1": "1.1.0-jq-1.8.1",
-    "npm:js-yaml@^4.1.0": "4.3.2",
-    "npm:msw@^2.7.0": "2.15.0_typescript@5.9.3",
-    "npm:typescript@5.9.3": "5.9.3",
-    "npm:typescript@^5.7.0": "5.9.3",
-    "npm:typescript@^5.8.0": "5.9.3",
     "npm:vitest@3": "3.2.7_msw@2.15.0_typescript@5.9.3",
-    "npm:vitest@4.1.10": "4.1.10_vite@7.3.6_msw@2.15.0",
-    "npm:vitest@^4.1.4": "4.1.11_vite@7.3.6_msw@2.15.0_typescript@5.9.3"
+    "npm:vitest@4.1.10": "4.1.10_vite@7.3.6_msw@2.15.0"
   },
   "npm": {
     "@electric-sql/client@1.5.27": {
@@ -1181,61 +1170,27 @@
   "workspace": {
     "packageJson": {
       "overrides": {
-        "@tanstack/db": "0.8.0"
+        "@tanstack/db": "1.0.0-rc.1.4"
       }
     },
     "members": {
-      "bloblang-js": {
-        "packageJson": {
-          "dependencies": [
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
-          ]
-        }
-      },
-      "caddy-js": {
-        "packageJson": {
-          "dependencies": [
-            "npm:msw@^2.7.0",
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
-          ]
-        }
-      },
       "client": {
         "dependencies": [
           "npm:@electric-sql/client@1.5.27",
-          "npm:@tanstack/db@0.8.0",
-          "npm:@tanstack/electric-db-collection@0.4.0",
-          "npm:@tanstack/offline-transactions@1.0.46"
+          "npm:@tanstack/db@1.0.0-rc.1.4",
+          "npm:@tanstack/electric-db-collection@1.0.0-rc.1.4",
+          "npm:@tanstack/offline-transactions@1.2.0"
         ],
         "packageJson": {
           "dependencies": [
             "npm:@electric-sql/client@1.5.27",
-            "npm:@tanstack/db@0.8.0",
-            "npm:@tanstack/electric-db-collection@0.4.0",
-            "npm:@tanstack/offline-transactions@1.0.46",
+            "npm:@tanstack/db@1.0.0-rc.1.4",
+            "npm:@tanstack/electric-db-collection@1.0.0-rc.1.4",
+            "npm:@tanstack/node-db-sqlite-persistence@1.0.0-rc.1.4",
+            "npm:@tanstack/offline-transactions@1.2.0",
             "npm:fake-indexeddb@6.2.5",
             "npm:typescript@5.9.3",
             "npm:vitest@4.1.10"
-          ]
-        }
-      },
-      "collections": {
-        "packageJson": {
-          "dependencies": [
-            "npm:@tanstack/db@0.8.0",
-            "npm:typescript@^5.8.0",
-            "npm:vitest@^4.1.4"
-          ]
-        }
-      },
-      "conduit-js": {
-        "packageJson": {
-          "dependencies": [
-            "npm:@electric-sql/pglite@~0.5.17",
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
           ]
         }
       },
@@ -1245,22 +1200,7 @@
             "npm:@electric-sql/pglite-icu-full@0.0.2",
             "npm:@electric-sql/pglite-pg_ivm@0.0.9",
             "npm:@electric-sql/pglite@0.5.17",
-            "npm:@tanstack/db@0.8.0",
-            "npm:msw@^2.7.0",
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
-          ]
-        }
-      },
-      "pipeline": {
-        "packageJson": {
-          "dependencies": [
-            "npm:@electric-sql/pglite@~0.5.17",
-            "npm:@types/js-yaml@^4.0.9",
-            "npm:jq-wasm@1.1.0-jq-1.8.1",
-            "npm:js-yaml@^4.1.0",
-            "npm:typescript@^5.8.0",
-            "npm:vitest@^4.1.4"
+            "npm:typescript@^5.7.0"
           ]
         }
       },
@@ -1268,24 +1208,6 @@
         "packageJson": {
           "dependencies": [
             "npm:@electric-sql/pglite@~0.5.17",
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
-          ]
-        }
-      },
-      "rclone-js": {
-        "packageJson": {
-          "dependencies": [
-            "npm:typescript@^5.7.0",
-            "npm:vitest@3"
-          ]
-        }
-      },
-      "tanstackdb-pglite": {
-        "packageJson": {
-          "dependencies": [
-            "npm:@electric-sql/pglite@~0.5.17",
-            "npm:@tanstack/db@0.8.0",
             "npm:typescript@^5.7.0",
             "npm:vitest@3"
           ]

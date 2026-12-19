@@ -1,5 +1,6 @@
 import {
-	planSolverExecution,
+	planCoveredExecution,
+	requireSatPlan,
 	type SolverExecutionOptions,
 } from "./solver-execution-planner.ts";
 import { batterySeed } from "./seed.ts";
@@ -81,24 +82,25 @@ export async function planFrontier(
 			cases: work.map((t) => ({ ...t, selected: pickAll || !t.optional })),
 		};
 	}
-	const plan = await planSolverExecution({
-		cases: work.map((t) => ({
-			id: t.id,
-			steps: [{ key: t.id, fuel: t.fuel }],
-			covers: [t.id],
-			checkFuel: 0,
-		})),
-		obligations: work.map((t) => ({ id: t.id, weight: 1 })),
-		resources: {
-			openFuel: 0,
-			checkpointFuel: 0,
-			checkpointSize: 0,
-			storageBudget: 0,
-		},
-		workers: 1,
-		requiredCases,
-	}, { seed, executable, generatedFuelBudget: budget });
-	if (plan.status !== "sat") throw Error(`battery planning: ${plan.status}`);
+	const plan = requireSatPlan(
+		await planCoveredExecution({
+			cases: work.map((t) => ({
+				id: t.id,
+				steps: [{ key: t.id, fuel: t.fuel }],
+				covers: [t.id],
+				checkFuel: 0,
+			})),
+			resources: {
+				openFuel: 0,
+				checkpointFuel: 0,
+				checkpointSize: 0,
+				storageBudget: 0,
+			},
+			workers: 1,
+			requiredCases,
+		}, { seed, executable, generatedFuelBudget: budget }),
+		"battery planning",
+	);
 	const selected = new Set(plan.cases);
 	return {
 		seed,

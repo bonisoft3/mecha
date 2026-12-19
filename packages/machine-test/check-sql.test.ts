@@ -159,7 +159,7 @@ Deno.test("an integer boundary buys both neighbors and both SQL prefixes togethe
 			},
 		};
 	}
-	const executable = await resolveNativeZ3({ environment: "NATIVE_Z3_EXECUTABLE", version: "4.15.4" });
+	const executable = await resolveNativeZ3({ environment: "MECHA_Z3_EXECUTABLE", version: "4.15.4" });
 	const run = (fuel: number, source?: Awaited<ReturnType<typeof integerBoundaries>>) =>
 		integerBoundaries(spec, open(), "v1", { cases: [prefix] }, {
 			remaining: fuel,

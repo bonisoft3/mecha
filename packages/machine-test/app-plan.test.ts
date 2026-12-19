@@ -8,9 +8,11 @@ import {
 } from "./app-plan.ts";
 import { corpusHost, type MachineSession, type TestCase } from "./cases.ts";
 
+const path = Deno.env.get("MECHA_Z3_EXECUTABLE");
+if (!path) throw Error("set MECHA_Z3_EXECUTABLE");
 const executable = {
-	path: Deno.env.get("NATIVE_Z3_EXECUTABLE")!,
-	version: Deno.env.get("NATIVE_Z3_VERSION")!,
+	path,
+	version: "4.15.4",
 };
 Deno.test("exploration cannot crowd out a pinned failure or authored oracle", async () => {
 	const work = [

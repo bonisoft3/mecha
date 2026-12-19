@@ -7,9 +7,9 @@ import {
 } from "./execution-planner.ts";
 import { planNativeExecution } from "./native-execution-planner.ts";
 
-const path = Deno.env.get("NATIVE_Z3_EXECUTABLE");
-const version = Deno.env.get("NATIVE_Z3_VERSION");
-if (!path || !version) throw Error("set native Z3 variables");
+const path = Deno.env.get("MECHA_Z3_EXECUTABLE");
+const version = "4.15.4";
+if (!path) throw Error("set MECHA_Z3_EXECUTABLE");
 const solve = (input: ExecutionPlanInput) =>
 	planNativeExecution({ path, version }, input);
 

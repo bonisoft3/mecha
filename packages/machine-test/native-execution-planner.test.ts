@@ -5,10 +5,10 @@ import {
 	queryNativeZ3,
 } from "./native-execution-planner.ts";
 
-const path = Deno.env.get("NATIVE_Z3_EXECUTABLE");
-const version = Deno.env.get("NATIVE_Z3_VERSION");
-if (!path || !version) {
-	throw Error("set both NATIVE_Z3_EXECUTABLE and NATIVE_Z3_VERSION");
+const path = Deno.env.get("MECHA_Z3_EXECUTABLE");
+const version = "4.15.4";
+if (!path) {
+	throw Error("set MECHA_Z3_EXECUTABLE");
 }
 
 function fixture(required: boolean): ExecutionPlanInput {

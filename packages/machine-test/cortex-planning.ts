@@ -57,8 +57,5 @@ export function planCortexCases(
 	workers: number,
 	options: CortexPlanOptions = {},
 ) {
-	return planCases(candidates.map(planningCase), workers, {
-		native: { environment: "CORTEX_Z3_EXECUTABLE", version: "4.15.4" },
-		...options,
-	});
+	return planCases(candidates.map(planningCase), workers, options);
 }

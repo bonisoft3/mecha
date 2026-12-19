@@ -427,6 +427,8 @@ async function solve(
 	return { status: "sat", ...result };
 }
 
+const verifiedNativeZ3 = new Map<string, Promise<void>>();
+
 export async function verifyNativeZ3(executable: NativeZ3Executable): Promise<void> {
 	if (!/^(\/|[A-Za-z]:[\\/])/.test(executable.path)) {
 		throw Error("native Z3 requires an absolute executable path");
@@ -434,22 +436,30 @@ export async function verifyNativeZ3(executable: NativeZ3Executable): Promise<vo
 	if (!/^\d+\.\d+\.\d+$/.test(executable.version)) {
 		throw Error("native Z3 requires an exact version");
 	}
-	const result = await new Deno.Command(executable.path, {
-		args: ["-version"],
-		stdout: "piped",
-		stderr: "piped",
-	}).output();
-	const output = new TextDecoder().decode(result.stdout).trim(),
-		error = new TextDecoder().decode(result.stderr).trim();
-	if (!result.success || error) {
-		throw Error(`native Z3 version check failed: ${error || output}`);
-	}
-	const version = /^Z3 version (\d+\.\d+\.\d+)(?:\s|$)/.exec(output)?.[1];
-	if (version !== executable.version) {
-		throw Error(
-			`native Z3 version mismatch: expected ${executable.version}, got ${output}`,
-		);
-	}
+	const key = `${executable.path}\0${executable.version}`;
+	const pending = verifiedNativeZ3.get(key) ?? (async () => {
+		const result = await new Deno.Command(executable.path, {
+			args: ["-version"],
+			stdout: "piped",
+			stderr: "piped",
+		}).output();
+		const output = new TextDecoder().decode(result.stdout).trim(),
+			error = new TextDecoder().decode(result.stderr).trim();
+		if (!result.success || error) {
+			throw Error(`native Z3 version check failed: ${error || output}`);
+		}
+		const version = /^Z3 version (\d+\.\d+\.\d+)(?:\s|$)/.exec(output)?.[1];
+		if (version !== executable.version) {
+			throw Error(
+				`native Z3 version mismatch: expected ${executable.version}, got ${output}`,
+			);
+		}
+	})().catch((err) => {
+		verifiedNativeZ3.delete(key);
+		throw err;
+	});
+	verifiedNativeZ3.set(key, pending);
+	return await pending;
 }
 
 export async function planNativeExecution(

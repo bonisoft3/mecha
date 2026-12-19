@@ -206,3 +206,65 @@ Deno.test("a discovered throw retains the original history and a smaller reprodu
 	assert.deepEqual(coverage.failures[0].minimized, []);
 	assert.equal(coverage.failures[0].trace.length, 1);
 });
+
+Deno.test("planFrontier and selectBoundaries validate inputs before solver-free fast paths", async () => {
+	const { selectBoundaries } = await import("./boundary-pairs.ts");
+	const missingSolver = { path: "/missing/z3", version: "4.15.4" };
+	await assert.rejects(
+		() => planFrontier([], "s", -1, missingSolver),
+		/generated fuel budget/,
+	);
+	await assert.rejects(
+		() => planFrontier([], "s", 1.5, missingSolver),
+		/generated fuel budget/,
+	);
+	await assert.rejects(
+		() => planFrontier([{ id: "", origin: "authored", fuel: 1 }], "s", 10, missingSolver),
+		/case identity/,
+	);
+	await assert.rejects(
+		() => planFrontier([{ id: "a", origin: "authored", fuel: -1 }], "s", 10, missingSolver),
+		/step fuel/,
+	);
+	await assert.rejects(
+		() => planFrontier([{ id: "a", origin: "generated", optional: true, fuel: 1.5 }], "s", 10, missingSolver),
+		/step fuel/,
+	);
+	await assert.rejects(
+		() =>
+			planFrontier([
+				{ id: "a", origin: "authored", fuel: 1 },
+				{ id: "a", origin: "authored", fuel: 1 },
+			], "s", 10, missingSolver),
+		/duplicate battery case/,
+	);
+	await assert.rejects(
+		() =>
+			planFrontier([
+				{ id: "a", origin: "authored", fuel: Number.MAX_SAFE_INTEGER },
+				{ id: "b", origin: "authored", fuel: 1 },
+			], "s", 0, missingSolver),
+		/aggregate fuel/,
+	);
+	await assert.rejects(
+		() =>
+			selectBoundaries([
+				{ id: "a", fuel: -1 },
+				{ id: "b", fuel: 1 },
+			], { remaining: 10, seed: "s", executable: missingSolver }),
+		/step fuel/,
+	);
+	await assert.rejects(
+		() =>
+			selectBoundaries([
+				{ id: "a", fuel: 1 },
+				{ id: "a", fuel: 1 },
+			], { remaining: 10, seed: "s", executable: missingSolver }),
+		/duplicate battery case/,
+	);
+	const picked = await selectBoundaries([
+		{ id: "a", fuel: 2 },
+		{ id: "b", fuel: 3 },
+	], { remaining: 10, seed: "s", executable: missingSolver });
+	assert.deepEqual([...picked], ["a", "b"]);
+});

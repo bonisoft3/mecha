@@ -88,11 +88,16 @@ export async function planBudgetedExecution(
 		objective: "fuel",
 	};
 	// A makespan-first baseline could spend extra mandatory fuel and subsidize exploration.
-	const baseline = await solve(baselineInput);
+	const baseline: ExecutionPlan = mandatory.length === 0
+		? {
+			status: "sat",
+			...compileExecution(baselineInput, { cases: [], snapshots: [], assignments: {} }),
+		}
+		: await solve(baselineInput);
 	if (baseline.status !== "sat") {
 		return { status: baseline.status, phase: "mandatory" };
 	}
-	verify(baselineInput, baseline);
+	if (mandatory.length > 0) verify(baselineInput, baseline);
 	const fuelBudget = baseline.fuel + input.generatedFuelBudget;
 	integer(fuelBudget, "combined fuel budget");
 	const seed = input.seed;
@@ -148,6 +153,30 @@ export async function planBudgetedExecution(
 		fuelBudget,
 		objective: "fuel",
 	};
+	if (
+		optionalCases.length === 0 ||
+		(input.generatedFuelBudget === 0 && pinned.length === 0 && optionalCases.every((test) => test.checkFuel > 0))
+	) {
+		const assignments = Object.fromEntries(
+			baseline.workers.flatMap((w) => w.groups.map((g) => [g.id, w.id])),
+		);
+		const evaluated = compileExecution(jointInput, {
+			cases: baseline.cases,
+			snapshots: baseline.snapshots.map((s) => s.id),
+			assignments,
+		});
+		if (!evaluated.feasible) return { status: "unsat", phase: "joint" };
+		return {
+			status: "sat",
+			...evaluated,
+			budget: {
+				mandatoryFuel: baseline.fuel,
+				generatedFuel: 0,
+				totalFuel: baseline.fuel,
+				generatedFuelBudget: input.generatedFuelBudget,
+			},
+		};
+	}
 	const joint = await solve(jointInput);
 	if (joint.status !== "sat") return { status: joint.status, phase: "joint" };
 	verify(jointInput, joint);

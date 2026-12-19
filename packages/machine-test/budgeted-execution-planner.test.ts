@@ -245,7 +245,11 @@ Deno.test("budget policy validates before solving and preserves incomplete solve
 	});
 	assert.equal(calls, 1);
 	let phase = 0;
-	const jointUnknown = await planBudgetedExecution(problem, (p) => {
+	const jointProblem = input([
+		testCase("a", "mandatory", [["root", 1]]),
+		testCase("b", "budgeted", [["root", 1]]),
+	], 1);
+	const jointUnknown = await planBudgetedExecution(jointProblem, (p) => {
 		if (phase++ === 1) return Promise.resolve({ status: "unknown" });
 		return Promise.resolve({
 			status: "sat",

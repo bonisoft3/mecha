@@ -30,14 +30,57 @@ export async function planFrontier(
 	allowance = 0,
 	executable?: SolverExecutionOptions["executable"],
 ) {
-	const requiredCases = work.filter((t) => !t.optional).map((t) => t.id);
-	if (work.some((t) => t.optional && t.origin !== "generated")) {
-		throw Error("only generated work may be optional");
+	if (!Number.isSafeInteger(allowance) || allowance < 0) {
+		throw Error("invalid generated fuel budget");
 	}
-	if (new Set(work.map((t) => t.id)).size !== work.length) {
-		throw Error("duplicate battery case");
+	const seen = new Set<string>();
+	const requiredCases: string[] = [];
+	let totalFuel = 0;
+	let limit = 0;
+	let mandatoryFuel = 0;
+	for (const t of work) {
+		if (typeof t.id !== "string" || !t.id.length) {
+			throw Error("invalid case identity");
+		}
+		if (seen.has(t.id)) throw Error("duplicate battery case");
+		seen.add(t.id);
+		if (t.optional && t.origin !== "generated") {
+			throw Error("only generated work may be optional");
+		}
+		if (!Number.isSafeInteger(t.fuel) || t.fuel < 0) {
+			throw Error("invalid step fuel");
+		}
+		totalFuel += t.fuel;
+		if (!Number.isSafeInteger(totalFuel)) {
+			throw Error("invalid aggregate fuel");
+		}
+		if (t.optional) limit += t.fuel;
+		else {
+			mandatoryFuel += t.fuel;
+			requiredCases.push(t.id);
+		}
 	}
-	const limit = work.reduce((n, t) => n + (t.optional ? t.fuel : 0), 0);
+	const budget = Math.min(limit, allowance);
+	if (
+		work.length === 0 ||
+		requiredCases.length === work.length ||
+		(budget === 0 && work.every((t) => !t.optional || t.fuel > 0)) ||
+		limit <= allowance
+	) {
+		const pickAll = limit <= allowance;
+		const generatedFuel = pickAll ? limit : 0;
+		return {
+			seed,
+			solver: executable?.version ?? "4.15.4",
+			budget: {
+				mandatoryFuel,
+				generatedFuel,
+				totalFuel: mandatoryFuel + generatedFuel,
+				generatedFuelBudget: budget,
+			},
+			cases: work.map((t) => ({ ...t, selected: pickAll || !t.optional })),
+		};
+	}
 	const plan = await planSolverExecution({
 		cases: work.map((t) => ({
 			id: t.id,
@@ -54,7 +97,7 @@ export async function planFrontier(
 		},
 		workers: 1,
 		requiredCases,
-	}, { seed, executable, generatedFuelBudget: Math.min(limit, allowance) });
+	}, { seed, executable, generatedFuelBudget: budget });
 	if (plan.status !== "sat") throw Error(`battery planning: ${plan.status}`);
 	const selected = new Set(plan.cases);
 	return {

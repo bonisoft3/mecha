@@ -22,7 +22,13 @@ import { mechaPglite } from "../mecha-pglite/fetch.ts";
 import { type PgRollMigration, pgrollSql, UnrunnableScript } from "../pglite-workerd/scripts.ts";
 import { identifier } from "./sql.ts";
 import { coverSqlReducer, type SqlMachineCoverage } from "./app-sql.ts";
-import type { AppReducer, Artifact, RootWitness } from "./app.ts";
+import type { AppReducer, Artifact, MachineCoverage, RootWitness } from "./app.ts";
+
+export type ReducerAppReport = {
+	version: number;
+	host: string;
+	reports: MachineCoverage[];
+};
 
 export type SqlAppReport = {
 	version: number;
@@ -105,12 +111,25 @@ export async function checkSqlApp(
 	pronto: string,
 	omnishell: string,
 	roots: Record<string, RootWitness[]> = {},
-	options: { native?: boolean; replay?: SqlAppReport; seed?: string; generatedFuelBudget?: number; offline?: boolean } = {},
+	options: { native?: boolean; replay?: SqlAppReport; reducerReport?: ReducerAppReport; seed?: string; generatedFuelBudget?: number; offline?: boolean } = {},
 ): Promise<SqlAppReport> {
 	const storedBudget = options.replay?.integerBudget;
 	const integerBudget = options.replay && !storedBudget ? undefined :
 		boundaryBudget(storedBudget?.fuel ?? options.generatedFuelBudget, storedBudget?.seed ?? options.seed);
 	const allowance = integerBudget && { seed: integerBudget.seed, remaining: integerBudget.fuel };
+	const full = integerBudget?.fuel === Number.MAX_SAFE_INTEGER;
+	if (options.reducerReport) {
+		if (options.reducerReport.version !== 1) {
+			throw new Error(`unsupported reducer report version: ${options.reducerReport.version}`);
+		}
+		if (options.reducerReport.host !== "reducer") {
+			throw new Error(`unsupported reducer report host: ${options.reducerReport.host}`);
+		}
+		if (!Array.isArray(options.reducerReport.reports)) {
+			throw new Error("invalid reducer report: missing reports");
+		}
+	}
+	const reuseReducer = Boolean(!options.native && !options.replay && !full && options.reducerReport);
 	const mecha = fileURLToPath(new URL("../../", import.meta.url));
 	const inputs = JSON.parse(
 		await Deno.readTextFile(`${app}/.pronto/check-inputs.json`),
@@ -130,7 +149,7 @@ export async function checkSqlApp(
 		if (!artifacts[name]?.source) {
 			throw new Error(`missing compiled reducer ${name}`);
 		}
-		if (!options.native) {
+		if (!options.native && !options.replay && !reuseReducer) {
 			machines[name] = await mechaExecutor(
 				artifacts[name].source,
 				inputs.reducers[name].fuel,
@@ -307,7 +326,6 @@ export async function checkSqlApp(
 		const planReplay = (name: string) => !options.native || options.replay
 			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), inputs.reducerCases?.[name])
 			: undefined;
-		const full = integerBudget?.fuel === Number.MAX_SAFE_INTEGER;
 		const reports = [];
 		const ephemeralFork = Boolean(options.native) ||
 			!(await db.use((d) => hasInstalledImmvs(d)));
@@ -321,6 +339,12 @@ export async function checkSqlApp(
 			const replay = options.replay?.reports.find((r) => r.machine === name);
 			if (options.replay && !replay) {
 				throw new Error(`replay report is missing reducer ${name}`);
+			}
+			const seedReport = reuseReducer
+				? options.reducerReport!.reports.find((r) => r.machine === name)
+				: undefined;
+			if (reuseReducer && !seedReport) {
+				throw new Error(`reducer report is missing reducer ${name}`);
 			}
 			reports.push(
 				await coverSqlReducer(
@@ -340,12 +364,13 @@ export async function checkSqlApp(
 						timerRole: "service",
 						databaseCode,
 						replay,
+						seedReport,
 						seed: options.seed,
 						ephemeralFork,
 						corpus: corpus.filter((entry) =>
 							entry.machine === name
 						),
-						execute: !options.native && !options.replay
+						execute: !options.native && !options.replay && !reuseReducer
 							? (input) => Promise.resolve(machines[name](input))
 							: undefined,
 					},
@@ -437,10 +462,12 @@ export function parseCheckSqlCliArgs(args: readonly string[]): {
 	native: boolean;
 	offline?: boolean;
 	replayPath?: string;
+	reducerReportPath?: string;
 } {
 	let native = false;
 	let offline = false;
 	let replayPath: string | undefined;
+	let reducerReportPath: string | undefined;
 	const positional: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
@@ -457,6 +484,16 @@ export function parseCheckSqlCliArgs(args: readonly string[]): {
 			replayPath = args[++i];
 			if (!replayPath || replayPath.startsWith("--")) {
 				throw new Error("--replay requires a report path");
+			}
+		} else if (arg.startsWith("--reducer-report=")) {
+			reducerReportPath = arg.slice("--reducer-report=".length);
+			if (!reducerReportPath || reducerReportPath.startsWith("--")) {
+				throw new Error("--reducer-report requires a report path");
+			}
+		} else if (arg === "--reducer-report") {
+			reducerReportPath = args[++i];
+			if (!reducerReportPath || reducerReportPath.startsWith("--")) {
+				throw new Error("--reducer-report requires a report path");
 			}
 		} else if (arg === "--seed") {
 			const value = args[++i];
@@ -476,74 +513,93 @@ export function parseCheckSqlCliArgs(args: readonly string[]): {
 	const [app, pronto, omnishell, output, witnesses] = positional;
 	if (!app || !pronto || !omnishell || !output || positional.length > 5) {
 		throw new Error(
-			"usage: check-sql.ts <app> <pronto> <omnishell> <report.json> [root-witnesses.json] [--offline] [--native] [--replay <report.json>] [--seed <seed>]",
+			"usage: check-sql.ts <app> <pronto> <omnishell> <report.json> [root-witnesses.json] [--offline] [--native] [--replay <report.json>] [--reducer-report <report.json>] [--seed <seed>]",
 		);
 	}
 	if (offline && native) throw Error("--offline requires the PGlite host");
-	return { app, pronto, omnishell, output, witnesses, native, replayPath, ...(offline && { offline }) };
+	if (reducerReportPath && (native || replayPath)) {
+		throw new Error("--reducer-report cannot be combined with --native or --replay");
+	}
+	return {
+		app,
+		pronto,
+		omnishell,
+		output,
+		witnesses,
+		native,
+		replayPath,
+		...(reducerReportPath && { reducerReportPath }),
+		...(offline && { offline }),
+	};
+}
+
+export async function runCheckSqlCli(args: string[]): Promise<void> {
+	const {
+		app,
+		pronto,
+		omnishell,
+		output,
+		witnesses,
+		native,
+		offline,
+		replayPath,
+		reducerReportPath,
+	} = parseCheckSqlCliArgs(args);
+	const seed = batterySeed().seed;
+	const replay = replayPath
+		? parseReportJson<SqlAppReport>(await Deno.readTextFile(resolve(replayPath)))
+		: undefined;
+	const reducerReport = reducerReportPath
+		? parseReportJson<ReducerAppReport>(await Deno.readTextFile(resolve(reducerReportPath)))
+		: undefined;
+	const report = await checkSqlApp(
+		resolve(app),
+		resolve(pronto),
+		resolve(omnishell),
+		await readRootWitnesses(resolve(app), witnesses),
+		{ seed, native, replay, reducerReport, offline },
+	);
+	await Deno.mkdir(dirname(resolve(output)), { recursive: true });
+	await Deno.writeTextFile(output, reportJson(report));
+	const machines = [...report.reports, ...report.rowReports];
+	if (report.guardBoundaries?.length) console.error(`${report.host}: ${2 * report.guardBoundaries.length} guard boundary histories passed`);
+	if (native && replay) {
+		const plans = machines.flatMap(machine => machine.roots.flatMap(
+			root => root.coverage.replayPlan ? [root.coverage.replayPlan] : [],
+		));
+		const selected = plans.reduce((sum, plan) => sum + plan.indices.length, 0);
+		const fuel = plans.reduce((sum, plan) => sum + plan.fuel, 0);
+		console.error(plans.length
+			? `Z3 replay scheduled ${selected} histories across ${plans.length} roots (${fuel} fuel)`
+			: "Native replay had no recorded machine histories to schedule");
+	}
+	for (const result of machines) {
+		console.error(
+			`${result.machine}: ${result.covered.length}/${result.declared.length} arrows; ${result.gaps.length} gaps; ${
+				result.roots.reduce((n, root) => n + root.coverage.failures.length, 0)
+			} execution failures; ${result.errors.length} report errors`,
+		);
+		if (offline && report.integerBudget?.fuel === Number.MAX_SAFE_INTEGER && result.gaps.length) {
+			for (const id of result.gaps) console.error(`${result.machine}: uncovered ${id}`);
+			Deno.exitCode = 1;
+		}
+		for (const root of result.roots) {
+			for (const failure of root.coverage.failures) console.error(`${result.machine}: ${JSON.stringify(failure.stimulus)}: ${failure.error}`);
+		}
+		for (const error of result.errors) console.error(`${result.machine}: ${error}`);
+	}
+	for (const gap of report.unsupported) {
+		console.error(`${gap.machine}: ${gap.reason}`);
+	}
+	if (
+		machines.some((r) =>
+			r.errors.length || r.roots.some((root) => root.coverage.failures.length)
+		)
+	) Deno.exitCode = 1;
 }
 
 if (import.meta.main) {
-	await (async () => {
-		const {
-			app,
-			pronto,
-			omnishell,
-			output,
-			witnesses,
-			native,
-			offline,
-			replayPath,
-		} = parseCheckSqlCliArgs(Deno.args);
-		const seed = batterySeed().seed;
-		const replay = replayPath
-			? parseReportJson<SqlAppReport>(await Deno.readTextFile(resolve(replayPath)))
-			: undefined;
-		const report = await checkSqlApp(
-			resolve(app),
-			resolve(pronto),
-			resolve(omnishell),
-			await readRootWitnesses(resolve(app), witnesses),
-			{ seed, native, replay, offline },
-		);
-		await Deno.mkdir(dirname(resolve(output)), { recursive: true });
-		await Deno.writeTextFile(output, reportJson(report));
-		const machines = [...report.reports, ...report.rowReports];
-		if (report.guardBoundaries?.length) console.error(`${report.host}: ${2 * report.guardBoundaries.length} guard boundary histories passed`);
-		if (native && replay) {
-			const plans = machines.flatMap(machine => machine.roots.flatMap(
-				root => root.coverage.replayPlan ? [root.coverage.replayPlan] : [],
-			));
-			const selected = plans.reduce((sum, plan) => sum + plan.indices.length, 0);
-			const fuel = plans.reduce((sum, plan) => sum + plan.fuel, 0);
-			console.error(plans.length
-				? `Z3 replay scheduled ${selected} histories across ${plans.length} roots (${fuel} fuel)`
-				: "Native replay had no recorded machine histories to schedule");
-		}
-		for (const result of machines) {
-			console.error(
-				`${result.machine}: ${result.covered.length}/${result.declared.length} arrows; ${result.gaps.length} gaps; ${
-					result.roots.reduce((n, root) => n + root.coverage.failures.length, 0)
-				} execution failures; ${result.errors.length} report errors`,
-			);
-			if (offline && report.integerBudget?.fuel === Number.MAX_SAFE_INTEGER && result.gaps.length) {
-				for (const id of result.gaps) console.error(`${result.machine}: uncovered ${id}`);
-				Deno.exitCode = 1;
-			}
-			for (const root of result.roots) {
-				for (const failure of root.coverage.failures) console.error(`${result.machine}: ${JSON.stringify(failure.stimulus)}: ${failure.error}`);
-			}
-			for (const error of result.errors) console.error(`${result.machine}: ${error}`);
-		}
-		for (const gap of report.unsupported) {
-			console.error(`${gap.machine}: ${gap.reason}`);
-		}
-		if (
-			machines.some((r) =>
-				r.errors.length || r.roots.some((root) => root.coverage.failures.length)
-			)
-		) Deno.exitCode = 1;
-	})().catch((error) => {
+	await runCheckSqlCli(Deno.args).catch((error) => {
 		Deno.exitCode = 1;
 		throw error;
 	});

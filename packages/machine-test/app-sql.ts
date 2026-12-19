@@ -19,6 +19,7 @@ import {
 	type AppReducer,
 	type Artifact,
 	coverAppReducer,
+	type MachineCoverage,
 	type RootWitness,
 	seatsFor, rootStream } from "./app.ts";
 import type { TestDatabase } from "./database.ts";
@@ -61,6 +62,7 @@ export async function coverSqlReducer(
 		timerRole?: string;
 		databaseCode?: string;
 		replay?: SqlMachineCoverage;
+		seedReport?: MachineCoverage;
 		planReplay?: ReplayPlanner;
 		guardRoot?: GuardRoot;
 		cases?: EventCases;
@@ -251,8 +253,20 @@ export async function coverSqlReducer(
 				`SELECT id::text FROM ${schema}.instance ORDER BY id`,
 			)
 		);
-		if (!seeds.rows.length && spec.initialize && options.execute) {
-			const seedReport = await coverAppReducer(spec, artifact, options.execute, {
+		if (!seeds.rows.length && spec.initialize && (options.seedReport || options.execute)) {
+			if (options.seedReport) {
+				if (options.seedReport.machine !== spec.name) {
+					throw new Error(
+						`seed report machine mismatch: expected ${spec.name}, got ${options.seedReport.machine}`,
+					);
+				}
+				if (options.seedReport.code !== artifact.engine.sha256) {
+					throw new Error(
+						`seed report code mismatch for ${spec.name}: expected ${artifact.engine.sha256}, got ${options.seedReport.code}`,
+					);
+				}
+			}
+			const seedReport = options.seedReport ?? await coverAppReducer(spec, artifact, options.execute!, {
 				allRoots: !!options.battery?.pending(spec.name) || pendingCorpus.length > 0,
 				roots: options.roots,
 				cases: options.cases,

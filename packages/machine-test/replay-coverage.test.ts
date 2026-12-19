@@ -1,5 +1,5 @@
-import { assertEquals } from "jsr:@std/assert@1.0.11";
-import type { AppReducer, Artifact } from "./app.ts";
+import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
+import { type AppReducer, type Artifact, coverAppReducer } from "./app.ts";
 import { coverSqlReducer } from "./app-sql.ts";
 import {
 	type Coverage,
@@ -597,6 +597,71 @@ Deno.test("dirtyTrackerSql scopes observeTables to modified tables and dependent
 				observeTables(d, ["base_items", "other_items", "derived_items"], { dirtyOnly: true })
 			),
 			{},
+		);
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("coverSqlReducer reuses a matching seedReport without calling execute and rejects mismatched code", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use((d) =>
+			d.exec(`
+				CREATE SCHEMA hybrid_counter;
+				CREATE TABLE hybrid_counter.instance (id uuid PRIMARY KEY, state jsonb NOT NULL, revision bigint NOT NULL);
+				CREATE TABLE hybrid_counter.member (instance_id uuid NOT NULL, actor uuid NOT NULL, seat text NOT NULL);
+				CREATE FUNCTION hybrid_counter.spawn(id uuid, payload jsonb, participants jsonb) RETURNS void LANGUAGE plpgsql AS $$
+				BEGIN
+					INSERT INTO hybrid_counter.instance VALUES (id, '{"phase":"idle"}'::jsonb, 0);
+					INSERT INTO hybrid_counter.member VALUES (id, (participants->>'a')::uuid, 'a');
+				END $$;
+				CREATE FUNCTION hybrid_counter.engine(input jsonb) RETURNS jsonb LANGUAGE sql AS $$
+					SELECT '{"kind":"accepted","state":{"phase":"done"},"trace":[{"state":"idle","key":"go","index":0,"from":"idle","to":"done"}]}'::jsonb
+				$$;
+				CREATE FUNCTION hybrid_counter.dispatch(id uuid, actor uuid, command text, request jsonb, tier text) RETURNS jsonb LANGUAGE plpgsql AS $$
+				DECLARE answer jsonb;
+				BEGIN
+					answer := hybrid_counter.engine('{}'::jsonb);
+					UPDATE hybrid_counter.instance SET state = answer->'state', revision = revision + 1 WHERE hybrid_counter.instance.id = dispatch.id;
+					RETURN answer;
+				END $$;
+			`)
+		);
+		const appSpec: AppReducer = { ...SPEC, version: 1 };
+		const artifact: Artifact = { source: "", engine: { sha256: "e1" } };
+		const seedReport = await coverAppReducer(appSpec, artifact, (input) => {
+			const req = input as { initialize?: boolean; event?: { kind: string } | null };
+			if (req.initialize) return Promise.resolve({ state: { phase: "idle" } });
+			if (req.event?.kind === "go") {
+				return Promise.resolve({
+					kind: "accepted",
+					state: { phase: "done" },
+					trace: [{ state: "idle", key: "go", index: 0, from: "idle", to: "done" }],
+				});
+			}
+			return Promise.resolve({ kind: "rejected", reason: "unexpected" });
+		}, { roots: [{ payload: {}, seats: ["a"] }] });
+
+		const result = await coverSqlReducer(db, appSpec, artifact, {
+			seedReport,
+			serverOnly: true,
+			execute: () => {
+				throw new Error("execute must not be called when seedReport is provided");
+			},
+		});
+		assertEquals(result.errors, []);
+		assertEquals(result.covered, seedReport.covered);
+		assertEquals(result.gaps, []);
+		assertEquals(result.roots.length, 1);
+
+		await assertRejects(
+			() => coverSqlReducer(db, appSpec, artifact, {
+				seedReport: { ...seedReport, code: "stale" },
+				serverOnly: true,
+			}),
+			Error,
+			"seed report code mismatch",
 		);
 	} finally {
 		await db.close();

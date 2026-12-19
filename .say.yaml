@@ -5,9 +5,23 @@ say:
     do: "buf lint proto"
 
   test:
+    unitCache:
+      runtime: ../../plugins/bayt/runtime/cache.nu
+      root: ../..
+      entrypoints: '^\S+_test\.(?:ts|js)$'
+      sources:
+        - "libraries/mecha/**"
+        - "plugins/sayt/**"
+        - "plugins/bayt/**"
+        - "plugins/omnishell/**"
+        - "plugins/pronto/**"
+        - "cue.mod/**"
+        - ".mise.toml"
+        - "mise.lock"
     rulemap:
       # The single-file page's cluster under the pins a bundler takes from it.
       cluster:
+        unit: {seeded: false}
         priority: -1
         cmds:
           - do: "mise x -- deno test --no-config --import-map packages/mecha-browser/cluster.deno.json --lock packages/mecha-browser/deno.lock --frozen --allow-read --allow-env packages/mecha-browser/cluster_test.ts packages/mecha-browser/drains_test.ts packages/mecha-browser/shapes_test.ts packages/incremental-views/runtime_test.ts"

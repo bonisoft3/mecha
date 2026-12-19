@@ -7,7 +7,7 @@ import { reachedPrefix } from "./guard-battery.ts";
 import { resolveNativeZ3 } from "./solver-execution-planner.ts";
 import { integerBoundaries } from "./integer-boundaries.ts";
 import type { MachineSession, Reducer, TestCase } from "./cases.ts";
-import { checkReplayEvidence, coverageSql } from "./check-sql.ts";
+import { checkReplayEvidence, coverageSql, parseCheckSqlCliArgs, runCheckSqlCli } from "./check-sql.ts";
 
 Deno.test("coverage builds pgroll columns with their defaults, nullability and checks", async () => {
 	const db = await ForkableDatabase.create();
@@ -252,5 +252,69 @@ Deno.test("pinned rows restore each recorded clock before comparing the root", a
 		assertEquals(report.roots.flatMap(r => r.coverage.cases.map(c => c.initial)), pins.map(c => c.initial));
 	} finally {
 		await db.close();
+	}
+});
+
+Deno.test("parseCheckSqlCliArgs validates --reducer-report and --replay combinations", () => {
+	assertEquals(
+		parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--offline", "--reducer-report", "cov.json"]),
+		{
+			app: "app",
+			pronto: "pronto",
+			omnishell: "omnishell",
+			output: "out.json",
+			witnesses: undefined,
+			native: false,
+			replayPath: undefined,
+			reducerReportPath: "cov.json",
+			offline: true,
+		},
+	);
+	assertEquals(
+		parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--native", "--replay=local.json"]),
+		{
+			app: "app",
+			pronto: "pronto",
+			omnishell: "omnishell",
+			output: "out.json",
+			witnesses: undefined,
+			native: true,
+			replayPath: "local.json",
+		},
+	);
+	assertThrows(
+		() => parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--native", "--reducer-report", "cov.json"]),
+		Error,
+		"--reducer-report cannot be combined",
+	);
+	assertThrows(
+		() => parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--replay", "local.json", "--reducer-report=cov.json"]),
+		Error,
+		"--reducer-report cannot be combined",
+	);
+	assertThrows(
+		() => parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--reducer-report"]),
+		Error,
+		"--reducer-report requires a report path",
+	);
+});
+
+Deno.test("check-sql CLI fails loudly when --replay or --reducer-report is missing", async () => {
+	const dir = await Deno.makeTempDir();
+	try {
+		const missingReplay = `${dir}/missing-local-coverage.json`;
+		await assertRejects(
+			() => runCheckSqlCli([dir, dir, dir, `${dir}/out.json`, "--native", "--replay", missingReplay]),
+			Error,
+			"missing-local-coverage.json",
+		);
+		const missingReducer = `${dir}/missing-reducer-coverage.json`;
+		await assertRejects(
+			() => runCheckSqlCli([dir, dir, dir, `${dir}/out.json`, "--reducer-report", missingReducer]),
+			Error,
+			"missing-reducer-coverage.json",
+		);
+	} finally {
+		await Deno.remove(dir, { recursive: true });
 	}
 });

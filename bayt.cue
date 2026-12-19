@@ -119,6 +119,11 @@ _where: {dir: ".", name: "mecha"}
 
 _mecha: bayt.#project & _where & {
 	activate: "mise x --"
+	bake: cache: {
+		type:     "registry"
+		registry: "registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}"
+		scope:    "mecha-bake-cache-v1"
+	}
 
 	targets: (cluster.#Runtime & {project: _mecha.name, "cluster": _stack}).targets
 	targets: {

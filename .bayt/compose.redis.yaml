@@ -11,6 +11,17 @@ services:
       args:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+      x-bake:
+        cache-from:
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE:-unscoped}-redis
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-redis
+        cache-to:
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE:-unscoped}-redis,mode=min,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3
+        output:
+        - type=${BAYT_COMPOSE_OUTPUT:-docker}
     environment:
       REDIS_PORT: "6379"
     healthcheck:
@@ -35,5 +46,14 @@ services:
       args:
         BUILDKIT_SYNTAX: >-
           docker/dockerfile:1.27@sha256:4edf897a3ffa55b89f906fc8cc78afdb3f1834cc9c7083565e611a8a7d5fe99e
+      x-bake:
+        cache-from:
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE:-unscoped}-libraries_mecha-redis_bayt
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE_FALLBACK:-unscoped}-libraries_mecha-redis_bayt
+        cache-to:
+        - >-
+          type=registry,ref=registry.depot.dev/${DEPOT_PROJECT_ID:-f5k5087x1b}:mecha-bake-cache-v1-${CACHE_SCOPE:-unscoped}-libraries_mecha-redis_bayt,mode=max,image-manifest=true,oci-mediatypes=true,compression=zstd,compression-level=3
     image: bayt-libraries_mecha-redis_bayt:latest
     scale: 0

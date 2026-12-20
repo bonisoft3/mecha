@@ -295,6 +295,7 @@ export async function executeMachineSchedule(
 	schedule: ExecutionSchedule,
 	compiled: CompiledMachineCases,
 	adapterFactory: (worker: number) => MachineAdapter | Promise<MachineAdapter>,
+	options: { concurrency?: number } = {},
 ): Promise<MachineExecutionReport> {
 	assertScheduleSnapshotSupport(schedule, {
 		unsupportedSnapshotMessage:
@@ -334,6 +335,7 @@ export async function executeMachineSchedule(
 	};
 	try {
 		const receipt = await executeSchedule(schedule, {
+			concurrency: options.concurrency,
 			unsupportedSnapshotMessage:
 				"test-machine adapter does not support snapshots",
 			createWorker(worker) {

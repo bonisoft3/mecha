@@ -356,7 +356,11 @@ selects cases or changes a verdict.
 For a catalog of declarative host machines, `planHostMachines` in
 `host-machine-battery.ts` compiles the cases, reserves the mandatory cases,
 and applies the generated fuel allowance. A host supplies its adapter to
-`executeMachineSchedule`. `reportHostMachines` derives case outcomes from the
+`executeMachineSchedule`. Its optional fourth argument `{ concurrency }` bounds
+the number of active workers after planning. A browser host can pass
+`browserConcurrency(cpus)` to reserve two logical CPUs per active worker,
+with a minimum of one worker. Changing this limit preserves the planned
+worker groups, selected cases, and fuel. `reportHostMachines` derives case outcomes from the
 execution receipt. For a Cortex catalog, `planCases` in `case-planning.ts`
 takes costed step keys, required traces, and named oracles. The caller owns
 the domain assertions. `cortex-planning.ts` maps SQL, effect and bounded provider steps to deterministic keys and costs.

@@ -1,4 +1,4 @@
-import { hostCatalog } from "./host-machine-battery.ts";
+import { browserConcurrency, hostCatalog } from "./host-machine-battery.ts";
 import { machineCaseOutcomes } from "./machine-report.ts";
 import assert from "node:assert/strict";
 import {
@@ -358,4 +358,11 @@ Deno.test("host exploration includes machines without authored cases unless a ca
 	assert.deepEqual(catalog.machines, [machine, other]);
 	assert(catalog.cases.some((test) => test.machine === other.id));
 	assert.deepEqual(hostCatalog([machine, other], [authored], authored.id).machines, [machine]);
+});
+
+Deno.test("the browser host leaves room for software rendering", () => {
+	assert.deepEqual([1, 2, 3, 4, 8].map(browserConcurrency), [1, 1, 1, 2, 4]);
+	for (const invalid of [0, -1, NaN, 1.5]) {
+		assert.throws(() => browserConcurrency(invalid), /CPU budget/);
+	}
 });

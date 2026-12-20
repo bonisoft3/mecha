@@ -35,6 +35,7 @@ function message(error: unknown) {
 }
 
 export type ScheduleExecutor<Context, Snapshot> = {
+	concurrency?: number;
 	unsupportedSnapshotMessage?: string;
 	createWorker(worker: number): Context | Promise<Context>;
 	open(
@@ -89,15 +90,37 @@ export function assertScheduleSnapshotSupport<Context, Snapshot>(
 	}
 }
 
+// Preserve allSettled semantics and plan order even when a worker fails.
+// The next slot is free only after the previous worker finishes cleanup.
+async function settleWorkers(tasks: (() => Promise<void>)[], concurrency = Math.max(1, tasks.length)) {
+	if (!Number.isSafeInteger(concurrency) || concurrency < 1) {
+		throw Error("worker concurrency must be a positive integer");
+	}
+	const pending = tasks.entries();
+	const outcomes: PromiseSettledResult<void>[] = [];
+	async function run() {
+		for (const [index, task] of pending) {
+			try {
+				await task();
+				outcomes[index] = { status: "fulfilled", value: undefined };
+			} catch (reason) {
+				outcomes[index] = { status: "rejected", reason };
+			}
+		}
+	}
+	await Promise.all(Array.from({ length: Math.min(tasks.length, concurrency) }, run));
+	return outcomes;
+}
+
 export async function executeSchedule<Context, Snapshot>(
 	schedule: ExecutionSchedule,
 	executor: ScheduleExecutor<Context, Snapshot>,
 ): Promise<ScheduleExecutionReceipt> {
 	assertScheduleSnapshotSupport(schedule, executor);
 	const executed: ScheduleExecutionReceipt = { actions: [] };
-	const outcomes = await Promise.allSettled(
+	const outcomes = await settleWorkers(
 		schedule.workers.filter((worker) => worker.groups.length).map(
-			async (worker) => {
+			(worker) => async () => {
 				const context = await executor.createWorker(worker.id);
 				let live: ScheduleExecutionAction | undefined;
 				const run = async <Value>(
@@ -282,6 +305,7 @@ export async function executeSchedule<Context, Snapshot>(
 				}
 			},
 		),
+		executor.concurrency,
 	);
 	const failures = outcomes.flatMap((outcome) =>
 		outcome.status === "rejected" ? [outcome.reason] : []

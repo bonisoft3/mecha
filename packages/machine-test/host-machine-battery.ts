@@ -142,6 +142,13 @@ export function hostGeneratedFuel(value: string | undefined): number {
 	return Number(value);
 }
 
+export function browserConcurrency(cpus: number): number {
+	if (!Number.isSafeInteger(cpus) || cpus < 1) {
+		throw Error("browser CPU budget must be a positive integer");
+	}
+	return Math.max(1, Math.floor(cpus / 2));
+}
+
 export function hostWorkers(value: string | undefined): number {
 	if (value === undefined) return 3;
 	if (

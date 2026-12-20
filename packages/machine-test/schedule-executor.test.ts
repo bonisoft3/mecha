@@ -189,3 +189,59 @@ Deno.test("receipt errors retain frozen and primitive primary causes", async () 
 		);
 	}
 });
+
+Deno.test("a concurrency limit keeps every planned worker and its receipt", async () => {
+	const plan = schedule([{ kind: "open" }, { kind: "close" }]);
+	plan.snapshots = [];
+	plan.workers = [0, 1, 2, 3, 4].map((id) => ({
+		id,
+		groups: [{ id: String(id), actions: plan.workers[0].groups[0].actions }],
+	}));
+	const original = structuredClone(plan);
+	for (const concurrency of [1, 2, 8]) {
+		let active = 0;
+		let high = 0;
+		const receipt = await executeSchedule(plan, {
+			concurrency,
+			createWorker: (id) => id,
+			open() {
+				high = Math.max(high, ++active);
+			},
+			close() {
+				active--;
+			},
+			step: () => assert.fail(),
+			check: () => assert.fail(),
+		});
+		assert.equal(active, 0);
+		assert.equal(high, Math.min(concurrency, plan.workers.length));
+		assert.deepEqual(
+			receipt.actions.filter((event) => event.action.kind === "close")
+				.map((event) => event.worker).sort(),
+			[0, 1, 2, 3, 4],
+		);
+		assert.deepEqual(plan, original);
+	}
+});
+
+Deno.test("queued workers run after a failed worker finishes cleanup", async () => {
+	const plan = schedule([{ kind: "open" }, { kind: "close" }]);
+	plan.snapshots = [];
+	plan.workers.push({ ...plan.workers[0], id: 1 });
+	const log: string[] = [];
+	await assert.rejects(() => executeSchedule(plan, {
+		concurrency: 1,
+		createWorker: (id) => id,
+		open(id) {
+			log.push(`open:${id}`);
+			if (id === 0) throw Error("open rejected");
+		},
+		async close(id) {
+			await Promise.resolve();
+			log.push(`close:${id}`);
+		},
+		step: () => assert.fail(),
+		check: () => assert.fail(),
+	}), /open rejected/);
+	assert.deepEqual(log, ["open:0", "close:0", "open:1", "close:1"]);
+});

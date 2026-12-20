@@ -1,3 +1,4 @@
+import { machineInputs } from "./app-inputs.ts";
 import { coverRow } from "./app-row.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
@@ -316,5 +317,29 @@ Deno.test("check-sql CLI fails loudly when --replay or --reducer-report is missi
 		);
 	} finally {
 		await Deno.remove(dir, { recursive: true });
+	}
+});
+
+Deno.test("legacy machine inputs retain cases and code without a Pronto directory", async () => {
+	const app = await Deno.makeTempDir();
+	try {
+		await Deno.mkdir(app + "/.pronto");
+		const path = app + "/.pronto/check-inputs.json";
+		const declaration = { name: "play" }, compiled = { source: "step" }, cases = { move: [{}] };
+		await Deno.writeTextFile(app + "/.pronto/mecha-reducers.json", JSON.stringify({ play: compiled }));
+		await Deno.writeTextFile(path, JSON.stringify({
+			version: 1, reducers: { play: declaration }, reducerCases: { play: cases }, machines: { job: {} },
+		}));
+		const result = await machineInputs(app);
+		assertEquals(result.rows, ["job"]);
+		assertEquals(result.reducers.play.declaration.name, declaration.name);
+		assertEquals(result.reducers.play.compiled.source, compiled.source);
+		assertEquals(result.reducers.play.cases, cases);
+		await Deno.writeTextFile(path, '{"version":1}');
+		await assertRejects(() => machineInputs(app), Error, "invalid v1");
+		await Deno.writeTextFile(path, '{"version":2}');
+		await assertRejects(() => machineInputs(app), Error, "--pronto");
+	} finally {
+		await Deno.remove(app, { recursive: true });
 	}
 });

@@ -28,7 +28,7 @@ export type AppReducer = Reducer & {
 };
 export type Artifact = {
 	source: string;
-	engine: { sha256: string; sql?: string };
+	engine: { sha256: string; bytes?: number; sql?: string };
 };
 export type RootWitness = {
 	payload: unknown;

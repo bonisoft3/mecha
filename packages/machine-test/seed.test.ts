@@ -76,3 +76,10 @@ Deno.test("CLI entrypoints strip --seed without shifting optional witnesses", ()
 	);
 	assertThrows(() => parseCheckSqlCliArgs([".", "/pronto", "/omnishell", "out.json", "--seed"]), Error, "requires a value");
 });
+
+Deno.test("the reducer runner accepts both Pronto path flag forms", () => {
+	const args = ["app", "shell", "report"];
+	assertEquals(parseCheckCliArgs([...args, "--pronto", "dir"]).pronto, "dir");
+	assertEquals(parseCheckCliArgs([...args, "--pronto=dir"]).pronto, "dir");
+	assertThrows(() => parseCheckCliArgs([...args, "--pronto="]), Error, "requires a value");
+});

@@ -36,16 +36,11 @@ Deno.test("Jessie fuel bounds loops but does not account for intrinsic output si
 
 Deno.test("Snapcards discovery has repeatable per-command fuel without changing its compiled source", async () => {
 	const app = new URL("../../../../../apps/snapcards/", import.meta.url);
-	const { reducers } = JSON.parse(
-		await Deno.readTextFile(new URL(".pronto/check-inputs.json", app)),
-	);
-	const artifacts = JSON.parse(
-		await Deno.readTextFile(new URL(".pronto/mecha-reducers.json", app)),
-	);
+	const { verification } = await import("../../../../../plugins/pronto/verification-files.ts");
+	const { declaration, compiled: artifact } = await (await verification(app)).reducer<import("../app.ts").AppReducer>("deck_press");
 	const roots = JSON.parse(
 		await Deno.readTextFile(new URL("tests/mecha-roots.json", app)),
 	);
-	const artifact = artifacts.deck_press;
 	const reusable = artifact.source
 		.replace(
 			"\n    const rules = ",
@@ -64,7 +59,7 @@ Deno.test("Snapcards discovery has repeatable per-command fuel without changing 
 	async function discover() {
 		const costs: number[] = [];
 		const report = await coverAppReducer(
-			reducers.deck_press,
+			declaration,
 			artifact,
 			async (input) => {
 				spent = 0;

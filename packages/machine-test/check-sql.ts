@@ -1,3 +1,4 @@
+import { machineInputs } from "./app-inputs.ts";
 import { appPlan, type AppPlan } from "./app-plan.ts";
 import { parseManifest } from "../../services/airlock/reentry.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
@@ -22,7 +23,7 @@ import { mechaPglite } from "../mecha-pglite/fetch.ts";
 import { type PgRollMigration, pgrollSql, UnrunnableScript } from "../pglite-workerd/scripts.ts";
 import { identifier } from "./sql.ts";
 import { coverSqlReducer, type SqlMachineCoverage } from "./app-sql.ts";
-import type { AppReducer, Artifact, MachineCoverage, RootWitness } from "./app.ts";
+import type { MachineCoverage, RootWitness } from "./app.ts";
 
 export type ReducerAppReport = {
 	version: number;
@@ -131,28 +132,20 @@ export async function checkSqlApp(
 	}
 	const reuseReducer = Boolean(!options.native && !options.replay && !full && options.reducerReport);
 	const mecha = fileURLToPath(new URL("../../", import.meta.url));
-	const inputs = JSON.parse(
-		await Deno.readTextFile(`${app}/.pronto/check-inputs.json`),
-	);
-	if (inputs.version !== 1 || !inputs.reducers || !inputs.machines) {
-		throw new Error("invalid machine declarations; regenerate the application");
-	}
-	const names = Object.keys(inputs.reducers).sort();
-	const artifacts: Record<string, Artifact> = names.length
-		? JSON.parse(await Deno.readTextFile(`${app}/.pronto/mecha-reducers.json`))
-		: {};
+	const { inputs, reducers, engineSql } = await machineInputs(app, pronto, true);
+	const names = Object.keys(reducers).sort();
 	const { mechaExecutor } = await import(
 		pathToFileURL(resolve(omnishell, "test/mecha-local.ts")).href
 	);
 	const machines: Record<string, (input: unknown) => unknown> = {};
 	for (const name of names) {
-		if (!artifacts[name]?.source) {
+		if (!reducers[name].compiled?.source) {
 			throw new Error(`missing compiled reducer ${name}`);
 		}
 		if (!options.native && !options.replay && !reuseReducer) {
 			machines[name] = await mechaExecutor(
-				artifacts[name].source,
-				inputs.reducers[name].fuel,
+				reducers[name].compiled.source,
+				reducers[name].declaration.fuel,
 			);
 		}
 	}
@@ -228,25 +221,16 @@ export async function checkSqlApp(
 			await db.use((d) => replay(d, emittedSql));
 		}
 		for (const name of names) {
-			const engine = artifacts[name].engine;
-			if (!engine.sql) {
-				throw new Error(
-					`missing native engine for ${name}; regenerate the application`,
-				);
+			const engine = reducers[name].compiled.engine;
+			const sql = engineSql ? engineSql(emittedSql!, name, engine) : engine.sql;
+			if (!sql) throw new Error(`missing native engine for ${name}; regenerate the application`);
+			if (!engineSql) {
+				const hash = new Uint8Array(await crypto.subtle.digest("SHA-256", new TextEncoder().encode(sql)));
+				if (hash.toHex() !== engine.sha256 || !emittedSql?.includes(sql)) {
+					throw new Error(`native engine digest mismatch for ${name}`);
+				}
 			}
-			const hash = Array.from(
-				new Uint8Array(
-					await crypto.subtle.digest(
-						"SHA-256",
-						new TextEncoder().encode(engine.sql),
-					),
-				),
-				(b) => b.toString(16).padStart(2, "0"),
-			).join("");
-			if (hash !== engine.sha256) {
-				throw new Error(`native engine digest mismatch for ${name}`);
-			}
-			const functions = [...engine.sql.matchAll(
+			const functions = [...sql.matchAll(
 				/^CREATE OR REPLACE FUNCTION (\w+\.\w+)\(input (text|jsonb)\) RETURNS \2 LANGUAGE (plv8|sql) AS (\$\w+\$)([\s\S]*?)\4;$/gm,
 			)];
 			const schema = `hybrid_${name}`;
@@ -254,8 +238,7 @@ export async function checkSqlApp(
 			const wrapper = [schema + ".engine", "jsonb", "sql"];
 			const current = [[schema + ".engine_text", "text", "plv8"], wrapper];
 			const legacy = [[schema + ".engine", "jsonb", "plv8"]];
-			if (!emittedSql?.includes(engine.sql) ||
-				!canonicalEqual(signatures, current) && !canonicalEqual(signatures, legacy)) {
+			if (!canonicalEqual(signatures, current) && !canonicalEqual(signatures, legacy)) {
 				throw new Error(`emitted engines.sql does not match manifest engine for ${name}; regenerate the application`);
 			}
 			for (const [, fn, type, , , body] of functions) {
@@ -324,7 +307,7 @@ export async function checkSqlApp(
 			verifySqlReplayCorpus(corpus, [...options.replay.reports, ...options.replay.rowReports]);
 		}
 		const planReplay = (name: string) => !options.native || options.replay
-			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), inputs.reducerCases?.[name])
+			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), reducers[name]?.cases)
 			: undefined;
 		const reports = [];
 		const ephemeralFork = Boolean(options.native) ||
@@ -349,12 +332,12 @@ export async function checkSqlApp(
 			reports.push(
 				await coverSqlReducer(
 					db,
-					inputs.reducers[name] as AppReducer,
-					artifacts[name],
+					reducers[name].declaration,
+					reducers[name].compiled,
 					{
 						battery,
 						roots: roots[name],
-						cases: inputs.reducerCases?.[name],
+						cases: reducers[name].cases,
 						planReplay: planReplay(name),
 						guardRoot: guards.root,
 						integerBudget: allowance,

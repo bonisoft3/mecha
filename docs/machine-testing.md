@@ -440,7 +440,7 @@ export MECHA_Z3_EXECUTABLE="$(mise which z3 --tool github:Z3Prover/z3@z3-4.15.4)
 deno run --config libraries/mecha/packages/machine-test/deno.json \
   --allow-read --allow-env --allow-run="$MECHA_Z3_EXECUTABLE" --allow-write=.pronto/development \
   libraries/mecha/packages/machine-test/check.ts \
-  <app> plugins/omnishell .pronto/development/mecha-coverage.json
+  <app> plugins/omnishell .pronto/development/mecha-coverage.json --pronto plugins/pronto
 
 deno run --config libraries/mecha/packages/machine-test/deno.json \
   --allow-read --allow-env --allow-run=docker,cue,"$MECHA_Z3_EXECUTABLE" \

@@ -1,3 +1,4 @@
+import { machineInputs } from "./app-inputs.ts";
 import { appPlan } from "./app-plan.ts";
 import { readRootWitnesses } from "./app.ts";
 import { readCorpus } from "./cases.ts";
@@ -6,8 +7,6 @@ import { reportJson } from "./history.ts";
 import { dirname, resolve } from "node:path";
 import { pathToFileURL } from "node:url";
 import {
-	type AppReducer,
-	type Artifact,
 	coverAppReducer,
 	type RootWitness,
 } from "./app.ts";
@@ -17,21 +16,14 @@ export async function checkApp(
 	executor: (source: string, fuel: number, input: unknown) => Promise<unknown>,
 	roots: Record<string, RootWitness[]> = {},
 	seed?: string,
+	pronto?: string,
 ) {
-	const inputs = JSON.parse(
-		await Deno.readTextFile(`${app}/.pronto/check-inputs.json`),
-	);
-	if (inputs.version !== 1 || !inputs.reducers || !inputs.machines) {
-		throw new Error("invalid machine declarations; regenerate the application");
-	}
-	const names = Object.keys(inputs.reducers).sort();
-	const artifacts: Record<string, Artifact> = names.length
-		? JSON.parse(await Deno.readTextFile(`${app}/.pronto/mecha-reducers.json`))
-		: {};
+	const { reducers, rows } = await machineInputs(app, pronto);
+	const names = Object.keys(reducers).sort();
 	const battery = await appPlan(app, "reducer", names, await readCorpus(app), [], seed);
 	const reports = [];
 	for (const name of battery.machines) {
-		const spec: AppReducer = inputs.reducers[name], artifact = artifacts[name];
+		const { declaration: spec, compiled: artifact, cases } = reducers[name];
 		if (!artifact?.source || !artifact.engine?.sha256) {
 			throw new Error(
 				`missing compiled reducer ${name}; regenerate the application`,
@@ -45,7 +37,7 @@ export async function checkApp(
 				{
 					roots: roots[name],
 					seed,
-					cases: inputs.reducerCases?.[name],
+					cases,
 					battery,
 					corpus: battery.corpus.filter((entry) =>
 						entry.machine === name
@@ -59,7 +51,7 @@ export async function checkApp(
 		host: "reducer",
 		...battery.finish(),
 		reports,
-		unsupported: Object.keys(inputs.machines).sort().map((machine) => ({
+		unsupported: rows.sort().map((machine) => ({
 			machine,
 			reason: "SQL row machine requires a database execution strategy",
 		})),
@@ -71,19 +63,17 @@ export function parseCheckCliArgs(args: readonly string[]): {
 	omnishell: string;
 	output: string;
 	witnesses?: string;
+	pronto?: string;
 } {
+	let pronto: string | undefined;
 	const positional: string[] = [];
 	for (let i = 0; i < args.length; i++) {
 		const arg = args[i];
-		if (arg === "--seed") {
-			const value = args[++i];
-			if (!value || value.startsWith("--")) {
-				throw new Error("--seed requires a value");
-			}
-		} else if (arg.startsWith("--seed=")) {
-			if (!arg.slice("--seed=".length)) {
-				throw new Error("--seed requires a value");
-			}
+		const flag = arg.split("=", 1)[0];
+		if (flag === "--seed" || flag === "--pronto") {
+			const value = arg === flag ? args[++i] : arg.slice(flag.length + 1);
+			if (!value || value.startsWith("--")) throw new Error(flag + " requires a value");
+			if (flag === "--pronto") pronto = value;
 		} else if (arg.startsWith("--")) {
 			throw new Error(`unknown flag ${arg}`);
 		} else {
@@ -93,15 +83,15 @@ export function parseCheckCliArgs(args: readonly string[]): {
 	const [app, omnishell, output, witnesses] = positional;
 	if (!app || !omnishell || !output || positional.length > 4) {
 		throw new Error(
-			"usage: check.ts <app> <omnishell> <report.json> [root-witnesses.json] [--seed <seed>]",
+			"usage: check.ts <app> <omnishell> <report.json> [root-witnesses.json] [--seed <seed>] [--pronto <dir>]",
 		);
 	}
-	return { app, omnishell, output, witnesses };
+	return { app, omnishell, output, witnesses, ...(pronto ? { pronto } : {}) };
 }
 
 if (import.meta.main) {
 	await (async () => {
-		const { app, omnishell, output, witnesses } = parseCheckCliArgs(Deno.args);
+		const { app, omnishell, output, witnesses, pronto } = parseCheckCliArgs(Deno.args);
 		const seed = batterySeed().seed;
 		const { executeMecha } = await import(
 			pathToFileURL(resolve(omnishell, "test/mecha-local.ts")).href
@@ -111,6 +101,7 @@ if (import.meta.main) {
 			executeMecha,
 			await readRootWitnesses(resolve(app), witnesses),
 			seed,
+			pronto,
 		);
 		await Deno.mkdir(dirname(resolve(output)), { recursive: true });
 		await Deno.writeTextFile(output, reportJson(report));

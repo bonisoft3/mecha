@@ -3,6 +3,8 @@
 // answers are accepted.
 
 import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { spy } from "jsr:@std/testing@1.0.21/mock";
+import { FakeTime } from "jsr:@std/testing@1.0.21/time";
 import { BreakerOpen, Handler, meshTransport, sinkPath, tieredTransport, type Transport } from "./handler.ts";
 import { base64Of, type Effect, encodedBody } from "./reentry.ts";
 import type { BlobStore } from "./blobs.ts";
@@ -547,13 +549,28 @@ Deno.test("a breaker that gives the run back stops an upload still reading its b
 Deno.test("a call past its bound starts no upload whose blob arrives later", async () => {
   const { key, blobs } = await slowBlob(1200);
   const path = await file(UPLOADS);
+  let watchdog: ReturnType<typeof setTimeout> | undefined;
   try {
     const h = await Handler.admit("upload", path, { ...idempotent, contentType: "multipart/form-data" }, 600);
-    const rec = recording(() => ({ status: 200, body: null }));
+    // Worker startup can exceed the entire deadline on a busy host.
+    // Advance the call clock only once the ping has overtaken the blob.
+    watchdog = setTimeout(() => time.tick(600), 30_000);
+    using time = new FakeTime();
+    const rec = recording(({ path }) => {
+      if (path === "/ping") time.tick(600);
+      return { status: 200, body: null };
+    });
     await assertRejects(() => h.call("issue", { photo: key }, "upload:2", rec.transport, {}, {}, { blobs }), Error, "no answer in 600ms");
-    await new Promise((r) => setTimeout(r, 1000));
+    // Blob verification finishes on the crypto pool outside the fake clock.
+    using digest = spy(crypto.subtle, "digest");
+    time.tick(600);
+    await time.runMicrotasks();
+    assertEquals(digest.calls.length, 1);
+    await digest.calls[0].returned;
+    await time.runMicrotasks();
     assertEquals(rec.calls.map((c) => c.path), ["/ping"]);
   } finally {
+    clearTimeout(watchdog);
     await Deno.remove(path);
   }
 });

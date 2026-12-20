@@ -166,5 +166,11 @@ Deno.test("a deployment's broker expands from the environment and is refused nam
     assertEquals(e.message.includes(value), false);
   }
   assertThrows(() => identityOf(brokered, {}), Error, "BROKER is not set (deployment staging's identity.broker)");
-  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?, passkeys?: \"enrolled\"}");
+  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?, passkeys?: \"enrolled\", exchange?}");
+});
+
+Deno.test("a deployment's exchange keys expand from the environment, refused naming the setting when unset", () => {
+  const exchanging = deploymentNamed({ deployments: { staging: { tier: "sandbox", target: "cloudflare", identity: { providers: [], exchange: { onfly: { keys: [{ alg: "HS256", key: "${ONFLY_SECRET}" }] } } } } as never } }, "staging");
+  assertEquals(identityOf(exchanging, { ONFLY_SECRET: "s" }), { providers: [], exchange: { onfly: { keys: [{ alg: "HS256", key: "s" }] } } });
+  assertThrows(() => identityOf(exchanging, {}), Error, "ONFLY_SECRET is not set (deployment staging's identity.exchange.onfly.keys[0].key)");
 });

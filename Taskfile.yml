@@ -68,7 +68,7 @@ tasks:
     dir: services/auth
     cmds:
       - mise x -- deno check --frozen main.ts main_test.ts
-      - mise x -- deno test --frozen --allow-read --allow-write --allow-env oidc_test.ts handles_test.ts deployment_test.ts live_test.ts
+      - mise x -- deno test --frozen --allow-read --allow-write --allow-env oidc_test.ts handles_test.ts deployment_test.ts live_test.ts jwt_test.ts exchange_test.ts
 
   test:machines:
     desc: "Machine routes and committed database forks"

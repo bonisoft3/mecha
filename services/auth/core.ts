@@ -11,6 +11,7 @@ import {
   verifyRegistrationResponse,
 } from "@simplewebauthn/server";
 import { GUEST_ACR, guestProof, isGuest, passkeyProof, type Person, type Proof, proofOf, recoveryCodeProof, sessionClaims } from "./claims.ts";
+import { type Exchange, exchangeClaims, SUBJECT_TOKEN_TYPE } from "./exchange.ts";
 import { guestHandle, nameHandle, nameOf } from "./handles.ts";
 import { encodeBase64Url, isSession, randomToken, sha256url, signJwt, STACK_ISSUER, verifyJwt } from "./jwt.ts";
 import {
@@ -114,6 +115,9 @@ export function resolveRecoveryConfig(opts: {
 }
 
 class AdmissionDenied extends Error {}
+/** An exchanged token whose subject another account holds, or whose account
+ * holds another subject of the issuer: the transaction's writes are undone. */
+class ExchangeConflict extends Error {}
 
 /** The address a request came from, as the door forwards it. */
 export function clientAddress(req: Request): string {
@@ -175,6 +179,8 @@ export type AuthCoreConfig = {
   publishFlagEvent?: (event: Row) => Promise<void>;
   recovery?: RecoveryConfig;
   log?: (line: string) => void;
+  /** Sign-in by another service's token (exchange.ts), by name. */
+  exchanges?: Record<string, Exchange>;
 };
 
 const USER_TOKEN_TTL_S = 7 * 24 * 3600;
@@ -506,7 +512,10 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   function direct(provider: string, issuer: string) {
-    const route = cfg.providers[provider];
+    // An exchange verifies its own service's token: its person is that
+    // service's, as a provider's own client's is.
+    if (cfg.exchanges !== undefined && Object.hasOwn(cfg.exchanges, provider)) return cfg.exchanges[provider].issuer === issuer;
+    const route = Object.hasOwn(cfg.providers, provider) ? cfg.providers[provider] : undefined;
     return route?.issuer === issuer && !route.brokered;
   }
 
@@ -777,7 +786,12 @@ export function authCore(cfg: AuthCoreConfig) {
     },
   };
 
-  const providerStands = providerStill(cfg.providers, links);
+  // An exchange's sessions stand on its link as a provider's do, under one
+  // namespace of names, so neither may take the other's.
+  for (const name of Object.keys(cfg.exchanges ?? {})) {
+    if (Object.hasOwn(cfg.providers, name)) throw new Error(`${name} is both a provider and an exchange: name one of them otherwise`);
+  }
+  const providerStands = providerStill({ ...cfg.providers, ...cfg.exchanges }, links);
 
   /** The account a way still signs in: its passkey still the account's, its
    * provider's link still there, its used recovery code unrevoked, its guest still a guest. */
@@ -2108,6 +2122,59 @@ export function authCore(cfg: AuthCoreConfig) {
     });
   }
 
+  /** Another service's token exchanged for this device's session
+   * (exchange.ts). The app's public.auth_exchange_account(issuer, claims)
+   * answers on every exchange, so it may refresh what it binds to the
+   * account; a subject is linked to the account on its first. */
+  async function exchange(req: Request, ex: Exchange): Promise<Response> {
+    const origin = req.headers.get("origin");
+    if (origin !== null && origin !== cfg.origin(req)) return jsonError(403, "another origin");
+    if (!(req.headers.get("content-type") ?? "").startsWith("application/x-www-form-urlencoded")) return jsonError(415, "a form is expected");
+    const form = new URLSearchParams(await req.text());
+    const token = form.get("subject_token");
+    if (token === null || token === "") return jsonError(400, "subject_token required");
+    if (form.get("subject_token_type") !== SUBJECT_TOKEN_TYPE) return jsonError(400, `subject_token_type is ${SUBJECT_TOKEN_TYPE}`);
+    const claims = await exchangeClaims(ex, token);
+    if (claims === null) return jsonError(401, "token refused");
+    let entered: { user: Person; proof: Proof; way: Way } | null;
+    try {
+      entered = await db.tx(async (q) => {
+        const rows = await q("select account, subject from public.auth_exchange_account($1, $2::text::jsonb)", [ex.issuer, JSON.stringify(claims)]);
+        if (rows.length === 0) return null;
+        if (rows.length > 1) throw new Error(`auth_exchange_account answered ${rows.length} accounts for one token`);
+        const { account, subject } = rows[0];
+        if (typeof account !== "string" || typeof subject !== "string" || subject === "" || subject.length > 255) {
+          throw new Error("auth_exchange_account answered no (account, subject)");
+        }
+        // The account's links of this issuer, then the subject's, always in
+        // this order: two subjects mapped to one account, or one subject to
+        // two accounts, are decided one after the other.
+        await q("select pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([ex.issuer, "account", account])]);
+        await q("select pg_advisory_xact_lock(hashtext($1))", [JSON.stringify([ex.issuer, subject])]);
+        const [linked] = await q("select user_id from mecha_auth.identity_link where issuer = $1 and sub = $2 limit 1", [ex.issuer, subject]);
+        if (linked && linked.user_id !== account) throw new ExchangeConflict("this subject is another account's");
+        if (!linked) {
+          const [held] = await q("select 1 from mecha_auth.identity_link where issuer = $1 and user_id = $2::uuid", [ex.issuer, account]);
+          if (held) throw new ExchangeConflict("this account holds another subject of the issuer");
+          await q("insert into mecha_auth.identity_link (provider, issuer, sub, user_id) values ($1, $2, $3, $4::uuid)", [ex.name, ex.issuer, subject, account]);
+        }
+        const [user] = await q("select handle from app_user where id = $1::uuid", [account]);
+        if (!user) throw new Error("auth_exchange_account answered an account app_user does not hold");
+        // A token the page holds is a bearer's, no proof of when or how its
+        // person authenticated: its acr, amr and auth_time satisfy no step-up.
+        const proof: Proof = cfg.admission ? { signin: { method: "provider", provider: ex.name, issuer: ex.issuer, sub: subject } } : {};
+        await admit(account, proof, q);
+        return { user: { id: account, handle: user.handle as string }, proof, way: { kind: "provider", provider: ex.name, issuer: ex.issuer, sub: subject } as Way };
+      });
+    } catch (e) {
+      if (e instanceof ExchangeConflict) return jsonError(409, e.message);
+      throw e;
+    }
+    if (entered === null) return jsonError(403, "sign-in refused");
+    const { user, proof, way } = entered;
+    return json(200, { token: await issueUserToken(user, proof), user }, await device.signedIn(req, user.id, way, proof));
+  }
+
   /** A guest's token taken up as this device's session, while it is still a
    * guest and this browser holds no session: one minted ahead of the reader,
    * and one an earlier release kept in a tab's sessionStorage, from before
@@ -2237,7 +2304,9 @@ export function authCore(cfg: AuthCoreConfig) {
     route(req: Request): Promise<Response> | null {
       const signedIn = providerSignIn(req) ?? device.route(req);
       const key = `${req.method} ${new URL(req.url).pathname}`;
-      const result = signedIn ?? (Object.hasOwn(routes, key) ? routes[key](req) : null);
+      const exchanged = /^POST \/auth\/exchange\/([a-z][a-z0-9]*)$/.exec(key)?.[1];
+      const ex = exchanged !== undefined && cfg.exchanges !== undefined && Object.hasOwn(cfg.exchanges, exchanged) ? cfg.exchanges[exchanged] : undefined;
+      const result = signedIn ?? (ex !== undefined ? exchange(req, ex) : Object.hasOwn(routes, key) ? routes[key](req) : null);
       return result?.catch(error => {
         if (error instanceof AdmissionDenied) return jsonError(403, "sign-in refused");
         throw error;

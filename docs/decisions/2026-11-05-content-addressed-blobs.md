@@ -31,7 +31,9 @@ reads only such keys: a handler asks `sink.blob(key)`, and the host
 ([`blobs.ts`](../../services/airlock/blobs.ts)'s `contentBlob`) refuses any other
 key, reads the bytes from the plane, and fails the run when they do not hash to the
 key. A repeated run reads identical bytes or stops, loudly. The input carries keys,
-never bytes, and nothing new is stored.
+never bytes, and nothing new is stored. The handler is handed a `Blob`, hardened in one
+step; a `Uint8Array` is hardened byte by byte (SES's `make-hardener`), which took
+seconds a megabyte, and its bytes stayed writable regardless.
 
 Snapcards' print checkout keys each card's artwork this way, with WebCrypto and
 the order's id as the suffix, and its session handler reads the artwork to make the
@@ -70,9 +72,11 @@ key pattern grew from 64 to 128 characters to take the suffix.
 - **Stored once per order.** Sharing one key across claimants needs a write the
   plane verifies, so another session's upload cannot replace bytes an order
   depends on; until then each order keeps its own copy.
-- **Few users.** Content keys are a convention of the print checkout, the
-  host's key for an answer's bytes, and a rule of the airlock's read. Other uploads keep names their writers pick, and
-  nothing else in the plane knows a key is content-addressed.
+- **Only the readers know.** Every upload through omnishell's file input is keyed
+  by its bytes, its id after the hash, so an effect may send any of them on; the
+  print checkout keys its own, and the host keys an answer's. The airlock's read is
+  the only place a key is checked against its bytes; nothing else in the plane
+  knows a key is content-addressed.
 
 ## Rejected
 

@@ -27,7 +27,7 @@ let module: Module;
 const pending = new Map<number, { resolve: (v: unknown) => void; reject: (e: Error) => void }>();
 let nextId = 0;
 
-function ask(message: Record<string, unknown>) {
+function ask(message: Record<string, unknown>, as: (answer: unknown) => unknown = (a) => a) {
   const id = nextId++;
   try {
     postMessage({ ...message, id });
@@ -39,7 +39,7 @@ function ask(message: Record<string, unknown>) {
     const what = "fetch" in message ? "sink.fetch: the body or headers hold" : "sink.blob: the key is";
     return Promise.reject(new TypeError(`${what} a value that cannot be sent, such as a function or a symbol: ${e.message}`));
   }
-  return new Promise((resolve, reject) => pending.set(id, { resolve, reject })).then((r) => harden(r));
+  return new Promise((resolve, reject) => pending.set(id, { resolve, reject })).then((r) => harden(as(r)));
 }
 
 function sink(key: string, origin: string | undefined, at: string | undefined) {
@@ -58,8 +58,11 @@ function sink(key: string, origin: string | undefined, at: string | undefined) {
       const { method = "GET", body, headers, timeoutMs } = (init ?? {}) as { method?: unknown; body?: unknown; headers?: unknown; timeoutMs?: unknown };
       return ask({ fetch: { path, method, body, headers, timeoutMs } });
     },
+    // A Blob, the platform's immutable handle for bytes: hardened in one step,
+    // where a Uint8Array is walked byte by byte (SES's make-hardener) and
+    // stays writable all the same.
     blob(key: unknown) {
-      return ask({ blob: key });
+      return ask({ blob: key }, (bytes) => new Blob([bytes as Uint8Array<ArrayBuffer>]));
     },
   });
 }

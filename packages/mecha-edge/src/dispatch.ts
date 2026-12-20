@@ -22,7 +22,7 @@ export interface EdgeSink {
   key: string
   fetch(path: unknown, init?: unknown): Promise<{ status: number; body: unknown }>
   /** A content-addressed blob, checked against its key (blobs.ts contentBlob). */
-  blob(key: unknown): Promise<Uint8Array>
+  blob(key: unknown): Promise<Blob>
   /** The deployment's origin, for a sink that calls or links back. */
   readonly origin: string
   /** The instant the ledger recorded this run as begun, RFC 3339. */
@@ -236,7 +236,7 @@ function makeSink(spec: EdgeEffect, key: string, at: string, input: unknown, cfg
   return {
     key,
     at,
-    blob: (blobKey: unknown) => contentBlob(cfg.blobs, blobKey),
+    blob: async (blobKey: unknown) => new Blob([await contentBlob(cfg.blobs, blobKey) as Uint8Array<ArrayBuffer>]),
     get origin(): string {
       return cfg.origin ?? die(`${key}: this release names no origin: give it a domain`)
     },

@@ -45,9 +45,10 @@ Every app with uploads would write its own.
 Keep rclone-s3 and imgproxy. Authorize at the door and in the database, which
 is where mecha already authorizes everything else.
 
-1. **The object key names, it does not authorize.** The shell already mints
-   `<uuid><ext>` keys ([omnishell's upload](../../../../plugins/omnishell/interpreter/screen.js)),
-   so a key cannot be guessed, but it is not secret either: once published,
+1. **The object key names, it does not authorize.** The shell mints
+   `<sha256>-<id><ext>` keys ([omnishell's upload](../../../../plugins/omnishell/interpreter/screen.js)),
+   the hash naming the bytes and the random id after it keeping the key
+   unguessable, but it is not secret either: once published,
    every page that shows the image carries it. Who may write a key is a row's
    question, below.
 2. **The raw bucket accepts writes and nothing else.** Caddy answers `PUT

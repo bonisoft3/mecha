@@ -34,6 +34,7 @@ import { type Config, identityOf } from '../../../services/airlock/config.ts'
 import { hatchAt, type EdgeHatch } from './hatches.ts'
 import { verifyJwt } from '../../../services/auth/jwt.ts'
 import { resolveRecoveryConfig } from '../../../services/auth/core.ts'
+import { exchangesFrom } from '../../../services/auth/exchange.ts'
 import { providersFrom } from '../../../services/auth/oidc.ts'
 import { blobKeyOf, SIGNAL_MAX_BYTES, withoutAuthCookies } from './door.ts'
 import { applyScripts, ChangedScript, NoLedger, OutOfOrderScript, type Script, UnrunnableScript } from '../../pglite-workerd/scripts.ts'
@@ -206,6 +207,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
         const strings = Object.fromEntries(Object.entries(this.env).filter(([, v]) => typeof v === 'string')) as Record<string, string>
         const identity = identityOf(deployment, strings) ?? { providers: [] }
         const providers = providersFrom(env, identity)
+        const exchanges = await exchangesFrom(identity.exchange, deployment.section.tier, `deployment ${deployment.name}'s identity.exchange`)
         const passkeys = identity.passkeys ?? 'signup'
         const resolvedRecovery = resolveRecoveryConfig({
           envDelay: env('AUTH_RECOVERY_DELAY_S'),
@@ -235,7 +237,7 @@ export function edgeObject({ assets, tables, schema, admission, admissionGuests,
             if (!this.env.EVENTS) throw new Error('flag audit needs the events stream')
             await this.env.EVENTS.send([{ ...event, received_at: new Date().toISOString() }])
           },
-          db, tables, schema, admission, admissionGuests, passkeys, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers, telemetry,
+          db, tables, schema, admission, admissionGuests, passkeys, accountsOnly, admin, secret: this.env.JWT_SECRET, log: console.error, drains, providers, exchanges, telemetry,
           recovery: resolvedRecovery,
           androidApkKeyHashes: env('ANDROID_APK_KEY_HASHES'),
           nativeSchemes: env('NATIVE_SCHEMES'),

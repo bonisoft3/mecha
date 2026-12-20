@@ -74,7 +74,7 @@ const walk = (value: Json, env: Env, at: string): Json => {
 };
 
 /** A configuration with every string value expanded, deeply frozen; keys are never expanded. */
-export const expand = (config: Json, env: Env): Json => walk(config, env, "");
+export const expand = (config: Json, env: Env, at = ""): Json => walk(config, env, at);
 
 /** The variables a string's references name, each once, in order, and
  * whether one has no default, so an unset one stops the deployment. */

@@ -66,7 +66,7 @@ Deno.test("a deployment's passkeys mode is its section's, signup where it states
   assertEquals((await at("dev")).passkeys, "signup");
   assertEquals((await at("live")).passkeys, "enrolled");
   await assertRejects(() => at("alone"), Error, "deployment alone's identity enrolls passkeys and offers no provider");
-  await assertRejects(() => at("odd"), Error, "deployment odd's identity is not {providers, broker?, passkeys?: \"enrolled\"}");
+  await assertRejects(() => at("odd"), Error, "deployment odd's identity is not {providers, broker?, passkeys?: \"enrolled\", exchange?}");
   // A stack generated before the mode moved here would otherwise sign up where it enrolled.
   await assertRejects(() => deploymentIdentity({ ...PROGRAM, PRONTO_CONFIG: path, PRONTO_DEPLOYMENT: "live", AUTH_PASSKEYS: "enrolled" }), Error, "AUTH_PASSKEYS is set, but the passkeys mode is the deployment's identity");
 });

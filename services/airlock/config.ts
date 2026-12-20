@@ -5,7 +5,7 @@
 // environment filling the references its reader expands (expand.ts).
 
 import { ORIGIN, type Outcome } from "./reentry.ts";
-import { expandString, type Json } from "./expand.ts";
+import { expand, expandString, type Json } from "./expand.ts";
 
 /** An effect's sink in a deployment: an origin, a bridge or the AI gateway
  * with the URL its daprd endpoint dials, a bridge the deployment does not run,
@@ -105,21 +105,24 @@ export function expandedSink(effect: string, sink: Sink, env: { readonly [name: 
  * carries no identity. `passkeys` is stated only where it is `enrolled`. A
  * refusal names the deployment and the setting, never what the broker
  * expanded to, which may be a secret's. */
-export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string; passkeys?: "enrolled" } | undefined {
+export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string; passkeys?: "enrolled"; exchange?: Json } | undefined {
   const id = deployment.section.identity as { [key: string]: unknown } | undefined;
   if (id === undefined) return undefined;
   const at = `deployment ${deployment.name}'s identity`;
-  const { providers, broker: template, passkeys, ...rest } = object(id) ? id : { providers: undefined, broker: undefined, passkeys: undefined };
+  const { providers, broker: template, passkeys, exchange, ...rest } = object(id) ? id : { providers: undefined, broker: undefined, passkeys: undefined, exchange: undefined };
   if (
     !object(id) || Object.keys(rest).length > 0 || !Array.isArray(providers) || !providers.every((p) => typeof p === "string") ||
-    (template !== undefined && typeof template !== "string") || (passkeys !== undefined && passkeys !== "enrolled")
-  ) throw new Error(`${at} is not {providers, broker?, passkeys?: "enrolled"}: generate the app`);
+    (template !== undefined && typeof template !== "string") || (passkeys !== undefined && passkeys !== "enrolled") ||
+    (exchange !== undefined && !object(exchange))
+  ) throw new Error(`${at} is not {providers, broker?, passkeys?: "enrolled", exchange?}: generate the app`);
   if (passkeys === "enrolled" && providers.length === 0) throw new Error(`${at} enrolls passkeys and offers no provider to make an account through: generate the app`);
   const mode = passkeys === undefined ? {} : { passkeys: "enrolled" as const };
-  if (template === undefined) return { providers: [...providers], ...mode };
+  // An exchange's keys may name the variable a deployment's secret sits in.
+  const exchanged = exchange === undefined ? {} : { exchange: expand(exchange as Json, env, `${at}.exchange`) };
+  if (template === undefined) return { providers: [...providers], ...mode, ...exchanged };
   const broker = expandString(template, env, `${at}.broker`);
   if (!ORIGIN.test(broker)) throw new Error(`${at}.broker expands to no https origin without a path`);
-  return { providers: [...providers], broker, ...mode };
+  return { providers: [...providers], broker, ...mode, ...exchanged };
 }
 
 /** A call's body to the AI gateway: the handler's, whose own tier routes it,

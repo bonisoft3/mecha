@@ -423,7 +423,7 @@ Deno.test('a handler reads a blob by content key, and bytes that do not hash to 
     SELECT graphile_worker.add_job('external_effect', json_build_object('key', k), job_key => airlock.job_key(k)) FROM unnest(ARRAY['mail:good', 'mail:bad']) k;
   `)
   try {
-    const mail = draft(1, async (input, sink) => ({ done: { size: (await sink.blob((input as { art: string }).art)).length } }), { table: 'card', state: 'mailing', onDone: 'mailed', handler: 'effects/mail.js' })
+    const mail = draft(1, async (input, sink) => ({ done: { size: (await sink.blob((input as { art: string }).art)).size } }), { table: 'card', state: 'mailing', onDone: 'mailed', handler: 'effects/mail.js' })
     const { airlock, deliver } = harness(db, { mail }, {
       blobs: { put: () => Promise.reject(new Error('unexpected put')), get: () => Promise.resolve(bytes), url: (key) => key },
     })

@@ -224,7 +224,11 @@ export async function reconcile(input, sink) {
   `[effects/]<sha256 hex>[-<suffix>].<extension>` ([the record](../../docs/decisions/2026-11-05-content-addressed-blobs.md)):
   the host reads the plane (the same binding's `get`, R2 at the edge) and fails the run
   when the bytes do not hash to the key, so the input carries keys and a repeated run
-  reads what the first one read. Bytes a handler puts in a JSON body are sent as base64.
+  reads what the first one read. It answers a `Blob`, the platform's immutable handle:
+  `await blob.bytes()` gives a handler its own copy, and `(await blob.bytes()).toBase64()`
+  the base64 an API asks for. A file a multipart body attaches is named by its key
+  (`{name, filename, blob: <key>}`) and never enters the handler. Bytes a handler puts
+  in a JSON body are sent as base64.
 - `sink.at` is the instant the run began, as the ledger recorded it when it counted the run
   (`entered_at`), in RFC 3339: the one clock a handler reads, such as a bearer token's
   `iat`. A claim asked again for the same run answers the same instant. The column is

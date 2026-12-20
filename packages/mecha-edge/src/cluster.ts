@@ -9,6 +9,7 @@
 // /electric/v1/shape, /electric/v1/live.
 import type { PGlite } from '@electric-sql/pglite'
 import { createRestHandler, scopeSql, planRead, ReadQueryError, type ReadSchema } from '@mecha/postgrest-js'
+import { type Exchange } from '../../../services/auth/exchange.ts'
 import { type AdminPolicy, type AuthDb, authCore, type Passkeys, type RecoveryConfig, type Row } from '../../../services/auth/core.ts'
 import {
   androidOrigins,
@@ -58,6 +59,8 @@ export interface EdgeClusterConfig {
   androidApkKeyHashes?: string | readonly string[]
   nativeSchemes?: string | readonly string[]
   providers?: Record<string, Provider>
+  /** Sign-in by another service's token (services/auth/exchange.ts). */
+  exchanges?: Record<string, Exchange>
   fetcher?: typeof fetch
   recovery?: RecoveryConfig
   time?: Time
@@ -389,6 +392,7 @@ export async function createEdgeCluster(cfg: EdgeClusterConfig): Promise<EdgeClu
     origin: door,
     ceremonyOrigins: (req) => [door(req), ...allowedAndroidOrigins],
     providers: cfg.providers ?? {},
+    exchanges: cfg.exchanges,
     nativeSchemes: allowedNativeSchemes,
     fetcher: cfg.fetcher,
     recovery: cfg.recovery,

@@ -1,4 +1,5 @@
 import { errors, jwtVerify, SignJWT } from "jose";
+import { GUEST_ACR } from "./claims.ts";
 
 // The auth service's own tokens, HS256 through jose, and the encodings and
 // lists its routes share.
@@ -117,4 +118,10 @@ export function isStackService(claims: Record<string, unknown> | null): boolean 
 /** Whether claims are a session's: a shape token is none. */
 export function isSession<C extends Record<string, unknown>>(claims: C | null): claims is C & { sub: string } {
   return claims !== null && claims.role === "app_user" && typeof claims.sub === "string";
+}
+
+/** A person's session from this stack, which is what a private blob read
+ * asks for: a guest's is no person's, whatever it may read elsewhere. */
+export function isPersonSession<C extends Record<string, unknown>>(claims: C | null): claims is C & { sub: string } {
+  return isSession(claims) && claims.iss === STACK_ISSUER && claims.guest !== true && claims.acr !== GUEST_ACR;
 }

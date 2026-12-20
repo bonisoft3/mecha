@@ -2,7 +2,7 @@
 // faked: what the handler may name, what reaches the transport, and what
 // answers are accepted.
 
-import { assertEquals, assertRejects, assertThrows } from "@std/assert";
+import { assert, assertEquals, assertRejects, assertThrows } from "@std/assert";
 import { BreakerOpen, Handler, meshTransport, sinkPath, tieredTransport, type Transport } from "./handler.ts";
 import { base64Of, type Effect, encodedBody } from "./reentry.ts";
 import type { BlobStore } from "./blobs.ts";
@@ -360,7 +360,7 @@ Deno.test("a handler reads its input's blobs by content key, sends a PDF of them
     url: (k) => k,
   };
   const path = await file(`export async function issue(input, sink) {
-    const jpeg = await sink.blob(input.artwork[0]);
+    const jpeg = await (await sink.blob(input.artwork[0])).bytes();
     const pdf = await Pdf.fromJpegs({ size: { width: 10, height: 10 }, pages: [{ jpeg, x: 0, y: 0, width: 10, height: 10 }] });
     const r = await sink.fetch("/send", { method: "POST", body: { attachments: [{ content: pdf, type: "application/pdf" }] } });
     return { done: { body: r.body, origin: sink.origin } };
@@ -377,6 +377,37 @@ Deno.test("a handler reads its input's blobs by content key, sends a PDF of them
     // Regression: the airlock refused to start without ORIGIN, so a Cloud Run
     // release that gives it none ran no effect at all; only a link back needs it.
     await assertRejects(() => handler.call("issue", { artwork: [key] }, "mail:3", transport, {}, {}, { blobs }), Error, "names no origin");
+  } finally {
+    await Deno.remove(path);
+  }
+});
+
+// Regression: sink.blob answered a Uint8Array, which the cage's harden walks
+// byte by byte (SES's make-hardener), so a 10 MB receipt took most of a run's
+// 90 s bound before its handler saw it.
+Deno.test("a handler reads a 20 MiB blob as a Blob and sends it on as base64 in a JSON body", async () => {
+  const bytes = crypto.getRandomValues(new Uint8Array(64 * 1024)).slice();
+  const big = new Uint8Array(20 * 1024 * 1024);
+  for (let i = 0; i < big.length; i += bytes.length) big.set(bytes.subarray(0, Math.min(bytes.length, big.length - i)), i);
+  const sha = [...new Uint8Array(await crypto.subtle.digest("SHA-256", big))].map((b) => b.toString(16).padStart(2, "0")).join("");
+  const key = `${sha}-receipt.pdf`;
+  const blobs: BlobStore = { put: () => Promise.reject(new Error("unexpected put")), get: () => Promise.resolve(big), url: (k) => k };
+  const path = await file(`export async function issue(input, sink) {
+    const receipt = await sink.blob(input.file);
+    if (typeof receipt.bytes !== "function" || !Object.isFrozen(receipt)) throw new Error("not a hardened Blob");
+    const r = await sink.fetch("/read", { method: "POST", body: { size: receipt.size, file: (await receipt.bytes()).toBase64() } });
+    return { done: { status: r.status } };
+  }`);
+  try {
+    const handler = await Handler.admit("read", path, idempotent);
+    const { transport, calls } = recording(() => ({ status: 200, body: "read" }));
+    const started = performance.now();
+    assertEquals(await handler.call("issue", { file: key }, "read:1", transport, {}, {}, { blobs }), { done: { status: 200 } });
+    const elapsed = performance.now() - started;
+    assert(elapsed < 10_000, `a 20 MiB read and send took ${Math.round(elapsed)} ms`);
+    const sent = calls[0].init.body as { size: number; file: string };
+    assertEquals(sent.size, big.length);
+    assertEquals(Uint8Array.fromBase64(sent.file), big);
   } finally {
     await Deno.remove(path);
   }

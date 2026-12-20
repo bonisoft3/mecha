@@ -205,6 +205,20 @@ a page the door serves:
   account it adds to: a credential the chooser hands back after the device
   signed in to another account adds to neither.
 
+## Token exchange
+
+`POST /auth/exchange/<name>` (`exchange.ts`) signs in the person behind
+another service's JWT, posted as RFC 8693's form (`subject_token`,
+`subject_token_type=urn:ietf:params:oauth:token-type:jwt`), from the door's
+own origin. The deployment's `identity.exchange.<name>` names its keys,
+`issuer` and `audience`; the app's `public.auth_exchange_account(issuer,
+claims)` names the account and subject, and the subject is linked as a
+provider's is. It answers 415 or 400 on anything but that form, 401 on a token no key
+verifies, 403 where the mapping answers no account or admission refuses, 409
+where the link is another account's, and otherwise as every sign-in does. The
+contract is pronto's
+[identity.md#token-exchange](../../../../plugins/pronto/docs/identity.md#token-exchange).
+
 ## Device session
 
 A browser holds one account (`session.ts`): every sign-in — a passkey's, a

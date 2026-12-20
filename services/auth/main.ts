@@ -17,6 +17,7 @@ import {
 } from "./core.ts";
 import {
   androidOrigins,
+  isPersonSession,
   isSession,
   isStackService,
   nativeSchemesFrom,
@@ -40,6 +41,7 @@ import { authorizeStoredDocument } from "./blob-read.ts";
 import { type Provider } from "./oidc.ts";
 import { liveHandler } from "./live.ts";
 import { deploymentIdentity } from "./deployment.ts";
+import { type Exchange } from "./exchange.ts";
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, ENSURE_EFFECT_TRIGGER, EFFECT_STAMP_FUNCTION } from "./schema.ts";
 export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
 
@@ -121,7 +123,7 @@ const ORIGINS = Deno.env.get("WEBAUTHN_ORIGINS");
 const SITES = admittedOrigins(RP_ID, ORIGIN, ORIGINS);
 const ANDROID_ORIGINS = androidOrigins(Deno.env.get("ANDROID_APK_KEY_HASHES"));
 const NATIVE_SCHEMES = nativeSchemesFrom(Deno.env.get("NATIVE_SCHEMES"));
-const { providers: PROVIDERS, passkeys: PASSKEYS } = await deploymentIdentity(Deno.env.toObject());
+const { providers: PROVIDERS, passkeys: PASSKEYS, exchanges: EXCHANGES } = await deploymentIdentity(Deno.env.toObject());
 const ENV_RECOVERY = resolveRecoveryConfig({
   envDelay: Deno.env.get("AUTH_RECOVERY_DELAY_S"),
   envCodes: Deno.env.get("AUTH_RECOVERY_CODES"),
@@ -571,6 +573,7 @@ export type AuthHandlerOptions = {
   androidApkKeyHashes?: string | readonly string[];
   nativeSchemes?: string | readonly string[];
   providers?: Record<string, Provider>;
+  exchanges?: Record<string, Exchange>;
   fetcher?: typeof fetch;
   recovery?: RecoveryConfig;
 };
@@ -614,6 +617,7 @@ export function coreFor(opts: AuthHandlerOptions) {
     origin: (req) => doorOrigin(configured, req.headers.get("host"), sites),
     ceremonyOrigins: (req) => ceremonyOrigins(configured, req.headers.get("host"), android, sites),
     providers: opts.providers ?? PROVIDERS,
+    exchanges: opts.exchanges ?? EXCHANGES,
     nativeSchemes: opts.nativeSchemes !== undefined ? nativeSchemesFrom(opts.nativeSchemes) : NATIVE_SCHEMES,
     fetcher: opts.fetcher,
     recovery,
@@ -662,7 +666,7 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
         const status = await authorizeStoredDocument(req, objectPath, request => auth.route(request)!, async (authorization, checkedPath) => {
           if (!authorization.startsWith("Bearer ")) return false;
           const claims = await verifyJwt(authorization.slice("Bearer ".length));
-          if (!isSession(claims) || claims.iss !== STACK_ISSUER || claims.guest === true || claims.acr === "0") return false;
+          if (!isPersonSession(claims)) return false;
           if (account && !(await account(claims))) return false;
           return await sql.begin(async tx => {
             const [policy] = await tx`SELECT to_regprocedure('public.blob_read_allowed(text)') IS NOT NULL AS present`;

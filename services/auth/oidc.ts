@@ -340,7 +340,7 @@ export type Config = {
  * under the same issuer, so a replacement cannot inherit the previous
  * issuer's sessions, and the link still there, so one removed is a sign-in
  * revoked. */
-export function providerStill(providers: Record<string, Provider>, links: Links) {
+export function providerStill(providers: Record<string, { issuer: string }>, links: Links) {
   return async (way: Extract<Way, { kind: "provider" }>, sub: string): Promise<User | null> => {
     if (!Object.hasOwn(providers, way.provider) || providers[way.provider].issuer !== way.issuer) return null;
     // A way from before ways named their subject names none: signed in again.

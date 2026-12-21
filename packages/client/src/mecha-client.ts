@@ -140,7 +140,8 @@ export interface MechaClientConfig {
   fetcher?: typeof fetch
   /** Drop queued transactions older than this many ms (default 7 days). */
   maxTransactionAgeMs?: number
-  /** Grace before an unsubscribed collection closes its shape (default 5s). */
+  /** Grace before an unsubscribed collection closes its shape, or an
+   * invalidation stream with no listener stops (default 5s). */
   shapeIdleMs?: number
   /**
    * Gatekeeper route prefix, e.g. `/auth` -- endpoints hang off it as
@@ -295,6 +296,14 @@ export interface MechaClient {
    * their local collection. Dispose subscriptions before changing accounts.
    */
   subscribeInvalidation(tableId: string, listener: InvalidationListener): () => void
+  /**
+   * Where the table's invalidation stream stands: a value that moves whenever
+   * the stream reports anything (rows, an unknown change, a reset) or stops,
+   * and never repeats. `null` while no stream is caught up, so nothing it
+   * would carry is known to have been seen. Equal values bracket a span in
+   * which the server's rows for the table cannot have moved unseen.
+   */
+  invalidationEpoch(tableId: string): number | null
   /**
    * Re-binds queued offline-first-boot outbox transactions and optimistic private
    * rows from `fromSubject` (or `null`) to `toSubject` once `/auth/guest` resolves.
@@ -1294,21 +1303,44 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     return adopted
   }
 
-  type Invalidation = { listeners: Set<InvalidationListener>; stop: () => void; ready: boolean; checkScope: () => void }
+  type Invalidation = {
+    listeners: Set<InvalidationListener>; stop: () => void; ready: boolean; checkScope: () => void
+    epoch: number; idle: ReturnType<typeof setTimeout> | null; subject: ReturnType<typeof identity>
+  }
   const invalidations = new Map<string, Invalidation>()
+  let epochs = 0
+  const invalidationIdleMs = config.shapeIdleMs ?? SHAPE_IDLE_MS
+  function retire(tableId: string, state: Invalidation) {
+    if (state.idle !== null) clearTimeout(state.idle)
+    state.idle = null
+    if (invalidations.get(tableId) === state) invalidations.delete(tableId)
+    state.stop()
+  }
+  function invalidationEpoch(tableId: string): number | null {
+    const state = invalidations.get(tableId)
+    return state !== undefined && state.ready && state.subject === identity() ? state.epoch : null
+  }
   function subscribeInvalidation(tableId: string, listener: InvalidationListener): () => void {
     const t = byId.get(tableId)
     if (t === undefined) throw new Error(`unknown table id: ${tableId}`)
     let state = invalidations.get(tableId)
+    // A stream kept through its idle grace belongs to the account that opened
+    // it; another account's first listener starts its own.
+    if (state !== undefined && state.listeners.size === 0 && state.subject !== identity()) {
+      retire(tableId, state)
+      state = undefined
+    }
     if (state === undefined) {
       const subject = identity()
       const checkScope = () => {
         if (identity() !== subject) throw new Error(`invalidation subscription for ${t.table} outlived its account`)
       }
-      state = { listeners: new Set(), stop: () => {}, ready: false, checkScope }
-      invalidations.set(tableId, state)
-      const active = state
+      const active: Invalidation = { listeners: new Set(), stop: () => {}, ready: false, checkScope, epoch: ++epochs, idle: null, subject }
+      invalidations.set(tableId, active)
+      state = active
       const publish = (changes?: readonly InvalidationChange[]) => {
+        active.epoch = ++epochs
+        if (active.listeners.size === 0) return
         checkScope()
         for (const fn of active.listeners) fn(changes)
       }
@@ -1325,11 +1357,18 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         })
         active.stop = () => {
           stopped = true
+          active.ready = false
+          active.epoch = ++epochs
           subscription.unsubscribe()
         }
       } else {
         const controller = new AbortController()
         const scoped = (value: () => Promise<string>) => async () => {
+          // An idle stream outliving its account stops instead of asking as it.
+          if (active.listeners.size === 0 && identity() !== subject) {
+            retire(tableId, active)
+            throw new DOMException("retired with its account", "AbortError")
+          }
           checkScope()
           const result = await value()
           checkScope()
@@ -1357,7 +1396,10 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           let unknown = false
           for (const message of messages) {
             const headers = message.headers as { control?: string; operation?: InvalidationChange["type"] }
-            if (headers.control === "must-refetch") active.ready = false
+            if (headers.control === "must-refetch") {
+              active.ready = false
+              active.epoch = ++epochs
+            }
             // Rows a reader lost reach of go by a move-out, which names a
             // pattern and no row: which rows moved is not known here.
             if ((headers as { event?: string }).event === "move-out") unknown = true
@@ -1381,11 +1423,12 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           else if (changes.length > 0) publish(changes)
         }, (error) => {
           if (controller.signal.aborted) return
-          active.stop()
-          invalidations.delete(tableId)
+          retire(tableId, active)
           queueMicrotask(() => { throw error })
         })
         active.stop = () => {
+          active.ready = false
+          active.epoch = ++epochs
           controller.abort()
           unsubscribe()
         }
@@ -1394,8 +1437,12 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     state.checkScope()
     // A listener can be reused by callers; each subscription still owns one
     // reference, so stopping one must not detach another.
-    const active = state
+    const active: Invalidation = state
     const notify: InvalidationListener = (changes) => listener(changes)
+    if (active.idle !== null) {
+      clearTimeout(active.idle)
+      active.idle = null
+    }
     active.listeners.add(notify)
     if (active.ready) queueMicrotask(() => {
       if (active.listeners.has(notify)) {
@@ -1405,10 +1452,11 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     })
     return () => {
       active.listeners.delete(notify)
-      if (active.listeners.size === 0 && invalidations.get(tableId) === active) {
-        invalidations.delete(tableId)
-        active.stop()
-      }
+      if (active.listeners.size > 0 || invalidations.get(tableId) !== active || active.idle !== null) return
+      // Kept through a grace, so the next screen's read finds it caught up
+      // instead of paying a fresh catch-up for every dependency.
+      if (invalidationIdleMs <= 0) retire(tableId, active)
+      else active.idle = setTimeout(() => retire(tableId, active), invalidationIdleMs)
     }
   }
 
@@ -1423,6 +1471,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       return result
     },
     subscribeInvalidation,
+    invalidationEpoch,
     adoptProvisionalSubject,
     dispose() {
       disposed = true

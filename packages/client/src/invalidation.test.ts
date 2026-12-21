@@ -69,7 +69,8 @@ function protocol() {
   }
 }
 
-const client = (server: ReturnType<typeof protocol>, options: { token?: () => string | null; subject?: () => string | null } = {}) => createMechaClient({
+const client = (server: ReturnType<typeof protocol>, options: { token?: () => string | null; subject?: () => string | null; shapeIdleMs?: number } = {}) => createMechaClient({
+  shapeIdleMs: 0,
   tables: [{ id: "tasks", table: "task" }],
   electricUrl: server.url,
   authUrl: "http://fake/auth",
@@ -200,6 +201,88 @@ describe("dependency invalidation", () => {
       expect(server.requests.filter(r => r.url.searchParams.get("offset") === "now")).toHaveLength(2)
       expect(wake).toHaveBeenCalledTimes(4)
     } finally { again() }
+  })
+
+  // Regression: every navigation stopped each dependency's stream with the
+  // screen that held it, so the next screen's reads met fresh streams and each
+  // re-read once they caught up (onfly: three reads of one list per screen).
+  it("keeps a stream through its idle grace, so a returning subscriber finds it caught up", async () => {
+    const server = protocol()
+    const c = client(server, { shapeIdleMs: 60_000 })
+    const wake = vi.fn()
+    const first = c.subscribeInvalidation("tasks", wake)
+    await pending(server)
+    await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(1))
+    const caught = c.invalidationEpoch("tasks")
+    expect(caught).not.toBeNull()
+    first()
+    expect(server.waiting).toHaveLength(1)
+    expect(c.invalidationEpoch("tasks")).toBe(caught)
+    const second = c.subscribeInvalidation("tasks", wake)
+    try {
+      await vi.waitFor(() => expect(wake).toHaveBeenCalledTimes(2))
+      expect(server.requests.filter(r => r.url.searchParams.get("offset") === "now")).toHaveLength(1)
+      expect(c.invalidationEpoch("tasks")).toBe(caught)
+    } finally { second() }
+  })
+
+  it("stops an idle stream once its grace ends", async () => {
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] })
+    try {
+      const server = protocol()
+      const c = client(server, { shapeIdleMs: 5_000 })
+      const stop = c.subscribeInvalidation("tasks", vi.fn())
+      await vi.waitFor(() => expect(server.waiting).toHaveLength(1))
+      stop()
+      vi.advanceTimersByTime(4_999)
+      expect(server.waiting).toHaveLength(1)
+      vi.advanceTimersByTime(1)
+      expect(server.waiting).toHaveLength(0)
+      expect(c.invalidationEpoch("tasks")).toBeNull()
+    } finally { vi.useRealTimers() }
+  })
+
+  it("moves its epoch with every report and stop, and has none until caught up", async () => {
+    const server = protocol()
+    server.holdInitial()
+    const c = client(server)
+    const stop = c.subscribeInvalidation("tasks", vi.fn())
+    await pending(server)
+    expect(c.invalidationEpoch("tasks")).toBeNull()
+    server.ready()
+    await pending(server)
+    const caught = c.invalidationEpoch("tasks")!
+    expect(caught).not.toBeNull()
+    server.change("update")
+    await pending(server)
+    const changed = c.invalidationEpoch("tasks")!
+    expect(changed).toBeGreaterThan(caught)
+    stop()
+    expect(c.invalidationEpoch("tasks")).toBeNull()
+    const again = c.subscribeInvalidation("tasks", vi.fn())
+    try {
+      await pending(server)
+      expect(c.invalidationEpoch("tasks")).toBeNull()
+      server.ready()
+      await vi.waitFor(() => expect(c.invalidationEpoch("tasks")).not.toBeNull())
+      expect(c.invalidationEpoch("tasks")!).toBeGreaterThan(changed)
+    } finally { again() }
+  })
+
+  it("starts another account's stream instead of reusing an idle one", async () => {
+    const server = protocol()
+    let account = "alice"
+    const c = client(server, { token: () => account, subject: () => account, shapeIdleMs: 60_000 })
+    const first = c.subscribeInvalidation("tasks", vi.fn())
+    await pending(server)
+    first()
+    account = "bob"
+    expect(c.invalidationEpoch("tasks")).toBeNull()
+    const second = c.subscribeInvalidation("tasks", vi.fn())
+    try {
+      await vi.waitFor(() => expect(server.requests.at(-1)!.authorization).toBe("Bearer shape-Bearer bob"))
+      expect(server.waiting).toHaveLength(1)
+    } finally { second() }
   })
 
   it("uses the authority's predicate and header and never reuses another account's minted token", async () => {

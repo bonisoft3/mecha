@@ -366,7 +366,10 @@ export async function checkSqlApp(
 			const emitted: CommandTracing = await emitCortexCommandTracing(app, pronto);
 			tracing = await db.use(d => installCommandTracing(d, emitted));
 		}
-		const effects = (full || battery.invocations.size > 0) && Object.keys(inputs.effects ?? {}).length
+		const hasInvokingState = Object.values(inputs.machines).some(machine =>
+			Object.values((machine as { states?: Record<string, { invoke?: unknown }> }).states ?? {}).some(state => Boolean(state.invoke))
+		);
+		const effects = hasInvokingState && Object.keys(inputs.effects ?? {}).length
 			? parseManifest(await Deno.readTextFile(resolve(app, ".pronto/airlock/effects.json")))
 			: {};
 		const rowReports = [];
@@ -392,7 +395,7 @@ export async function checkSqlApp(
 					guards.root,
 					options.replay?.version === 1 ? undefined : allowance,
 					!options.replay && full,
-					full || battery.invocations.has(name) ? effects : {},
+					effects,
 					battery,
 				),
 			);
@@ -562,9 +565,12 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 				result.roots.reduce((n, root) => n + root.coverage.failures.length, 0)
 			} execution failures; ${result.errors.length} report errors`,
 		);
-		if (offline && report.integerBudget?.fuel === Number.MAX_SAFE_INTEGER && result.gaps.length) {
-			for (const id of result.gaps) console.error(`${result.machine}: uncovered ${id}`);
-			Deno.exitCode = 1;
+		if (offline) {
+			const uncovered = uncoveredGaps(result, report.integerBudget?.fuel === Number.MAX_SAFE_INTEGER);
+			if (uncovered.length) {
+				for (const id of uncovered) console.error(`${result.machine}: uncovered ${id}`);
+				Deno.exitCode = 1;
+			}
 		}
 		for (const root of result.roots) {
 			for (const failure of root.coverage.failures) console.error(`${result.machine}: ${JSON.stringify(failure.stimulus)}: ${failure.error}`);
@@ -579,6 +585,41 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 			r.errors.length || r.roots.some((root) => root.coverage.failures.length)
 		)
 	) Deno.exitCode = 1;
+}
+
+export function uncoveredGaps(
+	result: {
+		gaps: string[];
+		unsupported?: string[];
+		roots: { coverage: Pick<Coverage, "cases"> }[];
+	},
+	full: boolean,
+): string[] {
+	if (full) return result.gaps;
+	const unsupported = result.unsupported ?? [];
+	if (unsupported.includes("automatic arrows require separate delivery")) return [];
+	const reached = new Set(
+		result.roots.flatMap((root) =>
+			root.coverage.cases.flatMap((c) => [
+				c.initial.phase,
+				...c.steps
+					.filter((s) => s.outcome.kind === "accepted")
+					.map((s) => s.outcome.observation.phase),
+			])
+		),
+	);
+	return result.gaps.filter((id) => {
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(id);
+		} catch {
+			return false;
+		}
+		if (!Array.isArray(parsed) || typeof parsed[0] !== "string" || typeof parsed[1] !== "string") return false;
+		return (parsed[1] === "invoke:done" || parsed[1] === "invoke:error") &&
+			!unsupported.includes(id) &&
+			reached.has(parsed[0]);
+	});
 }
 
 if (import.meta.main) {

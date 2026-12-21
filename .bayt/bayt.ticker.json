@@ -47,6 +47,14 @@
       "name": "libraries_mecha-ticker-image"
     },
     "workdir": "/app",
+    "user": {
+      "name": "deno",
+      "gid": 1993,
+      "group": "deno",
+      "uid": 1993,
+      "chown": "1993:1993",
+      "user": "1993:1993"
+    },
     "add": [],
     "mounts": [],
     "secrets": {},

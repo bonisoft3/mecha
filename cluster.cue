@@ -26,9 +26,10 @@ import (
 	"regexp"
 	"strings"
 
-	bayt "github.com/bonisoft3/bayt/core:bayt"
-	deno "github.com/bonisoft3/bayt/stacks/deno"
-	grammar "github.com/bonisoft3/mecha/pgroll"
+	apt      "github.com/bonisoft3/bayt/distros/apt"
+	bayt     "github.com/bonisoft3/bayt/core:bayt"
+	deno     "github.com/bonisoft3/bayt/stacks/deno"
+	grammar  "github.com/bonisoft3/mecha/pgroll"
 )
 
 _electricPatch: _ @embed(file="services/electric/patch.exs", type=text)
@@ -588,6 +589,10 @@ _from: {
 	in:  #From
 	out: {for k, v in F.in {(k): v}}
 }
+
+_denoUser:      bayt.#userIdentity & {name: "deno", group: "deno", uid: 1993, gid: 1993}
+_connectUser:   bayt.#userIdentity & {name: "connect", group: "connect", uid: 10001, gid: 10001}
+_postgrestUser: bayt.#userIdentity & {name: "postgrest", group: "postgrest", uid: 1000, gid: 1000}
 
 // Pre-signed against the dev PGRST_JWT_SECRET: HS256, claims
 // {iss: "mecha:stack", role: "service", sub: all-zeros uuid, exp: 2033-01-01}. Compose default
@@ -1154,6 +1159,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								dst:  "\(#InitdbDir)/\(s.dst)"
 							},
 						]
+						epilogue: ["RUN install -d -o 999 -g 999 -m 0700 /postgresql-data"]
+						user:     apt.#users.postgres
 					}
 					compose: {
 						ports: ["127.0.0.1::5432"]
@@ -1215,6 +1222,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								"COPY <<'RECONCILE' \(#PgRollDir)/\(n).sql\n\(sql)\nRECONCILE"
 							}],
 							])
+							user: apt.#users.postgres
 						}
 						compose: {}
 					}
@@ -1245,6 +1253,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							entrypoint: ["psql"]
 							cmd:        ["-X", "--set=ON_ERROR_STOP=1", "--single-transaction", "--file=/timer-check.sql"]
 							epilogue:   ["COPY <<'TIMERS' /timer-check.sql\n\(X.state.timerCheck)\nTIMERS"]
+							user:       apt.#users.postgres
 						}
 						compose: {}
 					}
@@ -1259,6 +1268,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					}
 					dockerfile: {
 						from: name: "postgrest/postgrest:v16.4@sha256:d155c6718ed9a9f990d159a2ab7c0a3f16944dbb6d0a0344557421042acfe0df"
+						user: _postgrestUser
 					}
 					expose: {
 						http:  {port: 3000, env: "PGRST_SERVER_PORT"}
@@ -1324,6 +1334,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						workdir: "/app"
 						if !_own {copy: [{srcs: [X.meta.config], dst: "/auth/config.json"}]}
 						epilogue: list.Concat([[if _own {"COPY <<'CONFIG' /auth/config.json\n\(_ownConfig)\nCONFIG"}], ["RUN mkdir -p /monorepo"]])
+						user:     _denoUser
 					}
 					expose: http: {port: 9999, env: "PORT"}
 					entrypoint: {
@@ -1434,7 +1445,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					let _starts = [for i, u in _under if u == "" || _prev[i] != u {i}]
 					let _end = {for r, i in _starts {"\(i)": [if r+1 < len(_starts) {_starts[r+1]}, len(_under)][0]}}
 					from: name: "caddy:2.11.7-alpine@sha256:d8542f48d34a9cf4e4c11a478865229840e87e4c96ea3f439101f31a5d35f75f"
-					copy: list.Concat([
+					copy: [for c in list.Concat([
 						[{srcs: [X.meta.caddyfile], dst: "/etc/caddy/Caddyfile"}],
 						// mkcert's pair, where `sayt setup` issued one on this host;
 						// trusted there once with `mkcert -install`. The wildcard is
@@ -1461,7 +1472,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							},
 							{srcs: [s.file], dst: s.target},
 						][0]}],
-					])
+					]) {c & {chown: bayt.#users.nobody}}]
+					epilogue: ["RUN mkdir -p /etc/caddy /data /config /srv /omnishell /certs && find /etc/caddy /data /config /srv /omnishell /certs -type d -exec chown 65534:65534 {} +"]
+					user:     bayt.#users.nobody
 				}
 				// One published door. For an app it is h2 over TLS; the plain
 				// listener still exists inside the container — the healthcheck
@@ -1581,10 +1594,15 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						after: X._schemaReady
 					}
 					dockerfile: {
-						from: name: "docker.io/electricsql/electric:1.8.1@sha256:efb6fa43859d67cb8c73439e0c8bc0f7a3daa467500fb06f2a924bcb2070c139"
+						from:    name: "docker.io/electricsql/electric:1.8.1@sha256:efb6fa43859d67cb8c73439e0c8bc0f7a3daa467500fb06f2a924bcb2070c139"
+						workdir: "/app"
 						// Initialization must retain requests already waiting for the snapshot.
 						preamble: ["COPY <<'ELIXIR' /tmp/electric-patch.exs\n\(_electricPatch)\nELIXIR"]
-						epilogue: ["RUN DATABASE_URL=postgresql://compile:compile@localhost/compile ELECTRIC_SECRET=compile-only /app/bin/entrypoint eval 'Code.eval_file(\"/tmp/electric-patch.exs\")' && rm /tmp/electric-patch.exs"]
+						epilogue: [
+							"RUN DATABASE_URL=postgresql://compile:compile@localhost/compile ELECTRIC_SECRET=compile-only /app/bin/entrypoint eval 'Code.eval_file(\"/tmp/electric-patch.exs\")' && rm /tmp/electric-patch.exs",
+							"RUN mkdir -p /app/tmp /app/persistent && chown -R 65534:65534 /app",
+						]
+						user: bayt.#users.nobody
 					}
 					compose: {
 						healthcheck: {
@@ -1664,6 +1682,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					dockerfile: {
 						from:     (_from & {in: X.meta.images.mesh}).out
 						preamble: ["COPY <<'REDIS' /dapr/components/redis-streams.yaml\n\(_redisStreams)\nREDIS"]
+						user:     bayt.#nonroot
 					}
 					compose: {
 						restart: "on-failure"
@@ -1700,8 +1719,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						// The template sits beside the pipelines directory, not in it,
 						// so the rendered file is the only pipeline conduit finds and
 						// every start of the container can render it again.
-						copy: [{srcs: [X.meta.conduitTemplate], dst: "/conduit/cdc-to-bus.yaml.tmpl"}]
+						copy: [{srcs: [X.meta.conduitTemplate], dst: "/conduit/cdc-to-bus.yaml.tmpl", chown: bayt.#users.nobody}]
+						epilogue: ["RUN mkdir -p /conduit/pipelines && chown 65534:65534 /conduit /conduit/pipelines"]
 						cmd:  ["sh", "-c", "set -eu; mkdir -p /conduit/pipelines; envsubst < /conduit/cdc-to-bus.yaml.tmpl > /conduit/pipelines/cdc-to-bus.yaml; slot=$(sed -nE 's/.*logrepl\\.slotName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); pub=$(sed -nE 's/.*logrepl\\.publicationName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); if [ -n \"$slot\" ]; then [ -n \"$pub\" ] || { echo \"conduit: slot $slot has no logrepl.publicationName\" >&2; exit 1; }; state=$(printf '%s\\n' \"SELECT COALESCE((SELECT '1' FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost'), '0') || ',' || COALESCE((SELECT '1' FROM pg_publication WHERE pubname = :'pub' AND obj_description(oid, 'pg_publication') = 'slot_reset_pending'), '0');\" | psql \"$DATABASE_URL\" -XAt -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"); if [ \"$state\" != \"0,0\" ]; then echo \"conduit: slot $slot recovery needed ($state); recreating slot and signalling readers to rebuild\" >&2; i=0; until curl -fsS \"$MESH_EVENTS_URL/v1.0/healthz/outbound\" >/dev/null; do i=$((i + 1)); [ \"$i\" -lt 30 ] || { echo \"conduit: mesh-events at $MESH_EVENTS_URL not ready\" >&2; exit 1; }; sleep 1; done; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS 'slot_reset_pending';\" \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost';\" \"SELECT pg_create_logical_replication_slot(:'slot', 'pgoutput') WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = :'slot');\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"; curl -fsS -H 'Content-Type: text/plain' --data '{\"__table\":\"slot_reset\"}' \"$MESH_EVENTS_URL/v1.0/publish/redis-streams/cdc-events\"; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS NULL;\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v pub=\"$pub\"; fi; fi; exec /app/conduit run"]
+						user: bayt.#users.nobody
 					}
 					compose: {
 						develop: watch: [{action: "sync+restart", path: "../\(X.meta.conduitTemplate)", target: "/conduit/cdc-to-bus.yaml.tmpl"}]
@@ -1731,7 +1752,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						env: RCLONE_LOCAL_BUCKET: "mecha-objects"
 					}
 					dockerfile: {
-						from: name: "rclone/rclone:1.71.0@sha256:fd635aecd9667ee3c3bf920d14118090d4f2a83a080c1fa77e0bafbd4587ca87"
+						from:       name: "rclone/rclone:1.71.0@sha256:fd635aecd9667ee3c3bf920d14118090d4f2a83a080c1fa77e0bafbd4587ca87"
 						entrypoint: ["sh", "-c", "mkdir -p \"/data/$RCLONE_LOCAL_BUCKET\" && exec rclone serve s3 --addr=0.0.0.0:3900 --vfs-cache-mode=off /data"]
 					}
 					compose: {
@@ -1777,7 +1798,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						after: "rclone-s3": "started"
 					}
-					dockerfile: from: name: "ghcr.io/imgproxy/imgproxy:v3.31.1@sha256:2b7a56dbf9c8a8e12e7109a5bdd27d31a8c1aa49f2116c927c6aedc37e18db98"
+					dockerfile: {
+						from: name: "ghcr.io/imgproxy/imgproxy:v3.31.1@sha256:2b7a56dbf9c8a8e12e7109a5bdd27d31a8c1aa49f2116c927c6aedc37e18db98"
+						user: bayt.#users.nobody
+					}
 					compose: {
 						environment: IMGPROXY_BIND: ":8081"
 						healthcheck: {
@@ -1844,6 +1868,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							[if len(X.state.computations) > 0 {"COPY <<'COMPUTE' /compute-events.yaml\n\(_computeEvents)\nCOMPUTE"}],
 						])
 						cmd: list.Concat([["streams", "--no-api"], if X.surface.containerCapture {["-r", "/cdc-trace.yaml", "/durable-retry.yaml"]}, [for p in X.state.pipelines {"/pipelines/\(p.name).yaml"}], [if len(X.state.computations) > 0 && X.state.duckstreamEngine == "duckdb-snapshot" {"/compute-events.yaml"}]])
+						user: _connectUser
 					}
 					compose: {
 						restart: "on-failure"
@@ -2094,7 +2119,11 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					}
 					dockerfile: {
 						from: name: #VectorImage
-						epilogue: ["COPY <<'VECTOR' /etc/vector/vector.yaml\n\(yaml.Marshal(vectorConfig))VECTOR"]
+						epilogue: [
+							"COPY <<'VECTOR' /etc/vector/vector.yaml\n\(yaml.Marshal(vectorConfig))VECTOR",
+							"RUN mkdir -p /var/lib/vector && chown 65534:65534 /var/lib/vector",
+						]
+						user: bayt.#users.nobody
 					}
 					compose: restart: "on-failure"
 				}
@@ -2129,7 +2158,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						after: X._schemaReady
 					}
-					dockerfile: from: (_from & {in: X.meta.images.lake}).out
+					dockerfile: {
+						from:     (_from & {in: X.meta.images.lake}).out
+					}
 					compose: {
 						restart: "on-failure"
 						// Anonymous, so a recreated writer keeps the files its
@@ -2225,6 +2256,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 					dockerfile: {
 						from:    (_from & {in: X.meta.images.ticker}).out
 						workdir: "/app"
+						user:    _denoUser
 					}
 					compose: {
 						// The airlock's health port, on a network holding the two alone.
@@ -2248,7 +2280,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						}
 						after: ticker: "started"
 					}
-					dockerfile: from: (_from & {in: X.meta.images.clock}).out
+					dockerfile: {
+						from: (_from & {in: X.meta.images.clock}).out
+						user: _connectUser
+					}
 					compose: {
 						restart: "on-failure"
 					}
@@ -2340,6 +2375,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						// config search stats every directory up to `/`. A handler
 						// runs in a worker with no permissions at all (handler.ts).
 						cmd: ["run", "--frozen", "--unstable-worker-options", "--allow-net=database:5432,airlock-mesh:3500,0.0.0.0:9997", "--allow-read", "--allow-env", "--allow-sys", "main.ts"]
+						epilogue: ["RUN chown -R 1993:1993 /deno-dir"]
+						user: _denoUser
 					}
 					compose: {
 						environment: AIRLOCK_DIR: "/airlock"
@@ -2436,6 +2473,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						])
 						// An answer's pictures outgrow daprd's default 4Mi.
 						entrypoint: ["sh", "-c", "deno run \(render) --allow-write=/dapr/airlock/effects /app/airlock/render.ts /airlock/config.json /dapr/airlock/effects compose && exec /daprd --app-id airlock --dapr-listen-addresses 0.0.0.0 --resources-path /dapr/airlock --resources-path /dapr/airlock/effects --config /dapr/config.yaml --dapr-http-port 3500 --max-body-size 64Mi --log-level info"]
+						epilogue:   ["RUN mkdir -p /dapr/airlock/effects && chown -R 1993:1993 /dapr/airlock /deno-dir"]
+						user:       _denoUser
 					}
 					compose: {
 						networks: ["airlock", "airlock-out", "airlock-egress"]
@@ -2493,7 +2532,9 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 								"COPY <<'PACKAGE' /app/airlock/package.json\n\(_airlockPackage)\nPACKAGE",
 								"COPY <<'LOCK' /app/airlock/deno.lock\n\(_airlockLock)\nLOCK",
 							]
+							epilogue: ["RUN chown -R 1993:1993 /deno-dir"]
 							cmd: ["run", "--allow-net", "--allow-env", "--allow-read=/airlock/config.json", "/app/airlock/tsbifrost.ts"]
+							user: _denoUser
 						}
 						compose: {
 							environment: {
@@ -2518,6 +2559,7 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				dockerfile: {
 					from: name: bayt.lock.images.busybox
 					cmd: ["tail", "-f", "/dev/null"]
+					user: bayt.#users.nobody
 				}
 				if X.capabilities.capture && !X.surface.containerCapture {"process-compose": after: {transform: "started", conduit: "healthy"}}
 				"process-compose": {

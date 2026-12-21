@@ -166,6 +166,17 @@
         "exclude": []
       }
     ],
+    "epilogue": [
+      "RUN install -d -o 999 -g 999 -m 0700 /postgresql-data"
+    ],
+    "user": {
+      "name": "postgres",
+      "uid": 999,
+      "gid": 999,
+      "group": "postgres",
+      "chown": "999:999",
+      "user": "999:999"
+    },
     "healthcheck": {
       "test": [
         "CMD",
@@ -188,7 +199,6 @@
     "mounts": [],
     "secrets": {},
     "extra_hosts": [],
-    "epilogue": [],
     "expose": [],
     "entrypoint": null,
     "incremental": false,

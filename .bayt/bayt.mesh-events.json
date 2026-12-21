@@ -61,6 +61,14 @@
       "ref": ":mesh-image",
       "name": "libraries_mecha-mesh-image"
     },
+    "user": {
+      "name": "nonroot",
+      "gid": 65532,
+      "group": "nonroot",
+      "uid": 65532,
+      "chown": "65532:65532",
+      "user": "65532:65532"
+    },
     "healthcheck": {
       "test": [
         "CMD",

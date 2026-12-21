@@ -150,6 +150,14 @@
           "services/proxy/Caddyfile"
         ],
         "dst": "/etc/caddy/Caddyfile",
+        "chown": {
+          "name": "nobody",
+          "uid": 65534,
+          "gid": 65534,
+          "group": "nobody",
+          "chown": "65534:65534",
+          "user": "65534:65534"
+        },
         "link": true,
         "parents": false,
         "exclude": []
@@ -160,11 +168,30 @@
           ".cert[s]"
         ],
         "dst": "/certs/",
+        "chown": {
+          "name": "nobody",
+          "uid": 65534,
+          "gid": 65534,
+          "group": "nobody",
+          "chown": "65534:65534",
+          "user": "65534:65534"
+        },
         "link": true,
         "parents": false,
         "exclude": []
       }
     ],
+    "epilogue": [
+      "RUN mkdir -p /etc/caddy /data /config /srv /omnishell /certs && find /etc/caddy /data /config /srv /omnishell /certs -type d -exec chown 65534:65534 {} +"
+    ],
+    "user": {
+      "name": "nobody",
+      "uid": 65534,
+      "gid": 65534,
+      "group": "nobody",
+      "chown": "65534:65534",
+      "user": "65534:65534"
+    },
     "healthcheck": {
       "test": [
         "CMD",
@@ -204,7 +231,6 @@
     "mounts": [],
     "secrets": {},
     "extra_hosts": [],
-    "epilogue": [],
     "expose": [],
     "entrypoint": null,
     "incremental": false,

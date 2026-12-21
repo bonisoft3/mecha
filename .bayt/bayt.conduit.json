@@ -94,16 +94,35 @@
           "services/cdc/pipelines/cdc-to-dapr.yaml"
         ],
         "dst": "/conduit/cdc-to-bus.yaml.tmpl",
+        "chown": {
+          "name": "nobody",
+          "uid": 65534,
+          "gid": 65534,
+          "group": "nobody",
+          "chown": "65534:65534",
+          "user": "65534:65534"
+        },
         "link": true,
         "parents": false,
         "exclude": []
       }
+    ],
+    "epilogue": [
+      "RUN mkdir -p /conduit/pipelines && chown 65534:65534 /conduit /conduit/pipelines"
     ],
     "cmd": [
       "sh",
       "-c",
       "set -eu; mkdir -p /conduit/pipelines; envsubst < /conduit/cdc-to-bus.yaml.tmpl > /conduit/pipelines/cdc-to-bus.yaml; slot=$(sed -nE 's/.*logrepl\\.slotName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); pub=$(sed -nE 's/.*logrepl\\.publicationName:[[:space:]]*\"?([a-zA-Z0-9_]+)\"?.*/\\1/p' /conduit/pipelines/cdc-to-bus.yaml | head -n 1); if [ -n \"$slot\" ]; then [ -n \"$pub\" ] || { echo \"conduit: slot $slot has no logrepl.publicationName\" >&2; exit 1; }; state=$(printf '%s\\n' \"SELECT COALESCE((SELECT '1' FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost'), '0') || ',' || COALESCE((SELECT '1' FROM pg_publication WHERE pubname = :'pub' AND obj_description(oid, 'pg_publication') = 'slot_reset_pending'), '0');\" | psql \"$DATABASE_URL\" -XAt -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"); if [ \"$state\" != \"0,0\" ]; then echo \"conduit: slot $slot recovery needed ($state); recreating slot and signalling readers to rebuild\" >&2; i=0; until curl -fsS \"$MESH_EVENTS_URL/v1.0/healthz/outbound\" >/dev/null; do i=$((i + 1)); [ \"$i\" -lt 30 ] || { echo \"conduit: mesh-events at $MESH_EVENTS_URL not ready\" >&2; exit 1; }; sleep 1; done; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS 'slot_reset_pending';\" \"SELECT pg_drop_replication_slot(slot_name) FROM pg_replication_slots WHERE slot_name = :'slot' AND wal_status = 'lost';\" \"SELECT pg_create_logical_replication_slot(:'slot', 'pgoutput') WHERE NOT EXISTS (SELECT 1 FROM pg_replication_slots WHERE slot_name = :'slot');\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v slot=\"$slot\" -v pub=\"$pub\"; curl -fsS -H 'Content-Type: text/plain' --data '{\"__table\":\"slot_reset\"}' \"$MESH_EVENTS_URL/v1.0/publish/redis-streams/cdc-events\"; printf '%s\\n' \"COMMENT ON PUBLICATION :\\\"pub\\\" IS NULL;\" | psql \"$DATABASE_URL\" -X -v ON_ERROR_STOP=1 -v pub=\"$pub\"; fi; fi; exec /app/conduit run"
     ],
+    "user": {
+      "name": "nobody",
+      "uid": 65534,
+      "gid": 65534,
+      "group": "nobody",
+      "chown": "65534:65534",
+      "user": "65534:65534"
+    },
     "healthcheck": {
       "test": [
         "CMD",
@@ -119,7 +138,6 @@
     "mounts": [],
     "secrets": {},
     "extra_hosts": [],
-    "epilogue": [],
     "expose": [],
     "entrypoint": null,
     "incremental": false

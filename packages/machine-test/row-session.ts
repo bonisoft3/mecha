@@ -393,10 +393,10 @@ export class RowSession implements MachineSession {
 				})
 			);
 		} catch (error) {
-			if (
-				(error as { code?: string }).code !== "23514" ||
-				!(error as Error).message.startsWith("guard failed on ")
-			) throw error;
+			const code = (error as { code?: string }).code;
+			const isGuardRefusal = code === "23514" && (error as Error).message.startsWith("guard failed on ");
+			const isDomainRefusal = typeof code === "string" && /^PT4\d\d$/.test(code);
+			if (!isGuardRefusal && !isDomainRefusal) throw error;
 			return {
 				kind: "rejected",
 				reason: String(error),

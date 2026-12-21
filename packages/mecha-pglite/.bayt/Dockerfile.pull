@@ -9,5 +9,7 @@ COPY --parents .bayt/compose.pull.yaml .bayt/Dockerfile.pull .bayt/bayt.pull.jso
 ARG SOURCE_DATE_EPOCH
 ARG BAYT_CLAMP=1
 RUN if [ "${BAYT_CLAMP:-1}" != 0 ]; then mkdir -p /.bayt-clamp && find /monorepo/libraries/mecha/packages/mecha-pglite -exec getfattr -dh {} + > /.bayt-clamp/x && if [ ! -s /.bayt-clamp/x ]; then cd / && cp -a /monorepo/libraries/mecha/packages/mecha-pglite /.bayt-clamp/w && rm -rf /monorepo/libraries/mecha/packages/mecha-pglite && mv /.bayt-clamp/w /monorepo/libraries/mecha/packages/mecha-pglite; fi && rm -rf /.bayt-clamp && find /monorepo/libraries/mecha/packages/mecha-pglite -exec touch -hd @${SOURCE_DATE_EPOCH:-0} {} + && touch -hd @${SOURCE_DATE_EPOCH:-0} /monorepo /monorepo/libraries /monorepo/libraries/mecha /monorepo/libraries/mecha/packages; fi
+USER 65534:65534
 FROM scratch AS pull_bayt
 COPY --from=pull_bayt_ctxs /monorepo /monorepo
+USER 65534:65534

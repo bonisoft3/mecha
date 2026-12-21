@@ -65,6 +65,14 @@
     "from": {
       "name": "postgrest/postgrest:v16.4@sha256:d155c6718ed9a9f990d159a2ab7c0a3f16944dbb6d0a0344557421042acfe0df"
     },
+    "user": {
+      "name": "postgrest",
+      "gid": 1000,
+      "group": "postgrest",
+      "uid": 1000,
+      "chown": "1000:1000",
+      "user": "1000:1000"
+    },
     "healthcheck": {
       "test": [
         "CMD",

@@ -1,5 +1,6 @@
 import { machineInputs } from "./app-inputs.ts";
 import { coverRow } from "./app-row.ts";
+import { RowSession, rowClockSql } from "./row-session.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
@@ -8,7 +9,10 @@ import { reachedPrefix } from "./guard-battery.ts";
 import { resolveNativeZ3 } from "./solver-execution-planner.ts";
 import { integerBoundaries } from "./integer-boundaries.ts";
 import type { MachineSession, Reducer, TestCase } from "./cases.ts";
-import { checkReplayEvidence, coverageSql, parseCheckSqlCliArgs, runCheckSqlCli } from "./check-sql.ts";
+import { checkReplayEvidence, checkSqlApp, coverageSql, parseCheckSqlCliArgs, runCheckSqlCli, uncoveredGaps } from "./check-sql.ts";
+import { pin as pglitePin } from "../mecha-pglite/fetch.ts";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
 
 Deno.test("coverage builds pgroll columns with their defaults, nullability and checks", async () => {
 	const db = await ForkableDatabase.create();
@@ -256,6 +260,137 @@ Deno.test("pinned rows restore each recorded clock before comparing the root", a
 	}
 });
 
+Deno.test("uncoveredGaps filters default-budget checks to reached supported invoke arrows", () => {
+	const makeCase = (phase: string, accepted: string[] = []): TestCase => ({
+		version: 1,
+		machine: "NoticeMachine",
+		code: "v1",
+		initial: { phase, state: {}, timers: [] },
+		steps: accepted.map((next) => ({
+			stimulus: { kind: "event", event: "advance", payload: {} },
+			outcome: { kind: "accepted", trace: [], observation: { phase: next, state: {}, timers: [] } },
+		})),
+	});
+	const result = {
+		gaps: [
+			'["pending","invoke:done",0]',
+			'["pending","invoke:error",0]',
+			'["unreached","invoke:done",0]',
+			'["branched","invoke:done",0]',
+			'["pending","retry",0]',
+		],
+		unsupported: ['["branched","invoke:done",0]'],
+		roots: [{ coverage: { cases: [makeCase("pending", ["branched"])] } }],
+	};
+	assertEquals(uncoveredGaps(result, false), [
+		'["pending","invoke:done",0]',
+		'["pending","invoke:error",0]',
+	]);
+	assertEquals(uncoveredGaps(result, true), result.gaps);
+	assertEquals(
+		uncoveredGaps({ ...result, unsupported: ["automatic arrows require separate delivery"] }, false),
+		[],
+	);
+	assertEquals(
+		uncoveredGaps({ gaps: ['["idle","go",0]'], roots: [{ coverage: { cases: [makeCase("idle")] } }] }, false),
+		[],
+	);
+});
+
+Deno.test("checkSqlApp tours invoke:done and invoke:error under default fuel when rows are seeded", async () => {
+	const tmp = await Deno.makeTempDir({ prefix: "check-sql-invoke-" });
+	try {
+		const digest = (await pglitePin()).split("@sha256:")[1];
+		const distDir = fileURLToPath(new URL("../mecha-pglite/dist", import.meta.url));
+		await Deno.mkdir(join(tmp, ".pronto/development"), { recursive: true });
+		await Deno.symlink(distDir, join(tmp, `.pronto/development/mecha-pglite-${digest.slice(0, 16)}`));
+		await Deno.mkdir(join(tmp, ".pronto/shell"), { recursive: true });
+		await Deno.mkdir(join(tmp, ".pronto/database/migrations"), { recursive: true });
+		await Deno.mkdir(join(tmp, ".pronto/airlock"), { recursive: true });
+		await Deno.mkdir(join(tmp, "tests"), { recursive: true });
+
+		await Deno.writeTextFile(join(tmp, ".pronto/cluster.json"), JSON.stringify({}));
+		await Deno.writeTextFile(join(tmp, ".pronto/shell/index.json"), JSON.stringify({
+			migrations: [".pronto/database/migrations/010_app.sql"],
+		}));
+		const effect = {
+			table: "notice",
+			field: "status",
+			state: "pending",
+			onDone: "sent",
+			onError: "failed",
+			row: ["id"],
+			key: ["id"],
+			idempotent: true,
+			attempts: 3,
+			handler: "effects/send-notice.js",
+		};
+		await Deno.writeTextFile(join(tmp, ".pronto/airlock/effects.json"), JSON.stringify({
+			effects: { "send-notice": effect },
+		}));
+		await Deno.writeTextFile(join(tmp, ".pronto/check-inputs.json"), JSON.stringify({
+			version: 1,
+			reducers: {},
+			effects: { "send-notice": effect },
+			entities: {
+				notice: {
+					table: "notice",
+					durability: "server",
+					fields: [
+						{ name: "id", type: "text", pk: true },
+						{ name: "status", type: "text", required: true },
+					],
+				},
+			},
+			machines: {
+				NoticeMachine: {
+					name: "NoticeMachine",
+					entity: "notice",
+					field: "status",
+					initial: "pending",
+					states: {
+						pending: { invoke: { src: "send-notice", onDone: "sent", onError: "failed" } },
+						sent: { type: "final" },
+						failed: { type: "final" },
+					},
+				},
+			},
+		}));
+		await Deno.writeTextFile(join(tmp, ".pronto/database/migrations/010_app.sql"), `
+			CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT clock_timestamp() $$;
+			CREATE TABLE notice (id text PRIMARY KEY, status text NOT NULL);
+			CREATE OR REPLACE FUNCTION notice_status_machine() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				RETURN NEW;
+			END;
+			$$;
+			CREATE TRIGGER trg_notice_status_machine BEFORE UPDATE ON notice
+				FOR EACH ROW EXECUTE FUNCTION notice_status_machine();
+		`);
+		await Deno.writeTextFile(join(tmp, "tests/mecha-seed.sql"), `
+			INSERT INTO notice (id, status) VALUES ('n1', 'pending');
+			INSERT INTO airlock.external_effect_ledger (key, effect, row, input)
+			VALUES ('send-notice:n1', 'send-notice', '{"id":"n1"}'::jsonb, '{}'::jsonb);
+		`);
+
+		const root = fileURLToPath(new URL("../../../../", import.meta.url));
+		const report = await checkSqlApp(
+			tmp,
+			join(root, "plugins/pronto"),
+			join(root, "plugins/omnishell"),
+			{},
+			{ offline: true, seed: "invoke-default" },
+		);
+		const notice = report.rowReports.find((r) => r.machine === "NoticeMachine");
+		assertEquals(notice?.errors, []);
+		assertEquals(notice?.gaps, []);
+		assertEquals(notice?.covered, ['["pending","invoke:done",0]', '["pending","invoke:error",0]']);
+		assertEquals(notice ? uncoveredGaps(notice, false) : ["missing"], []);
+	} finally {
+		await Deno.remove(tmp, { recursive: true });
+	}
+});
+
 Deno.test("parseCheckSqlCliArgs validates --reducer-report and --replay combinations", () => {
 	assertEquals(
 		parseCheckSqlCliArgs(["app", "pronto", "omnishell", "out.json", "--offline", "--reducer-report", "cov.json"]),
@@ -317,6 +452,63 @@ Deno.test("check-sql CLI fails loudly when --replay or --reducer-report is missi
 		);
 	} finally {
 		await Deno.remove(dir, { recursive: true });
+	}
+});
+
+Deno.test("RowSession treats PostgREST PT4xx trigger refusals as rejected and rethrows PT5xx", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use((d) =>
+			d.exec(`
+				CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$;
+				${rowClockSql(0)}
+				CREATE TABLE orders (id text PRIMARY KEY, status text NOT NULL);
+				INSERT INTO orders (id, status) VALUES ('o1', 'quoted');
+				CREATE FUNCTION orders_status_machine() RETURNS trigger LANGUAGE plpgsql AS $$
+				BEGIN
+					IF NEW.status = 'opening' THEN
+						RAISE EXCEPTION 'an order opens with its delivery' USING ERRCODE = 'PT400';
+					ELSIF NEW.status = 'broken' THEN
+						RAISE EXCEPTION 'internal fault' USING ERRCODE = 'PT500';
+					END IF;
+					RETURN NEW;
+				END $$;
+				CREATE TRIGGER trg_orders_status_machine BEFORE UPDATE ON orders
+					FOR EACH ROW EXECUTE FUNCTION orders_status_machine();
+			`)
+		);
+		const spec: Reducer = {
+			name: "OrderMachine",
+			fuel: 1,
+			initial: "quoted",
+			state: { type: "object", fields: {} },
+			states: {
+				quoted: {
+					final: false,
+					on: {
+						open: [{ target: "opening" }],
+						fail: [{ target: "broken" }],
+					},
+				},
+				opening: { final: true, on: {} },
+				broken: { final: true, on: {} },
+			},
+			events: {
+				open: { tier: "mecha", payload: { type: "object", fields: { candidate: { type: "integer", min: 0, max: 0 } } } },
+				fail: { tier: "mecha", payload: { type: "object", fields: { candidate: { type: "integer", min: 0, max: 0 } } } },
+			},
+		};
+		const session = new RowSession(db, spec, "orders", "status", { id: "o1" }, "postgres");
+		const rejected = await session.step({ kind: "event", event: "open", payload: { candidate: 0 } });
+		assertEquals(rejected.kind, "rejected");
+		assertEquals(rejected.observation.phase, "quoted");
+		await assertRejects(
+			() => session.step({ kind: "event", event: "fail", payload: { candidate: 0 } }),
+			Error,
+			"internal fault",
+		);
+	} finally {
+		await db.close();
 	}
 });
 

@@ -1328,3 +1328,115 @@ Deno.test("benchmark.nu reads PascalCase compose State and refuses non-positive 
     await Deno.remove(work, { recursive: true });
   }
 });
+
+Deno.test("generated runtime Dockerfiles end every stage with a non-root USER", async () => {
+  const tmp = await Deno.makeTempFile({ dir: MECHA, prefix: ".user-check-", suffix: ".cue" });
+  try {
+    await Deno.writeTextFile(
+      tmp,
+      `package testcheck
+import (
+	cluster "github.com/bonisoft3/mecha:cluster"
+	bayt "github.com/bonisoft3/bayt/core:bayt"
+)
+_c: cluster.#Cluster & {
+	meta: {
+		app: "u"
+		config: "config.json"
+		airlock: ".pronto/airlock/effects.json"
+		caddyfile: ".pronto/docker/Caddyfile"
+		conduitTemplate: ".pronto/docker/conduit.yaml"
+		rill: ".pronto/rill"
+		door: {port: 8443, scheme: "https", env: "PORT", host: 8443}
+		bounds: {authStatementMs: 5000, tickerCallMs: 35000}
+		images: {for s in ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "lake"] {(s): {name: s}}}
+	}
+	state: {
+		migrations: ["001_init.sql"]
+		pgroll: "01_step": operations: []
+		pipelines: [{name: "p", file: "p.yaml", group: "g"}]
+		schedules: ["tick"]
+		timers: ["t"]
+		timerCheck: "SELECT 1;"
+		computations: [{name: "c", file: "c.js", risingwave: "r.json", to: ["sink"], wasm: []}]
+		duckstreamEngine: "risingwave"
+		events: {vrl: ". = parse_json!(.message)"}
+		effects: [{name: "ask", ai: "text", tier: "cheap", handler: "effects/ask.js"}]
+	}
+	capabilities: {auth: true, blobs: true}
+}
+_rt: cluster.#Runtime & {project: "u", cluster: _c}
+_proj: bayt.#project & {
+	dir: "."
+	name: "u"
+	targets: {for k, t in _rt.targets {(k): t}}
+}
+dockerfiles: (bayt.#dockerComposeGen & {project: _proj, depManifests: {}}).dockerfiles
+`,
+    );
+    const out = await new Deno.Command("cue", {
+      args: ["export", tmp, "-e", "dockerfiles"],
+      cwd: MECHA,
+      stdout: "piped",
+      stderr: "piped",
+    }).output();
+    const decode = (b: Uint8Array) => new TextDecoder().decode(b);
+    assert.equal(out.success, true, decode(out.stderr));
+    const dockerfiles = JSON.parse(decode(out.stdout)) as Record<string, string>;
+    const numericTargets = [
+      "airlock", "airlock-mesh", "tsbifrost", "auth", "crud", "caddy",
+      "database", "migrate", "timer-check", "electric", "mesh-events",
+      "conduit", "imgproxy", "transform", "vector", "ticker", "clock", "launch",
+    ];
+    for (const target of numericTargets) {
+      const df = dockerfiles[target];
+      assert.ok(df, `missing generated Dockerfile for ${target}`);
+      const stages = df.split(/^FROM /m).slice(1);
+      assert.ok(stages.length >= 1, `${target} has no FROM stage`);
+      for (const stage of stages) {
+        const header = stage.split("\n", 1)[0];
+        const users = [...stage.matchAll(/^USER\s+(\S+)/gm)].map((m) => m[1]);
+        assert.ok(users.length > 0, `${target} stage "${header}" has no USER directive`);
+        const last = users.at(-1)!;
+        assert.match(last, /^\d+:\d+$/, `${target} stage "${header}" should end with numeric UID:GID (${last})`);
+        assert.notEqual(last, "0:0", `${target} stage "${header}" ends as root (${last})`);
+      }
+    }
+
+    const rillDf = dockerfiles["rill"];
+    assert.ok(rillDf, "missing generated Dockerfile for rill");
+    for (const stage of rillDf.split(/^FROM /m).slice(1)) {
+      const header = stage.split("\n", 1)[0];
+      const users = [...stage.matchAll(/^USER\s+(\S+)/gm)].map((m) => m[1]);
+      assert.ok(users.length > 0, `rill stage "${header}" has no USER directive`);
+      const last = users.at(-1)!;
+      assert.ok(last !== "root" && last !== "0" && last !== "0:0", `rill stage "${header}" ends as root (${last})`);
+    }
+
+    assert.match(
+      dockerfiles["caddy"],
+      /^COPY .*--chown=65534:65534/m,
+      "caddy should emit COPY --chown=65534:65534",
+    );
+
+    for (const target of ["lake", "compute", "risingwave", "redis", "rclone-s3"]) {
+      const df = dockerfiles[target];
+      assert.ok(df, `missing generated Dockerfile for ${target}`);
+      const stages = df.split(/^FROM /m).slice(1);
+      assert.ok(stages.length >= 1, `${target} has no FROM stage`);
+      const primaryUsers = [...stages[0].matchAll(/^USER\s+(\S+)/gm)].map((m) => m[1]);
+      assert.deepEqual(
+        primaryUsers,
+        [],
+        `${target} primary stage should omit USER so retained volumes remain writable (${primaryUsers.join(", ")})`,
+      );
+      for (const stage of stages.slice(1)) {
+        const header = stage.split("\n", 1)[0];
+        const users = [...stage.matchAll(/^USER\s+(\S+)/gm)].map((m) => m[1]);
+        assert.equal(users.at(-1), "65534:65534", `${target} synthetic stage "${header}" should end with USER 65534:65534`);
+      }
+    }
+  } finally {
+    await Deno.remove(tmp).catch(() => {});
+  }
+});

@@ -54,6 +54,14 @@
     "epilogue": [
       "COPY <<'PGROLL' /pgroll/01_hello_mood.json\n{\"operations\":[{\"add_column\":{\"table\":\"Hello\",\"column\":{\"name\":\"mood\",\"type\":\"text\",\"nullable\":true}}}]}\nPGROLL"
     ],
+    "user": {
+      "name": "postgres",
+      "uid": 999,
+      "gid": 999,
+      "group": "postgres",
+      "chown": "999:999",
+      "user": "999:999"
+    },
     "add": [],
     "mounts": [],
     "secrets": {},

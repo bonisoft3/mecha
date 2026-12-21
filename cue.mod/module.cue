@@ -20,7 +20,7 @@ source: {
 // this version falls behind.
 deps: {
 	"github.com/bonisoft3/bayt@v0": {
-		v:       "v0.87.0"
+		v:       "v0.88.0"
 		default: true
 	}
 }

@@ -650,6 +650,27 @@ export function canonicalEqual(left: unknown, right: unknown): boolean {
 	return JSON.stringify(canonicalValue(left)) === JSON.stringify(canonicalValue(right));
 }
 
+/** Where two observations first part, by path, with both values: what a
+ * refused replay names, so the field that moved is read off the error. */
+export function firstDifference(recorded: unknown, replayed: unknown, path = "$"): string | undefined {
+	const container = (v: unknown) => v !== null && typeof v === "object";
+	if (!container(recorded) || !container(replayed) || Array.isArray(recorded) !== Array.isArray(replayed)) {
+		return JSON.stringify(canonicalValue(recorded)) === JSON.stringify(canonicalValue(replayed))
+			? undefined
+			: `${path}: recorded ${JSON.stringify(recorded)}, replayed ${JSON.stringify(replayed)}`;
+	}
+	const list = Array.isArray(recorded);
+	const a = recorded as Record<string, unknown>, b = replayed as Record<string, unknown>;
+	const keys = list
+		? Array.from({ length: Math.max((recorded as unknown[]).length, (replayed as unknown[]).length) }, (_, i) => String(i))
+		: [...new Set([...Object.keys(a), ...Object.keys(b)])].sort();
+	for (const key of keys) {
+		const found = firstDifference(a[key], b[key], list ? `${path}[${key}]` : `${path}.${key}`);
+		if (found) return found;
+	}
+	return undefined;
+}
+
 export async function replay(
 	test: TestCase,
 	session: Pick<MachineSession, "observe" | "step">,
@@ -660,8 +681,9 @@ export async function replay(
 		test.version !== 1 || test.machine !== identity.machine ||
 		test.code !== identity.code
 	) throw new Error("replay code identity differs");
-	if (!canonicalEqual(await session.observe(), test.initial)) {
-		throw new Error("replay initial observation differs");
+	const initial = await session.observe();
+	if (!canonicalEqual(initial, test.initial)) {
+		throw new Error(`replay initial observation differs at ${firstDifference(test.initial, initial)}`);
 	}
 	for (const [index, step] of test.steps.entries()) {
 		const observed = await session.step(step.stimulus);
@@ -670,7 +692,7 @@ export async function replay(
 		}
 		if (!canonicalEqual(observed, step.outcome)) {
 			throw new Error(
-				`replay diverged at step ${index}: ${JSON.stringify(observed)}`,
+				`replay diverged at step ${index} at ${firstDifference(step.outcome, observed)}: ${JSON.stringify(observed)}`,
 			);
 		}
 		executed?.push({ stimulus: step.stimulus, outcome: observed });
@@ -1075,8 +1097,9 @@ export async function runCorpusCase(
 	if (testCase.version !== 1) throw new Error(`unsupported corpus version ${testCase.version}`);
 	const session = await forkEphemeral(root);
 	try {
-		if (!canonicalEqual(await session.observe(), testCase.initial)) {
-			throw new Error("corpus initial observation differs");
+		const initial = await session.observe();
+		if (!canonicalEqual(initial, testCase.initial)) {
+			throw new Error(`corpus initial observation differs at ${firstDifference(testCase.initial, initial)}`);
 		}
 		for (const [index, step] of testCase.steps.entries()) {
 			const outcome = await session.step(step.stimulus);

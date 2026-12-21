@@ -127,7 +127,21 @@ export function rowClockSql(now?: number): string {
 	});
     CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS
       'SELECT to_timestamp(now/1000.0) FROM machine_test.clock';
-    REVOKE ALL ON FUNCTION public.machine_clock() FROM PUBLIC;`;
+    REVOKE ALL ON FUNCTION public.machine_clock() FROM PUBLIC;
+    ${rowMintSql()}`;
+}
+
+/** machine_uuid() as a counter the database carries, so a fork mints what its
+ * parent would next, and a branch forked from a generated root never re-mints
+ * the root's own ids. */
+export function rowMintSql(): string {
+	return `CREATE SCHEMA IF NOT EXISTS machine_test;
+    CREATE TABLE IF NOT EXISTS machine_test.minted(n bigint NOT NULL);
+    INSERT INTO machine_test.minted SELECT 0 WHERE NOT EXISTS (SELECT FROM machine_test.minted);
+    CREATE OR REPLACE FUNCTION public.machine_uuid() RETURNS uuid LANGUAGE sql VOLATILE SECURITY DEFINER
+      SET search_path = pg_catalog AS
+      'UPDATE machine_test.minted SET n = n + 1 RETURNING md5(''machine_uuid:'' || n)::uuid';
+    REVOKE ALL ON FUNCTION public.machine_uuid() FROM PUBLIC;`;
 }
 
 // Legacy row charts accept a target column write. An observed target can

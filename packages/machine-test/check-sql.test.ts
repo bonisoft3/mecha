@@ -3,6 +3,7 @@ import { coverRow } from "./app-row.ts";
 import { RowSession, rowClockSql } from "./row-session.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
+import { rowClockSql } from "./row-session.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.11";
 import { reachedPrefix } from "./guard-battery.ts";
@@ -533,5 +534,34 @@ Deno.test("legacy machine inputs retain cases and code without a Pronto director
 		await assertRejects(() => machineInputs(app), Error, "--pronto");
 	} finally {
 		await Deno.remove(app, { recursive: true });
+	}
+});
+
+// Regression: a step's rows took gen_random_uuid() and now(), so the native
+// replay of a PGlite recording diverged on every row a step inserted. Each
+// root branch mints from machine_uuid() and reads machine_clock() from zero.
+Deno.test("each root branch mints the same ids and reads the same time", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`CREATE FUNCTION machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT transaction_timestamp()';
+			CREATE FUNCTION machine_uuid() RETURNS uuid LANGUAGE sql VOLATILE AS 'SELECT gen_random_uuid()';
+			CREATE TABLE notice(id uuid PRIMARY KEY DEFAULT machine_uuid(), at timestamptz NOT NULL DEFAULT machine_clock(), n integer)`));
+		const minted = async () => {
+			const branch = await db.fork();
+			try {
+				await branch.use(d => d.exec(rowClockSql(1000)));
+				await branch.use(d => d.exec("INSERT INTO notice(n) VALUES (1), (2)"));
+				return (await branch.use(d => d.query<{ id: string; at: Date }>("SELECT id, at FROM notice ORDER BY n"))).rows
+					.map(r => [r.id, new Date(r.at).toISOString()]);
+			} finally {
+				await branch.close();
+			}
+		};
+		const recorded = await minted();
+		assertEquals(await minted(), recorded);
+		assertEquals(new Set(recorded.map(([id]) => id)).size, 2);
+		assertEquals(recorded.map(([, at]) => at), ["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:01.000Z"]);
+	} finally {
+		await db.close();
 	}
 });

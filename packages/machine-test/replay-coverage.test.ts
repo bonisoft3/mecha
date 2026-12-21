@@ -4,6 +4,7 @@ import { coverSqlReducer } from "./app-sql.ts";
 import {
 	type Coverage,
 	coverFromCases,
+	firstDifference,
 	type Reducer,
 	replayCoverage,
 	selectReplayCases,
@@ -121,7 +122,7 @@ Deno.test("replayCoverage records step divergence instead of passing silently", 
 		assertEquals(report.failures.length, 1);
 		assertEquals(report.failures[0].trace.length, 0);
 		assertEquals(report.failures[0].stimulus, { kind: "event", event: "go", payload: {} });
-		assertEquals(report.failures[0].error.includes("replay diverged at step 0"), true);
+		assertEquals(report.failures[0].error.includes("replay diverged at step 0 at $."), true);
 	} finally {
 		await badRoot.close();
 	}
@@ -666,4 +667,15 @@ Deno.test("coverSqlReducer reuses a matching seedReport without calling execute 
 	} finally {
 		await db.close();
 	}
+});
+
+Deno.test("a refused replay names the first field that moved", () => {
+	const recorded = { rows: { notification: [{ id: "a", created_at: "2026-12-20T20:01:07" }] }, phase: "done" };
+	const replayed = { phase: "done", rows: { notification: [{ created_at: "2026-12-20T20:18:49", id: "a" }] } };
+	assertEquals(
+		firstDifference(recorded, replayed),
+		'$.rows.notification[0].created_at: recorded "2026-12-20T20:01:07", replayed "2026-12-20T20:18:49"',
+	);
+	assertEquals(firstDifference(recorded, structuredClone(recorded)), undefined);
+	assertEquals(firstDifference({ a: [1] }, { a: [1, 2] }), "$.a[1]: recorded undefined, replayed 2");
 });

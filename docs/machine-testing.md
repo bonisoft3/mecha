@@ -239,6 +239,9 @@ SQL execution uses UTC for reproducible timestamp observations. It does not
 virtualize native PostgreSQL, network services, browser scheduling, or another
 process's clock. A held `machine_clock()` and explicit timer delivery order only
 the machine work that the host controls; they are not a global virtual clock.
+Each root branch also restarts `machine_uuid()` at the same counter, so ids a
+step mints through it match on replay; `gen_random_uuid()` and `now()` in a
+step's rows never do, and a refused replay names the first path that differs.
 
 Roots come from seeded instances or the real initializer, never a fabricated
 later state. `tests/mecha-roots.json` may supply bounded payloads, seats, and

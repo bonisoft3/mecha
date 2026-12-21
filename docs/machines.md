@@ -266,7 +266,9 @@ State machine triggers execute under the database user's transaction context:
 - **Clock references**: a machine reads time through `machine_clock()`, the
   transaction's time, which a test database replaces to move time. A guard or
   an expression calling `now()`, `CURRENT_TIMESTAMP` or `clock_timestamp()` is
-  refused by `pronto check replay`.
+  refused by `pronto check replay`. Ids it mints come from `machine_uuid()`,
+  which a test database replaces with a per-branch counter so a replay
+  inserts the ids its recording did.
 
 ## Rejected
 

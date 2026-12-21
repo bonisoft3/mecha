@@ -1,6 +1,7 @@
 import { planFrontier } from "./app-plan.ts";
 import {
 	canonicalEqual,
+	firstDifference,
 	type MachineSession,
 	type Observation,
 	type Outcome,
@@ -98,8 +99,9 @@ export async function runBoundaryPairs<C extends PairCandidate>(
 				if (cases.length && (!canonicalEqual(cases[0].initial, initial) || cases[0].code !== identity)) {
 					throw Error(`${id}: pair starts from different roots`);
 				}
-				if (stored && (!canonicalEqual(stored.initial, initial) || stored.code !== identity)) {
-					throw Error(`${id}: replay root differs`);
+				if (stored && stored.code !== identity) throw Error(`${id}: replay root's code differs`);
+				if (stored && !canonicalEqual(stored.initial, initial)) {
+					throw Error(`${id}: replay root differs at ${firstDifference(stored.initial, initial)}`);
 				}
 				const test: TestCase = { version: 1, machine, code: identity, initial, steps: [] };
 				let reached = initial;

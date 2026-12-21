@@ -18,6 +18,7 @@ import {
 import type { TestDatabase } from "./database.ts";
 import {
 	rowClockSql,
+	rowMintSql,
 	rowGraph,
 	type RowMachine,
 	RowSession,
@@ -126,7 +127,7 @@ export async function coverRow(
 			const isolated = await base.fork();
 			try {
 				try {
-					await isolated.use(db => db.exec("CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$"));
+					await isolated.use(db => db.exec("CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$;" + rowMintSql()));
 					await isolated.use(db => ensureRow(db, entities, entity, replay?.generatedRoot ?? seed ?? "root", [], { [machine.field]: machine.initial }));
 				} catch (error) {
 					result.errors.push(`generating ${entity.table}: ${String(error)}`);

@@ -3,6 +3,8 @@
 // whole, and the read policy reads them before any per-row reach. The gate
 // serves the key's shape only while that rule still admits it, asked again on
 // every poll, so a revoked admission ends the stream at its next renewal.
+// The function's comment names its one table and column: the name alone is
+// shared by every split of it at a `_whole_`.
 import type postgres from "postgres";
 
 const NAME = /^[a-z_][a-z0-9_]*$/;
@@ -26,12 +28,17 @@ export function wholeWhere(whole: Whole): string {
   return `"${whole.column}" = '${whole.value.replaceAll("'", "''")}'`;
 }
 
+/** The comment binding a whole's function to its table and column. */
+function wholeBinding(table: string, column: string): string {
+  return `public.${table}.${column}`;
+}
+
 /** Whether the app's rule admits the subject to the key, asked as the subject:
  * false where the table states no whole by that column. */
 export async function admitsWhole(sql: postgres.Sql, table: string, whole: Whole, sub: string): Promise<boolean> {
   if (!NAME.test(table)) return false;
   const fn = `public.${table}_whole_${whole.column}`;
-  const [stated] = await sql`SELECT to_regprocedure(${fn + "()"}) IS NOT NULL AS stated`;
+  const [stated] = await sql`SELECT obj_description(to_regprocedure(${fn + "()"}), 'pg_proc') IS NOT DISTINCT FROM ${wholeBinding(table, whole.column)} AS stated`;
   if (!stated.stated) return false;
   return await sql.begin(async (tx) => {
     await tx`SELECT set_config('request.jwt.claims', ${JSON.stringify({ sub, role: "app_user" })}, true)`;

@@ -125,7 +125,8 @@ export function rowClockSql(now?: number): string {
     INSERT INTO machine_test.clock VALUES (${
 		now ?? "floor(extract(epoch FROM public.machine_clock()) * 1000)::bigint"
 	});
-    CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS
+    CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE SECURITY DEFINER
+      SET search_path = pg_catalog AS
       'SELECT to_timestamp(now/1000.0) FROM machine_test.clock';
     REVOKE ALL ON FUNCTION public.machine_clock() FROM PUBLIC;
     ${rowMintSql()}`;

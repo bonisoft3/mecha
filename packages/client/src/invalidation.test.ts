@@ -242,6 +242,43 @@ describe("dependency invalidation", () => {
     } finally { vi.useRealTimers() }
   })
 
+  it("stops an idle stream when its client is disposed", async () => {
+    const server = protocol()
+    const c = client(server, { shapeIdleMs: 60_000 })
+    const stop = c.subscribeInvalidation("tasks", vi.fn())
+    await pending(server)
+    stop()
+    expect(server.waiting).toHaveLength(1)
+    c.dispose()
+    expect(server.waiting).toHaveLength(0)
+  })
+
+  // Regression: the account was checked only before the token was asked for,
+  // so a switch while it was pending threw out of an idle stream nobody held.
+  it("retires an idle stream whose account changed while its token was pending", async () => {
+    const server = protocol()
+    let account = "alice"
+    let release!: () => void
+    const held = new Promise<void>((resolve) => { release = resolve })
+    const fetcher: typeof fetch = async (input, init) => {
+      if (String(input).endsWith("/auth/shape")) await held
+      return server.fetcher(input, init)
+    }
+    const c = createMechaClient({
+      shapeIdleMs: 60_000, tables: [{ id: "tasks", table: "task" }], electricUrl: server.url,
+      authUrl: "http://fake/auth", fetcher, token: () => account, subject: () => account,
+    })
+    const stop = c.subscribeInvalidation("tasks", vi.fn())
+    await vi.waitFor(() => expect(server.mints).toHaveLength(0))
+    stop()
+    account = "bob"
+    release()
+    await vi.waitFor(() => expect(server.mints).toHaveLength(1))
+    await new Promise((resolve) => setTimeout(resolve, 50))
+    expect(server.requests).toHaveLength(0)
+    expect(server.waiting).toHaveLength(0)
+  })
+
   it("moves its epoch with every report and stop, and has none until caught up", async () => {
     const server = protocol()
     server.holdInitial()

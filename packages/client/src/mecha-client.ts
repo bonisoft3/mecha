@@ -114,9 +114,15 @@ export interface CollectionCheckpoint {
 
 export interface MechaClientConfig {
   tables: MechaTable[]
-  /** Public collections last acquired by this release, for a disconnected boot. */
+  /**
+   * Collections last acquired by this release, for a disconnected boot: the
+   * public ones, and while `checkpointPrivate()` answers true as a collection
+   * starts syncing, the subject's own as well, which the caller keeps under
+   * that subject.
+   */
   publicCheckpoint?: Record<string, CollectionCheckpoint>
   onPublicChange?: () => void
+  checkpointPrivate?: () => boolean
   /** Owns standalone shape collections; grant-family members retain their scoped lifecycle. */
   createShapeCollection?: typeof createCollection
   /**
@@ -686,8 +692,8 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const epoch = ++syncEpoch
       const controller = new AbortController()
       shapeOptions.fetchClient = (input, init) => fetchShape(input, init, controller.signal)
-      const publicShape = t.checkpoint && t.access?.scope === "public"
-      const checkpointing = publicShape && config.onPublicChange
+      const checkpointed = t.checkpoint && (t.access?.scope === "public" || config.checkpointPrivate?.() === true)
+      const checkpointing = checkpointed && config.onPublicChange
       const sink = idempotentSink(checkpointing ? {
         ...params,
         markReady() {
@@ -701,7 +707,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           return applied
         },
       } : params, getKey)
-      if (publicShape) {
+      if (checkpointed) {
         const saved = config.publicCheckpoint?.[t.id]
         if (config.publicCheckpoint) {
           if (!saved && !onDemand) throw new Error(`offline checkpoint has no rows for ${t.id}`)
@@ -1363,15 +1369,18 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         }
       } else {
         const controller = new AbortController()
-        const scoped = (value: () => Promise<string>) => async () => {
-          // An idle stream outliving its account stops instead of asking as it.
+        // An idle stream outliving its account stops instead of asking as it.
+        const inScope = () => {
           if (active.listeners.size === 0 && identity() !== subject) {
             retire(tableId, active)
             throw new DOMException("retired with its account", "AbortError")
           }
           checkScope()
+        }
+        const scoped = (value: () => Promise<string>) => async () => {
+          inScope()
           const result = await value()
-          checkScope()
+          inScope()
           return result
         }
         const stream = new ShapeStream({
@@ -1475,6 +1484,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     adoptProvisionalSubject,
     dispose() {
       disposed = true
+      for (const [tableId, state] of invalidations) retire(tableId, state)
       ;(executor as any).executor?.clear?.()
       executor.dispose()
     },

@@ -3,7 +3,6 @@ import { coverRow } from "./app-row.ts";
 import { RowSession, rowClockSql } from "./row-session.ts";
 import { ensureRow } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
-import { rowClockSql } from "./row-session.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.11";
 import { reachedPrefix } from "./guard-battery.ts";
@@ -561,6 +560,37 @@ Deno.test("each root branch mints the same ids and reads the same time", async (
 		assertEquals(await minted(), recorded);
 		assertEquals(new Set(recorded.map(([id]) => id)).size, 2);
 		assertEquals(recorded.map(([, at]) => at), ["1970-01-01T00:00:01.000Z", "1970-01-01T00:00:01.000Z"]);
+	} finally {
+		await db.close();
+	}
+});
+
+// Regression: the held clock read its table as the caller, so a default that
+// reads machine_clock() refused an insert under any role but the owner, which
+// production's grant admits.
+Deno.test("a held clock answers a default under the roles that insert", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`CREATE ROLE app_user;
+			CREATE FUNCTION machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS 'SELECT transaction_timestamp()';
+			CREATE FUNCTION machine_uuid() RETURNS uuid LANGUAGE sql VOLATILE AS 'SELECT gen_random_uuid()';
+			REVOKE ALL ON FUNCTION machine_clock(), machine_uuid() FROM PUBLIC;
+			GRANT EXECUTE ON FUNCTION machine_clock(), machine_uuid() TO app_user;
+			CREATE TABLE notice(id uuid PRIMARY KEY DEFAULT machine_uuid(), at timestamptz NOT NULL DEFAULT machine_clock(), n integer);
+			GRANT SELECT, INSERT ON notice TO app_user`));
+		const branch = await db.fork();
+		try {
+			await branch.use(d => d.exec(rowClockSql(1000)));
+			const at = await branch.use(async d => {
+				await d.exec("SET ROLE app_user; INSERT INTO notice(n) VALUES (1)");
+				const rows = (await d.query<{ at: Date }>("SELECT at FROM notice")).rows;
+				await d.exec("RESET ROLE");
+				return rows.map(r => new Date(r.at).toISOString());
+			});
+			assertEquals(at, ["1970-01-01T00:00:01.000Z"]);
+		} finally {
+			await branch.close();
+		}
 	} finally {
 		await db.close();
 	}

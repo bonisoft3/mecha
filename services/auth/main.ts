@@ -4,6 +4,7 @@
 // nothing). app_user is a program entity created by database migrations; this
 // service self-migrates its own tables in mecha_auth (schema.ts).
 import postgres from "postgres";
+import { admitsWhole, requestedWhole, wholeWhere } from "./whole.ts";
 import {
   type AdminPolicy,
   type AuthDb,
@@ -350,6 +351,23 @@ async function shapeToken(req: Request, account?: AccountGate): Promise<Response
   // A shape is asked for by its table alone: an older page's request for one
   // row of it is refused, not answered with the table.
   if (body.key !== undefined) return jsonError(400, "a shape is named by its table");
+  // A whole is its own authority: the app's rule admits the key, or nothing is served.
+  const whole = requestedWhole(body);
+  if (whole === null) return jsonError(400, "a whole is one column and one value");
+  if (whole !== undefined) {
+    if (!(await admitsWhole(sql, body.table, whole, sub))) return jsonError(403, "whole not admitted");
+    const where = wholeWhere(whole);
+    const token = await signJwt({
+      typ: "shape",
+      table: body.table,
+      where,
+      whole,
+      sub,
+      ...(account ? { session: subject.claims } : {}),
+      exp: Math.min(Number(subject.claims.exp), Math.floor(Date.now() / 1000) + SHAPE_TOKEN_TTL_S),
+    });
+    return json(200, { token, table: body.table, where, expires_in: SHAPE_TOKEN_TTL_S });
+  }
   // A shape carries the floor and nothing above it, unless the table states
   // its reach. Both need a session: it is the permissive layer above the
   // floor that keeps anon out of a table on the CRUD path.
@@ -496,9 +514,15 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
     const session = claims.typ === "shape" ? claims.session as Row | undefined : claims;
     if (!session || session.sub !== claims.sub || !(await account(session)) || !(await selectable(target))) return jsonError(403, "table not authorized");
   }
-  const restricted = await restrictedShape(target, claims?.authority);
-  if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
-    return jsonError(403, "table not authorized");
+  // A whole is renewed by its own rule on every poll, in place of the hook.
+  const whole = claims?.typ === "shape" ? claims.whole as { column: string; value: string } | undefined : undefined;
+  if (whole !== undefined) {
+    if (!(await admitsWhole(sql, target, whole, claims!.sub as string))) return jsonError(403, "whole not admitted");
+  } else {
+    const restricted = await restrictedShape(target, claims?.authority);
+    if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
+      return jsonError(403, "table not authorized");
+    }
   }
   if (!authHeader) {
     const table = get("table");

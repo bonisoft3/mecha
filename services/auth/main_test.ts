@@ -613,6 +613,49 @@ async function mint(table: string) {
   return { res, userToken, uid: user[0].id as string };
 }
 
+// Regression: a company's administrator read its 68k rows through the per-row
+// reach on every query. A whole is the app's own rule admitting a key, asked
+// at the mint and again at every poll, so revoking it ends the stream.
+Deno.test({
+  name: "a whole is served while the app's rule admits its key, and refused at the poll after it stops",
+  ...opts,
+  async fn() {
+    const company = crypto.randomUUID();
+    await sql.unsafe(`
+      CREATE TABLE IF NOT EXISTS whole_admin (company_id uuid NOT NULL, user_id uuid NOT NULL);
+      CREATE TABLE IF NOT EXISTS whole_row (id uuid PRIMARY KEY, company_id uuid NOT NULL);
+      CREATE OR REPLACE FUNCTION whole_row_whole_company_id() RETURNS SETOF whole_row.company_id%TYPE
+      LANGUAGE sql STABLE SECURITY DEFINER SET search_path = public, pg_catalog AS $whole$
+        SELECT DISTINCT whole_admin.company_id FROM whole_admin, (SELECT public.auth_uid() AS id) AS pronto_actor
+        WHERE whole_admin.user_id = pronto_actor.id
+      $whole$;`);
+    const user = await sql`INSERT INTO app_user (id, handle)
+      VALUES (gen_random_uuid(), ${"wh-" + crypto.randomUUID().slice(0, 8)}) RETURNING id, handle`;
+    const userToken = await accountToken(user[0].id, user[0].handle);
+    const ask = (body: unknown) => handler(new Request("http://auth:9999/auth/shape", {
+      method: "POST",
+      headers: { "content-type": "application/json", authorization: `Bearer ${userToken}` },
+      body: JSON.stringify(body),
+    }));
+    const whole = { column: "company_id", value: company };
+    assertEquals((await ask({ table: "whole_row", whole })).status, 403);
+    assertEquals((await ask({ table: "whole_row", whole: { column: "company_id" } })).status, 400);
+    assertEquals((await ask({ table: "article", whole })).status, 403);
+
+    await sql`INSERT INTO whole_admin VALUES (${company}, ${user[0].id})`;
+    const res = await ask({ table: "whole_row", whole });
+    assertEquals(res.status, 200);
+    const body = await res.json();
+    assertEquals(body.where, `"company_id" = '${company}'`);
+    const poll = (where: string) => handler(shapeReq(body.token, `/v1/shape?table=whole_row&where=${encodeURIComponent(where)}`));
+    assertEquals((await poll(body.where)).status, 200);
+    assertEquals((await poll(`"company_id" = '${crypto.randomUUID()}'`)).status, 403);
+
+    await sql`DELETE FROM whole_admin WHERE user_id = ${user[0].id}`;
+    assertEquals((await poll(body.where)).status, 403);
+  },
+});
+
 Deno.test({
   name: "the shape token carries the subject's scopes, not the client's request",
   ...opts,

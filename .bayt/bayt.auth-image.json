@@ -41,7 +41,8 @@
           "services/auth/oidc.ts",
           "services/auth/schema.ts",
           "services/auth/session.ts",
-          "services/auth/where.ts"
+          "services/auth/where.ts",
+          "services/auth/whole.ts"
         ],
         "dst": "/app/",
         "link": true,
@@ -112,6 +113,7 @@
       "services/auth/schema.ts",
       "services/auth/session.ts",
       "services/auth/where.ts",
+      "services/auth/whole.ts",
       "services/airlock/config.ts",
       "services/airlock/expand.ts",
       "services/airlock/reentry.ts",
@@ -219,6 +221,7 @@
           "services/auth/schema.ts",
           "services/auth/session.ts",
           "services/auth/where.ts",
+          "services/auth/whole.ts",
           "services/airlock/config.ts",
           "services/airlock/expand.ts",
           "services/airlock/reentry.ts",
@@ -273,6 +276,7 @@
           "services/auth/schema.ts",
           "services/auth/session.ts",
           "services/auth/where.ts",
+          "services/auth/whole.ts",
           "services/airlock/config.ts",
           "services/airlock/expand.ts",
           "services/airlock/reentry.ts",

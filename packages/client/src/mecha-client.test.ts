@@ -157,6 +157,175 @@ describe("createMechaClient", () => {
     expect(requests.every((url) => url.searchParams.get("log") === "changes_only")).toBe(true)
   }, 10_000)
 
+  it("writes to a never-loaded on-demand table when Electric answers 204 or suppresses up-to-date", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const makeClient = (
+      electric: ReturnType<typeof fakeElectric>,
+      onInitial: (table: string) => Response | undefined,
+      onChangefeedReady: (table: string) => void,
+      onCrud: (table: string, method: string, init?: RequestInit) => Response | Promise<Response>,
+    ) => createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 50,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (!url.pathname.startsWith("/crud/")) {
+          const table = url.searchParams.get("table")
+          if (table && url.searchParams.get("live") !== "true") {
+            const custom = onInitial(table)
+            onChangefeedReady(table)
+            if (custom) return custom
+          }
+          return electric.fetcher(input, init)
+        }
+        return onCrud(url.pathname.split("/").at(-1)!, init?.method ?? "GET", init)
+      }) as typeof fetch,
+    })
+
+    // 1. Electric answers 204 No Content: shape moves to live without ever calling markReady.
+    {
+      const electric = fakeElectric({ schema })
+      let handshook = false
+      let mutationBeforeChangefeed = false
+      let readyAtCrud: boolean | undefined
+      let txid = 0
+      const remote = makeClient(
+        electric,
+        (table) => new Response(null, {
+          status: 204,
+          headers: {
+            "electric-handle": `h-${table}`,
+            "electric-offset": "0_0",
+            "electric-schema": JSON.stringify(schema.task),
+            "electric-cursor": "cursor-204",
+          },
+        }),
+        () => { handshook = true },
+        (_table, _method, init) => {
+          mutationBeforeChangefeed ||= !handshook
+          readyAtCrud = remote.collections.task.isReady()
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        },
+      )
+      expect(remote.collections.task.isReady()).toBe(false)
+      await remote.insert("task", [{ id: "t-204", title: "first" }])
+      expect(mutationBeforeChangefeed).toBe(false)
+      expect(readyAtCrud).toBe(false)
+      expect(electric.subsets).toEqual([])
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("cleaned-up"))
+    }
+
+    // 2. Electric replays an up-to-date cursor already recorded by UpToDateTracker, suppressing markReady.
+    {
+      const electric = fakeElectric({ schema })
+      const replayHeaders = (table: string) => ({
+        "content-type": "application/json",
+        "electric-handle": `h-${table}`,
+        "electric-offset": "0_0",
+        "electric-schema": JSON.stringify(schema.task),
+        "electric-cursor": "replay-1",
+      })
+      const upToDateBody = JSON.stringify([{ headers: { control: "up-to-date", global_last_seen_lsn: "0" } }])
+      // Warm UpToDateTracker with cursor "replay-1".
+      const primer = makeClient(
+        electric,
+        (table) => new Response(upToDateBody, { status: 200, headers: replayHeaders(table) }),
+        () => {},
+        () => Response.json([], { status: 201, headers: { "x-txid": "0" } }),
+      )
+      const stopPrimer = primer.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+      await vi.waitFor(() => expect(primer.collections.task.isReady()).toBe(true))
+      stopPrimer.unsubscribe()
+      await primer.collections.task.cleanup()
+
+      let handshook = false
+      let mutationBeforeChangefeed = false
+      let readyAtCrud: boolean | undefined
+      let txid = 0
+      const remote = makeClient(
+        electric,
+        (table) => new Response(upToDateBody, { status: 200, headers: replayHeaders(table) }),
+        () => { handshook = true },
+        (_table, _method, init) => {
+          mutationBeforeChangefeed ||= !handshook
+          readyAtCrud = remote.collections.task.isReady()
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        },
+      )
+      expect(remote.collections.task.isReady()).toBe(false)
+      await remote.insert("task", [{ id: "t-replay", title: "second" }])
+      expect(mutationBeforeChangefeed).toBe(false)
+      expect(readyAtCrud).toBe(false)
+      expect(electric.subsets).toEqual([])
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("cleaned-up"))
+    }
+  }, 10_000)
+
+  it("rejects loudly when the initial shape handshake fails fatally", async () => {
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 50,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          return Response.json([], { status: 201, headers: { "x-txid": "1" } })
+        }
+        return Response.json({ message: "forbidden" }, { status: 403 })
+      }) as typeof fetch,
+    })
+
+    await expect(remote.insert("task", [{ id: "t1", title: "blocked" }])).rejects.toThrow()
+    expect(methods).toEqual([])
+  }, 10_000)
+
+  it("does not release on-demand writes on a 200 HTML page or missing Electric headers", async () => {
+    for (const answer of [
+      () => new Response("<html>proxy error</html>", { status: 200, headers: { "content-type": "text/html" } }),
+      () => new Response("[]", { status: 200, headers: { "content-type": "application/json" } }),
+    ]) {
+      const methods: string[] = []
+      const remote = createMechaClient({
+        tables: [{ id: "task", table: "task", sync: "on-demand" }],
+        electricUrl: "http://fake/electric",
+        crudUrl: "http://fake/crud",
+        authUrl: "http://fake/auth",
+        shapeIdleMs: 50,
+        fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input))
+          if (url.pathname.endsWith("/auth/shape")) {
+            return Response.json({ token: "t", where: "table task", expires_in: 900 })
+          }
+          if (url.pathname.startsWith("/crud/")) {
+            methods.push(init?.method ?? "GET")
+            return Response.json([], { status: 201, headers: { "x-txid": "1" } })
+          }
+          return answer()
+        }) as typeof fetch,
+      })
+      await expect(remote.insert("task", [{ id: "t1", title: "blocked" }])).rejects.toThrow()
+      expect(methods).toEqual([])
+    }
+  }, 10_000)
+
   // A write that changed nothing is quiet only when its row is gone; a row this
   // reader still holds that the server would not change is a refusal (a row
   // policy that shows it but forbids the change), and must say so rather than

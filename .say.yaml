@@ -10,6 +10,7 @@ say:
       runtime: ../../plugins/bayt/runtime/cache.nu
       root: ../..
       entrypoints: '^\S+_test\.(?:ts|js)$'
+      exclude: ["plugins/*/docs/**/*.md", "libraries/*/docs/**/*.md"]
       sources:
         - "libraries/mecha/**"
         - "plugins/sayt/**"

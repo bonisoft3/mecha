@@ -326,6 +326,1315 @@ describe("createMechaClient", () => {
     }
   }, 10_000)
 
+  it("waits for the main on-demand handshake even after loadSubset marks the collection ready", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema, rows: { task: [{ id: "seed", title: "seeded", txid: "1" }] } })
+    let releaseHandshake!: () => void
+    const handshakeGate = new Promise<void>((resolve) => { releaseHandshake = resolve })
+    let handshakeReleased = false
+    let txid = 1
+    const posts: string[] = []
+    let postBeforeHandshake = false
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 500,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          posts.push(init?.method ?? "GET")
+          postBeforeHandshake ||= !handshakeReleased
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        const isSubset = [...url.searchParams.keys()].some((k) => k.startsWith("subset__"))
+        if (!isSubset && url.searchParams.get("live") !== "true") {
+          await handshakeGate
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const view = createLiveQueryCollection({
+      query: (q) => q.from({ row: remote.collections.task }).where(({ row }) => eq(row.id, "seed")),
+    })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.isReady()).toBe(true))
+
+      const insert = remote.insert("task", [{ id: "t-after-subset", title: "queued" }])
+      await new Promise((r) => setTimeout(r, 50))
+      expect(posts).toEqual([])
+
+      handshakeReleased = true
+      releaseHandshake()
+      await insert
+      expect(posts).toEqual(["POST"])
+      expect(postBeforeHandshake).toBe(false)
+    } finally {
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("does not settle an on-demand handshake on a must-refetch control response", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let initialCalls = 0
+    let txid = 0
+    const posts: number[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 50,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          posts.push(initialCalls)
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") !== "true") {
+          initialCalls += 1
+          if (initialCalls === 1) {
+            return new Response(JSON.stringify([{ headers: { control: "must-refetch" } }]), {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "electric-handle": "h-stale",
+                "electric-offset": "0_0",
+                "electric-schema": JSON.stringify(schema.task),
+              },
+            })
+          }
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    await remote.insert("task", [{ id: "t-refetch", title: "after refetch" }])
+    expect(initialCalls).toBeGreaterThanOrEqual(2)
+    expect(posts).toEqual([2])
+  }, 10_000)
+
+  it("rejects eager writes loudly when /auth/shape fails before fetchClient runs", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ error: "bad gateway" }, { status: 502 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          return Response.json([], { status: 201, headers: { "x-txid": "1" } })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    await expect(remote.insert("task", [{ id: "t-auth-fail", title: "blocked" }])).rejects.toThrow()
+    expect(methods).toEqual([])
+    await remote.collections.task.cleanup()
+  }, 10_000)
+
+  it("restarts a failed stream on the next write without wedging (idle before gcTime, active subscriber, and post-settlement death)", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    for (const withSubscriber of [false, true]) {
+      const electric = fakeElectric({ schema })
+      let failShape = true
+      let txid = 0
+      const methods: string[] = []
+      const remote = createMechaClient({
+        tables: [{ id: "task", table: "task", sync: "on-demand" }],
+        electricUrl: "http://fake/electric",
+        crudUrl: "http://fake/crud",
+        authUrl: "http://fake/auth",
+        shapeIdleMs: 5000,
+        fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input))
+          if (url.pathname.endsWith("/auth/shape")) {
+            return Response.json({ token: "t", where: "table task", expires_in: 900 })
+          }
+          if (url.pathname.startsWith("/crud/")) {
+            methods.push(init?.method ?? "GET")
+            txid += 1
+            const body = JSON.parse(String(init?.body))
+            const row = { id: body.id, title: body.title, txid: String(txid) }
+            electric.push("task", { operation: "insert", value: row, txid })
+            return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+          }
+          if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+          return electric.fetcher(input, init)
+        }) as typeof fetch,
+      })
+
+      const sub = withSubscriber ? remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false }) : undefined
+      try {
+        await expect(remote.insert("task", [{ id: "t-fail", title: "nope" }])).rejects.toThrow()
+        expect(methods).toEqual([])
+        expect(remote.collections.task.status).toBe("error")
+
+        failShape = false
+        await remote.insert("task", [{ id: "t-recover", title: "ok" }])
+        expect(methods).toEqual(["POST"])
+      } finally {
+        sub?.unsubscribe()
+        await remote.collections.task.cleanup()
+      }
+    }
+
+    // Active live query dependent while status === "error": recover via reload().
+    {
+      const electric = fakeElectric({ schema })
+      let failShape = true
+      let txid = 0
+      const methods: string[] = []
+      const remote = createMechaClient({
+        tables: [{ id: "task", table: "task", sync: "on-demand" }],
+        electricUrl: "http://fake/electric",
+        crudUrl: "http://fake/crud",
+        authUrl: "http://fake/auth",
+        shapeIdleMs: 5000,
+        fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input))
+          if (url.pathname.endsWith("/auth/shape")) {
+            return Response.json({ token: "t", where: "table task", expires_in: 900 })
+          }
+          if (url.pathname.startsWith("/crud/")) {
+            methods.push(init?.method ?? "GET")
+            txid += 1
+            const body = JSON.parse(String(init?.body))
+            const row = { id: body.id, title: body.title, txid: String(txid) }
+            electric.push("task", { operation: "insert", value: row, txid })
+            return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+          }
+          if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+          return electric.fetcher(input, init)
+        }) as typeof fetch,
+      })
+
+      const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }) })
+      const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+      try {
+        await vi.waitFor(() => expect(remote.collections.task.status).toBe("error"))
+        await expect(remote.insert("task", [{ id: "t-fail", title: "nope" }])).rejects.toThrow()
+        expect(methods).toEqual([])
+
+        failShape = false
+        await remote.insert("task", [{ id: "t-recover-lq", title: "ok" }])
+        expect(methods).toEqual(["POST"])
+        expect(remote.collections.task.status).toBe("ready")
+        expect(remote.collections.task.get("t-recover-lq")).toMatchObject({ id: "t-recover-lq", title: "ok" })
+        await (view as any).reload()
+        expect(view.toArray.some((r: any) => r.id === "t-recover-lq")).toBe(true)
+      } finally {
+        sub.unsubscribe()
+        await view.cleanup()
+        await remote.collections.task.cleanup()
+      }
+    }
+
+    // Post-settlement stream death: first write succeeds, live poll dies with 403, next write restarts and succeeds.
+    {
+      const electric = fakeElectric({ schema })
+      let failLiveOnce = true
+      let txid = 0
+      const methods: string[] = []
+      const remote = createMechaClient({
+        tables: [{ id: "task", table: "task", sync: "on-demand" }],
+        electricUrl: "http://fake/electric",
+        crudUrl: "http://fake/crud",
+        authUrl: "http://fake/auth",
+        shapeIdleMs: 5000,
+        fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input))
+          if (url.pathname.endsWith("/auth/shape")) {
+            return Response.json({ token: "t", where: "table task", expires_in: 900 })
+          }
+          if (url.pathname.startsWith("/crud/")) {
+            methods.push(init?.method ?? "GET")
+            txid += 1
+            const body = JSON.parse(String(init?.body))
+            const row = { id: body.id, title: body.title, txid: String(txid) }
+            electric.push("task", { operation: "insert", value: row, txid })
+            return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+          }
+          if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+            failLiveOnce = false
+            return Response.json({ message: "forbidden" }, { status: 403 })
+          }
+          return electric.fetcher(input, init)
+        }) as typeof fetch,
+      })
+
+      const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+      try {
+        await remote.insert("task", [{ id: "t-before-die", title: "first" }])
+        expect(methods).toEqual(["POST"])
+        // Wait briefly for the live poll 403 to trip onError and mark the feed failed.
+        await new Promise((r) => setTimeout(r, 50))
+        expect(remote.collections.task.status).toBe("ready")
+        await remote.insert("task", [{ id: "t-after-die", title: "second" }])
+        expect(methods).toEqual(["POST", "POST"])
+      } finally {
+        sub.unsubscribe()
+        await remote.collections.task.cleanup()
+      }
+    }
+  }, 10_000)
+
+  it("does not deadlock an eager offline write when Electric responds before snapshotStore.load finishes", async () => {
+    const schema = { supplier_bank_account: { id: { type: "text" }, label: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    const methods: string[] = []
+    let txid = 0
+    const remote = createMechaClient({
+      tables: [{ id: "supplier_bank_account", table: "supplier_bank_account" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      snapshots: {
+        load: async () => {
+          await new Promise((r) => setTimeout(r, 30))
+          return { rows: [], ready: false }
+        },
+        applyBatch: async () => {},
+        truncate: async () => {},
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table supplier_bank_account", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, label: body.label, txid: String(txid) }
+          electric.push("supplier_bank_account", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    try {
+      await remote.insert("supplier_bank_account", [{ id: "acc-1", label: "Main" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(remote.collections.supplier_bank_account.status).toBe("ready"))
+      expect(remote.collections.supplier_bank_account.get("acc-1")).toMatchObject({ id: "acc-1", label: "Main", $hasPendingWrites: false })
+    } finally {
+      await remote.collections.supplier_bank_account.cleanup()
+    }
+  }, 10_000)
+
+  it("does not deadlock an eager checkpointed write when an optimistic transaction is persisting during initial sync", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    const methods: string[] = []
+    let txid = 0
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", checkpoint: true, access: { scope: "public" } }],
+      onPublicChange: () => {},
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    try {
+      await remote.insert("task", [{ id: "t-ckpt", title: "ok" }])
+      expect(methods).toEqual(["POST"])
+      expect(remote.collections.task.status).toBe("ready")
+      expect(remote.collections.task.get("t-ckpt")).toMatchObject({ id: "t-ckpt", title: "ok", $hasPendingWrites: false })
+    } finally {
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("does not deadlock an eager write when Electric suppresses up-to-date in replay mode", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const makeClient = (
+      electric: ReturnType<typeof fakeElectric>,
+      onCrud: (init?: RequestInit) => Response,
+    ) => createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          return onCrud(init)
+        }
+        if (url.searchParams.get("live") !== "true") {
+          return new Response(JSON.stringify([{ headers: { control: "up-to-date", global_last_seen_lsn: "0" } }]), {
+            status: 200,
+            headers: {
+              "content-type": "application/json",
+              "electric-handle": "h-task",
+              "electric-offset": "0_0",
+              "electric-schema": JSON.stringify(schema.task),
+              "electric-cursor": "replay-eager-1",
+            },
+          })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const primerElectric = fakeElectric({ schema })
+    const primer = makeClient(primerElectric, () => Response.json([], { status: 201, headers: { "x-txid": "0" } }))
+    const stopPrimer = primer.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    await vi.waitFor(() => expect(primer.collections.task.isReady()).toBe(true))
+    stopPrimer.unsubscribe()
+    await primer.collections.task.cleanup()
+
+    const electric = fakeElectric({ schema })
+    const methods: string[] = []
+    let txid = 0
+    const remote = makeClient(electric, (init) => {
+      methods.push(init?.method ?? "GET")
+      txid += 1
+      const body = JSON.parse(String(init?.body))
+      const row = { id: body.id, title: body.title, txid: String(txid) }
+      electric.push("task", { operation: "insert", value: row, txid })
+      return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+    })
+
+    try {
+      await remote.insert("task", [{ id: "t-eager-replay", title: "ok" }])
+      expect(methods).toEqual(["POST"])
+    } finally {
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("rejects a write if the account changes while recovering an errored collection", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let activeSubject = "user-a"
+    let failShape = true
+    let gateStarted!: () => void
+    const recoveryStarted = new Promise<void>((resolve) => { gateStarted = resolve })
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve })
+    let gated = false
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      subject: () => activeSubject,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          return Response.json([], { status: 201, headers: { "x-txid": "1" } })
+        }
+        if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+        if (!gated) {
+          gated = true
+          gateStarted()
+          await gate
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }) })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("error"))
+      failShape = false
+      const pending = remote.insert("task", [{ id: "t-switch", title: "old-user" }])
+      await recoveryStarted
+      activeSubject = "user-b"
+      releaseGate()
+      await expect(pending).rejects.toThrow(/account changed while recovering/)
+      expect(methods).toEqual([])
+    } finally {
+      releaseGate()
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("propagates collection.reload() rejection to mutationLease when restarting a failed stream", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failLiveOnce = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-before-reload-err", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(remote.collections.task.status).toBe("ready")
+      ;(remote.collections.task as any).reload = () => Promise.reject(new Error("reload refused"))
+      await expect(remote.insert("task", [{ id: "t-reload-err", title: "nope" }])).rejects.toThrow(/reload refused/)
+      expect(methods).toEqual(["POST"])
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("recovers an errored eager collection with an active live query even when replay mode suppresses up-to-date", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const upToDateResponse = () => new Response(JSON.stringify([{ headers: { control: "up-to-date", global_last_seen_lsn: "0" } }]), {
+      status: 200,
+      headers: {
+        "content-type": "application/json",
+        "electric-handle": "h-task",
+        "electric-offset": "0_0",
+        "electric-schema": JSON.stringify(schema.task),
+        "electric-cursor": "replay-reload-1",
+      },
+    })
+    const primerElectric = fakeElectric({ schema })
+    const primer = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.searchParams.get("live") !== "true") return upToDateResponse()
+        return primerElectric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+    const stopPrimer = primer.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    await vi.waitFor(() => expect(primer.collections.task.isReady()).toBe(true))
+    stopPrimer.unsubscribe()
+    await primer.collections.task.cleanup()
+
+    const electric = fakeElectric({ schema })
+    let failShape = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+        if (url.searchParams.get("live") !== "true") return upToDateResponse()
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }) })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("error"))
+      failShape = false
+      await remote.insert("task", [{ id: "t-replay-recover", title: "ok" }])
+      expect(methods).toEqual(["POST"])
+      expect(remote.collections.task.status).toBe("ready")
+    } finally {
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("marks the stream failed and recovers when a fetcher aborts a live poll independently of teardown", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let abortOnce = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && abortOnce) {
+          abortOnce = false
+          throw new DOMException("request deadline", "AbortError")
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-before-abort", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(abortOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      await remote.insert("task", [{ id: "t-after-abort", title: "second" }])
+      expect(methods).toEqual(["POST", "POST"])
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("does not dispatch a CRUD write if the account changes while mutationLease restarts a dead stream", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let activeSubject = "user-a"
+    let failLiveOnce = true
+    let gateStarted!: () => void
+    const restartStarted = new Promise<void>((resolve) => { gateStarted = resolve })
+    let releaseGate!: () => void
+    const gate = new Promise<void>((resolve) => { releaseGate = resolve })
+    let gated = false
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      subject: () => activeSubject,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        if (!failLiveOnce && url.searchParams.get("live") !== "true" && !gated) {
+          gated = true
+          gateStarted()
+          await gate
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-before-switch", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(remote.collections.task.status).toBe("ready")
+
+      const second = remote.insert("task", [{ id: "t-after-switch", title: "old" }])
+      await restartStarted
+      activeSubject = "user-b"
+      releaseGate()
+      await expect(second).rejects.toThrow(/account changed while preparing mutation acknowledgement/)
+      expect(methods).toEqual(["POST"])
+    } finally {
+      releaseGate()
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("routes replay-suppressed eager recovery readiness through snapshotStore hydration", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const replayHeaders = {
+      "content-type": "application/json",
+      "electric-handle": "h-task",
+      "electric-offset": "0_0",
+      "electric-schema": JSON.stringify(schema.task),
+      "electric-cursor": "replay-snap-reload-1",
+    }
+    const primerElectric = fakeElectric({ schema })
+    const primer = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.searchParams.get("live") !== "true") {
+          return new Response(JSON.stringify([{ headers: { control: "up-to-date", global_last_seen_lsn: "0" } }]), {
+            status: 200,
+            headers: replayHeaders,
+          })
+        }
+        return primerElectric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+    const stopPrimer = primer.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    await vi.waitFor(() => expect(primer.collections.task.isReady()).toBe(true))
+    stopPrimer.unsubscribe()
+    await primer.collections.task.cleanup()
+
+    const electric = fakeElectric({ schema })
+    let failShape = true
+    let loadCount = 0
+    let snapshotLoadFinished = false
+    let snapshotReadyBeforeLoad = false
+    let markedReady = false
+    let txid = 1
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      snapshots: {
+        load: async () => {
+          loadCount += 1
+          if (loadCount >= 2) {
+            snapshotLoadFinished = false
+            await new Promise((r) => setTimeout(r, 40))
+            snapshotLoadFinished = true
+          }
+          return { rows: [], ready: false }
+        },
+        applyBatch: async (_shapeId, _subject, _ops, ready) => {
+          if (ready) markedReady = true
+        },
+        truncate: async () => {},
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+        if (url.searchParams.get("live") !== "true") {
+          return new Response(JSON.stringify([
+            {
+              key: '"public"."task"/"existing"',
+              value: { id: "existing", title: "from-server", txid: "1" },
+              headers: { operation: "insert", relation: ["public", "task"], txids: [1] },
+            },
+            { headers: { control: "up-to-date", global_last_seen_lsn: "1" } },
+          ]), { status: 200, headers: replayHeaders })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }) })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+    const stopReady = remote.collections.task.once("status:ready", () => {
+      if (!snapshotLoadFinished) snapshotReadyBeforeLoad = true
+    })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("error"))
+      failShape = false
+      await remote.insert("task", [{ id: "t-snap-replay", title: "new" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(markedReady).toBe(true))
+      expect(remote.collections.task.status).toBe("ready")
+      expect(snapshotReadyBeforeLoad).toBe(false)
+    } finally {
+      stopReady()
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("recovers an errored on-demand collection with an active dependent when Electric answers 204", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failShape = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+        if (url.searchParams.get("live") !== "true") {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              "electric-handle": "h-task",
+              "electric-offset": "0_0",
+              "electric-schema": JSON.stringify(schema.task),
+              "electric-cursor": "cursor-204-recover",
+            },
+          })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }) })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.status).toBe("error"))
+      failShape = false
+      await remote.insert("task", [{ id: "t-204-recover", title: "ok" }])
+      expect(methods).toEqual(["POST"])
+      expect(remote.collections.task.status).toBe("ready")
+    } finally {
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("serializes concurrent writes behind an in-flight collection cleanup recovery", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failShape = true
+    let txid = 0
+    const postedIds: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          postedIds.push(body.id)
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (failShape) return Response.json({ message: "forbidden" }, { status: 403 })
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    try {
+      await expect(remote.insert("task", [{ id: "t-fail", title: "nope" }])).rejects.toThrow()
+      expect(remote.collections.task.status).toBe("error")
+
+      failShape = false
+      const first = remote.insert("task", [{ id: "t-first", title: "1" }])
+      const second = remote.insert("task", [{ id: "t-second", title: "2" }])
+      await Promise.all([first, second])
+      expect(postedIds).toEqual(["t-first", "t-second"])
+      expect(remote.collections.task.get("t-first")).toMatchObject({ id: "t-first", title: "1" })
+      expect(remote.collections.task.get("t-second")).toMatchObject({ id: "t-second", title: "2" })
+    } finally {
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("completes reload and clears problems when a previously ready on-demand stream recovers via 204", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failLiveOnce = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        if (!failLiveOnce && url.searchParams.get("live") !== "true") {
+          return new Response(null, {
+            status: 204,
+            headers: {
+              "electric-handle": "h-task",
+              "electric-offset": "0_1",
+              "electric-schema": JSON.stringify(schema.task),
+              "electric-cursor": "cursor-204-ready-reload",
+            },
+          })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-ready-first", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(remote.collections.task.status).toBe("ready")
+
+      await remote.insert("task", [{ id: "t-ready-204", title: "second" }])
+      expect(methods).toEqual(["POST", "POST"])
+      await vi.waitFor(() => expect((remote.collections.task as any)._lifecycle.reloading).toBe(false))
+      expect((remote.collections.task as any)._lifecycle.problems.error).toBeNull()
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("waits for an asynchronously completed collection.reload() and its replacement handshake", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failLiveOnce = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-async-first", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(remote.collections.task.status).toBe("ready")
+
+      const origReload = (remote.collections.task as any).reload.bind(remote.collections.task)
+      ;(remote.collections.task as any).reload = async () => {
+        await new Promise((r) => setTimeout(r, 25))
+        return origReload()
+      }
+      await remote.insert("task", [{ id: "t-async-reload", title: "second" }])
+      expect(methods).toEqual(["POST", "POST"])
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("rejects loudly when an asynchronous collection.reload() resolves without replacing a failed changefeed", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    let failLiveOnce = true
+    let txid = 0
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && url.searchParams.get("offset") === "0_1" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await remote.insert("task", [{ id: "t-still-first", title: "first" }])
+      expect(methods).toEqual(["POST"])
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+      expect(remote.collections.task.status).toBe("ready")
+
+      ;(remote.collections.task as any).reload = async () => {
+        await new Promise((r) => setTimeout(r, 10))
+      }
+      await expect(remote.insert("task", [{ id: "t-still-failed", title: "nope" }])).rejects.toThrow(/403|forbidden/i)
+      expect(methods).toEqual(["POST"])
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("settles an on-demand publicCheckpoint feed without waiting for an Electric handshake", async () => {
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand", checkpoint: true, access: { scope: "public" } }],
+      publicCheckpoint: { task: { rows: [], generation: 0, receipts: [] } },
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          return Response.json([], { status: 201, headers: { "x-txid": "1" } })
+        }
+        throw new Error(`unexpected fetch: ${url}`)
+      }) as typeof fetch,
+    })
+
+    try {
+      await remote.insert("task", [{ id: "t-ckpt-od", title: "replay" }])
+      expect(methods).toEqual(["POST"])
+    } finally {
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("skips stale cold-boot snapshot rehydration when reloading a retained eager collection", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema, rows: { task: [{ id: "r1", title: "fresh", txid: "2" }] } })
+    let loadCalls = 0
+    let failLiveOnce = true
+    let txid = 2
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      snapshots: {
+        load: async () => {
+          loadCalls += 1
+          if (loadCalls === 1) return { ready: false, rows: [] }
+          return {
+            ready: true,
+            rows: [
+              { id: "r1", title: "stale", txid: "1" },
+              { id: "deleted-row", title: "gone", txid: "1" },
+            ],
+          }
+        },
+        applyBatch: async () => {},
+        truncate: async () => {},
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          txid += 1
+          const body = JSON.parse(String(init?.body))
+          const row = { id: body.id, title: body.title, txid: String(txid) }
+          electric.push("task", { operation: "insert", value: row, txid })
+          return Response.json([row], { status: 201, headers: { "x-txid": String(txid) } })
+        }
+        if (url.searchParams.get("live") === "true" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await vi.waitFor(() => {
+        expect(remote.collections.task.isReady()).toBe(true)
+        expect((remote.collections.task.get("r1") as any)?.title).toBe("fresh")
+        expect(remote.collections.task.get("deleted-row")).toBeUndefined()
+      })
+      expect(loadCalls).toBe(1)
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+
+      await remote.insert("task", [{ id: "r2", title: "new" }])
+      expect(methods).toEqual(["POST"])
+      expect(loadCalls).toBe(1)
+      expect((remote.collections.task.get("r1") as any)?.title).toBe("fresh")
+      expect(remote.collections.task.get("deleted-row")).toBeUndefined()
+      expect((remote.collections.task.get("r2") as any)?.title).toBe("new")
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("does not truncate snapshotStore when an eager recovery transaction is aborted before commit", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema, rows: { task: [{ id: "r1", title: "kept", txid: "1" }] } })
+    let truncateCalls = 0
+    let failLiveOnce = true
+    let reloadPhase = 0
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      snapshots: {
+        load: async () => ({ ready: false, rows: [] }),
+        applyBatch: async () => {},
+        truncate: async () => { truncateCalls += 1 },
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.searchParams.get("live") === "true" && failLiveOnce) {
+          failLiveOnce = false
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        if (!failLiveOnce && url.searchParams.get("live") !== "true") {
+          reloadPhase += 1
+          if (reloadPhase === 1) {
+            return new Response(JSON.stringify([
+              {
+                key: '"public"."task"/"r1"',
+                value: { id: "r1", title: "partial", txid: "2" },
+                headers: { operation: "insert", relation: ["public", "task"], txids: [2] },
+              },
+            ]), {
+              status: 200,
+              headers: {
+                "content-type": "application/json",
+                "electric-handle": "h-task",
+                "electric-offset": "0_1",
+                "electric-schema": JSON.stringify(schema.task),
+              },
+            })
+          }
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    const sub = remote.collections.task.subscribeChanges(() => {}, { includeInitialState: false })
+    try {
+      await vi.waitFor(() => expect(remote.collections.task.isReady()).toBe(true))
+      expect(truncateCalls).toBe(0)
+      await vi.waitFor(() => expect(failLiveOnce).toBe(false))
+      await new Promise((r) => setTimeout(r, 50))
+
+      await expect((remote.collections.task as any).reload()).rejects.toThrow()
+      await new Promise((r) => setTimeout(r, 50))
+      expect(reloadPhase).toBeGreaterThanOrEqual(2)
+      expect(truncateCalls).toBe(0)
+    } finally {
+      sub.unsubscribe()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
+  it("does not dispatch an eager write on fast snapshot hydration before Electric authorization succeeds", async () => {
+    const methods: string[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task" }],
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      snapshots: {
+        load: async () => ({ ready: true, rows: [{ id: "r1", title: "cached", txid: "1" }] }),
+        applyBatch: async () => {},
+        truncate: async () => {},
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (url.pathname.startsWith("/crud/")) {
+          methods.push(init?.method ?? "GET")
+          return Response.json([], { status: 201, headers: { "x-txid": "2" } })
+        }
+        if (url.pathname.endsWith("/auth/shape")) {
+          return Response.json({ token: "t", where: "table task", expires_in: 900 })
+        }
+        if (url.pathname.endsWith("/v1/shape")) {
+          await new Promise((r) => setTimeout(r, 30))
+          return Response.json({ message: "forbidden" }, { status: 403 })
+        }
+        return Response.json({ message: "unexpected" }, { status: 500 })
+      }) as typeof fetch,
+    })
+
+    try {
+      await expect(remote.insert("task", [{ id: "r2", title: "blocked" }])).rejects.toThrow()
+      expect(methods).toEqual([])
+    } finally {
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
   // A write that changed nothing is quiet only when its row is gone; a row this
   // reader still holds that the server would not change is a refusal (a row
   // policy that shows it but forbids the change), and must say so rather than

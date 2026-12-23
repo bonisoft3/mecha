@@ -2,7 +2,7 @@ import { coalescedLoad, type AcquisitionEvent } from './acquisition.js'
 import { collectionCovers, receiptCovers, type Receipt } from './receipt-coverage.js'
 export type { AcquisitionEvent } from './acquisition.js'
 import { subsetScheduler } from './subset-scheduler.js'
-import { createCollection, getLoadSubsetDemandKey } from "@tanstack/db"
+import { createCollection, getLoadSubsetDemandKey, whenSyncAccepted, withAcceptedReceipt } from "@tanstack/db"
 import { ShapeStream } from "@electric-sql/client"
 import type { Collection, LoadSubsetOptions } from "@tanstack/db"
 import { electricCollectionOptions } from "@tanstack/electric-db-collection"
@@ -634,7 +634,17 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     for (const waiter of feed.waiters) waiter.reject(error)
     feed.waiters.clear()
   }
-  const changefeeds = new Map<string, (timeoutMs: number) => { promise: Promise<void>; cancel: () => void }>()
+  const failFeed = (feed: FeedState, error: Error) => {
+    if (feed.error !== undefined) return
+    feed.settled = true
+    feed.error = error
+    for (const waiter of feed.waiters) waiter.reject(error)
+    feed.waiters.clear()
+  }
+  const changefeeds = new Map<string, {
+    wait: (timeoutMs: number) => { promise: Promise<void>; cancel: () => void }
+    hasFailed: () => boolean
+  }>()
 
   // One Electric shape as a collection. Its `where` and its header are the
   // authority's, resolved together per request from one token.
@@ -668,10 +678,9 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         // of expiry by a margin, but a machine asleep through it resumes
         // into a 401, and the retry resolves the header afresh. Anything
         // else stops the stream, as it would unhandled.
-        onError: (e: any) => {
+        onError: (e: any): Record<string, never> | void => {
           if (e?.status === 401 && shapes.forget(t.table)) return {}
           if (snapshotStore !== undefined && !onDemand && isTransientError(e)) return {}
-          if (currentFeed) rejectFeed(currentFeed, e instanceof Error ? e : new Error(String(e)))
           throw e
         },
         // Every column a field declares arrives as Postgres's text and is
@@ -715,10 +724,15 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const controller = new AbortController()
       const feed: FeedState = { settled: false, error: undefined, waiters: new Set() }
       currentFeed = feed
+      let syncClosed = false
       let lastFetchError: Error | undefined
+      let hasOkResponse = false
+      let checkpointOnly = false
       const closeFeed = () => {
-        controller.abort()
+        syncClosed = true
+        if (!controller.signal.aborted) controller.abort()
         rejectFeed(feed, new Error(`collection ${t.id} closed while preparing mutation acknowledgement`))
+        if (currentFeed === feed) currentFeed = undefined
       }
       const wrapCleanup = (result: any, onCleanup: () => void) => {
         if (typeof result === "function") {
@@ -746,6 +760,9 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         try {
           const body = await res.clone().json()
           if (!Array.isArray(body)) return `collection ${t.id} shape response body is not an array`
+          if (body.some((m: any) => m?.headers?.control === "must-refetch")) {
+            return `collection ${t.id} shape requested must-refetch`
+          }
           return undefined
         } catch (err) {
           return `collection ${t.id} shape response body is invalid JSON: ${err instanceof Error ? err.message : String(err)}`
@@ -757,31 +774,50 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         const isLive = url.searchParams.get("live") === "true"
         const response = fetchShape(input, init, controller.signal)
         if (isSubset || feed.settled) return response
-        if (onDemand && isLive) {
+        if (isLive && (onDemand || (hasOkResponse && lastFetchError === undefined))) {
           lastFetchError = undefined
           resolveFeed(feed)
+          if (isReloading()) {
+            markLiveReady()
+          }
           return response
         }
         return response.then(async (res) => {
           if (controller.signal.aborted) return res
           if (!onDemand) {
-            lastFetchError = res.ok ? undefined : new Error(`collection ${t.id} shape request failed: ${res.status}`)
+            if (res.ok) {
+              hasOkResponse = true
+              lastFetchError = undefined
+            } else {
+              hasOkResponse = false
+              lastFetchError = new Error(`collection ${t.id} shape request failed: ${res.status}`)
+            }
             return res
           }
           const invalid = await isValidHandshake(res)
           if (invalid === undefined) {
             lastFetchError = undefined
             resolveFeed(feed)
+            if (isReloading()) {
+              markLiveReady()
+            }
           } else {
             lastFetchError = new Error(invalid)
           }
           return res
         }, (err) => {
           if (!controller.signal.aborted) {
+            hasOkResponse = false
             lastFetchError = err instanceof Error ? err : new Error(String(err))
           }
           throw err
         })
+      }
+      shapeOptions.onError = (e: any) => {
+        if (syncClosed || controller.signal.aborted) return
+        if (e?.status === 401 && shapes.forget(t.table)) return {}
+        if (snapshotStore !== undefined && !onDemand && isTransientError(e)) return {}
+        throw e
       }
       const checkpointed = t.checkpoint && (t.access?.scope === "public" || config.checkpointPrivate?.() === true)
       const checkpointing = checkpointed && config.onPublicChange
@@ -789,25 +825,44 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         ...params,
         markReady() {
           params.markReady()
-          if (lastFetchError === undefined && !controller.signal.aborted) resolveFeed(feed)
+          // On-demand markReady() can fire from subset-end before the main
+          // offset=now handshake starts; eager markReady() can fire from
+          // onError when /auth/shape fails before fetchClient runs.
+          if ((!onDemand || checkpointOnly) && hasOkResponse && lastFetchError === undefined && !controller.signal.aborted) {
+            resolveFeed(feed)
+          }
           if (checkpointing) checkpointing()
         },
+        fail(error: unknown) {
+          params.fail(error)
+          if (!controller.signal.aborted) {
+            failFeed(feed, error instanceof Error ? error : new Error(String(error)))
+          }
+        },
         ...(checkpointing ? {
-          commit() {
-            const applied = params.commit()
-            if (applied !== true) return applied.then(checkpointing)
+          commit(signal?: AbortSignal) {
+            const applied = params.commit(signal)
+            if (applied !== true) {
+              return withAcceptedReceipt(applied.then(checkpointing), whenSyncAccepted(applied))
+            }
             checkpointing()
             return applied
           },
         } : {}),
       }, getKey)
+      let markLiveReady = () => { sink.markReady() }
+      const isReloading = () =>
+        params.collection.status === "error" ||
+        Boolean((params.collection as any).isReloading ?? (params.collection as any)._lifecycle?.reloading)
       if (checkpointed) {
         const saved = config.publicCheckpoint?.[t.id]
         if (config.publicCheckpoint) {
           if (!saved && !onDemand) throw new Error(`offline checkpoint has no rows for ${t.id}`)
+          checkpointOnly = true
+          hasOkResponse = true
           sink.begin()
           for (const value of saved?.rows ?? []) sink.write({ type: "insert", value })
-          const applied = sink.commit()
+          const applied = whenSyncAccepted(sink.commit())
           const ready = applied === true ? true : applied.then(() => {
             if (!controller.signal.aborted) sink.markReady()
           })
@@ -876,27 +931,29 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
             })
           }, event => { for (const listener of traceListeners) listener({ ...event, epoch }) }, opts => collectionCovers(opts, params.metadata!))
         resetCoverage = loadSubset.reset
-        return {
-          ...(result as object),
-          cleanup: () => { closeFeed(); loadSubset.reset(); (result as any)?.cleanup?.() },
-          loadSubset,
-        }
+        return wrapCleanup({ ...(result as object), loadSubset }, () => { closeFeed(); loadSubset.reset() })
       }
 
       const activeSubject = t.access?.scope === "public" ? "" : (identity() ?? "")
       let persistChain: Promise<void> = Promise.resolve()
       let batchOps: ShapeSnapshotOp[] = []
-      let hydrating = true
+      let batchTruncated = false
+      const skipHydration = Boolean(
+        ((params.collection as any).isReloading ?? (params.collection as any)._lifecycle?.reloading) &&
+        params.collection.status === "ready",
+      )
+      let hydrating = !skipHydration
       let liveReady = false
       const queuedCalls: Array<() => void> = []
 
       const enqueuePersist = (step: () => Promise<void>) => {
-        const safeStep = () => (disposed || controller.signal.aborted ? Promise.resolve() : step())
+        const safeStep = () => (disposed || syncClosed ? Promise.resolve() : step())
         persistChain = persistChain.then(safeStep, safeStep).catch(() => {})
       }
 
       const applyBegin = (opts?: { snapshot?: boolean }) => {
         batchOps = []
+        batchTruncated = opts?.snapshot === true
         sink.begin(opts)
       }
       const applyWrite = (message: any) => {
@@ -911,12 +968,19 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         }
         sink.write(normalized)
       }
-      const applyCommit = () => {
+      const applyCommit = (signal?: AbortSignal) => {
         const ops = batchOps
+        const truncated = batchTruncated
         batchOps = []
-        const applied = sink.commit()
-        if (ops.length > 0) {
-          enqueuePersist(() => snapshotStore.applyBatch(shapeId, activeSubject, ops, false))
+        batchTruncated = false
+        const applied = sink.commit(signal)
+        if (!signal?.aborted) {
+          if (truncated) {
+            enqueuePersist(() => snapshotStore.truncate(shapeId, activeSubject))
+          }
+          if (ops.length > 0) {
+            enqueuePersist(() => snapshotStore.applyBatch(shapeId, activeSubject, ops, false))
+          }
         }
         return applied
       }
@@ -927,98 +991,144 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       }
       const applyTruncate = () => {
         batchOps = []
+        batchTruncated = true
         sink.truncate()
-        enqueuePersist(() => snapshotStore.truncate(shapeId, activeSubject))
       }
 
       if (disposed) {
         return closeFeed
       }
 
-      void snapshotStore.load(shapeId, activeSubject).then((snap) => {
-        if (disposed || controller.signal.aborted) return
-        hydrating = false
-        const hasRestoredOptimistic = ((collections[t.id] as any)?._state?.transactions?.size ?? 0) > 0
-        if ((snap.ready || Boolean(config.provisional?.()) || hasRestoredOptimistic) && !liveReady && queuedCalls.length === 0) {
-          sink.begin()
-          for (const row of snap.rows) {
-            sink.write({ type: "insert", value: row })
+      if (!skipHydration) {
+        void snapshotStore.load(shapeId, activeSubject).then((snap) => {
+          if (disposed || syncClosed) return
+          hydrating = false
+          const hasRestoredOptimistic = ((collections[t.id] as any)?._state?.transactions?.size ?? 0) > 0
+          if ((snap.ready || Boolean(config.provisional?.()) || hasRestoredOptimistic) && !liveReady && queuedCalls.length === 0) {
+            sink.begin()
+            for (const row of snap.rows) {
+              sink.write({ type: "insert", value: row })
+            }
+            sink.commit()
+            sink.markReady()
           }
-          sink.commit()
-          sink.markReady()
-        }
-        for (const call of queuedCalls.splice(0)) call()
-      }, (err) => {
-        hydrating = false
-        for (const call of queuedCalls.splice(0)) call()
-        if (disposed || controller.signal.aborted) return
-        queueMicrotask(() => { throw err })
-      })
-
-      const runOrQueue = (fn: () => void | true | Promise<void>, receipt = false): true | Promise<void> => {
-        if (disposed || controller.signal.aborted) throw new DOMException("shape closed", "AbortError")
-        if (!hydrating) return fn() ?? true
-        if (!receipt) { queuedCalls.push(fn); return true }
-        return new Promise<void>((resolve, reject) => {
-          const abort = () => reject(new DOMException("shape closed", "AbortError"))
-          controller.signal.addEventListener("abort", abort, { once: true })
-          queuedCalls.push(() => {
-            controller.signal.removeEventListener("abort", abort)
-            try { Promise.resolve(fn()).then(() => resolve(), reject) }
-            catch (error) { reject(error) }
-          })
+          for (const call of queuedCalls.splice(0)) call()
+        }, (err) => {
+          hydrating = false
+          for (const call of queuedCalls.splice(0)) call()
+          if (disposed || syncClosed) return
+          queueMicrotask(() => { throw err })
         })
       }
 
+      const runOrQueue = (fn: () => void | true | Promise<void>, receipt = false): true | Promise<void> => {
+        if (disposed || syncClosed) throw new DOMException("shape closed", "AbortError")
+        if (!hydrating) return fn() ?? true
+        if (!receipt) { queuedCalls.push(fn); return true }
+        const signal = controller.signal
+        let resolveAccepted!: () => void
+        let rejectAccepted!: (error: unknown) => void
+        const accepted = new Promise<void>((resolve, reject) => {
+          resolveAccepted = resolve
+          rejectAccepted = reject
+        })
+        accepted.catch(() => {})
+        const visible = new Promise<void>((resolve, reject) => {
+          const abort = () => {
+            const err = new DOMException("shape closed", "AbortError")
+            rejectAccepted(err)
+            reject(err)
+          }
+          signal.addEventListener("abort", abort, { once: true })
+          queuedCalls.push(() => {
+            signal.removeEventListener("abort", abort)
+            try {
+              const res = fn() ?? true
+              const acc = whenSyncAccepted(res)
+              if (acc === true) resolveAccepted()
+              else acc.then(() => resolveAccepted(), rejectAccepted)
+              if (res === true) resolve()
+              else res.then(() => resolve(), reject)
+            } catch (error) {
+              rejectAccepted(error)
+              reject(error)
+            }
+          })
+        })
+        return withAcceptedReceipt(visible, accepted)
+      }
+
+      markLiveReady = () => {
+        if (!disposed && !syncClosed) void runOrQueue(() => applyMarkReady())
+      }
+
+      const metadata = sink.metadata ? {
+        ...sink.metadata,
+        row: {
+          ...sink.metadata.row,
+          set: (key: any, value: any) => void runOrQueue(() => sink.metadata!.row.set(key, value)),
+          delete: (key: any) => void runOrQueue(() => sink.metadata!.row.delete(key)),
+        },
+        collection: {
+          ...sink.metadata.collection,
+          set: (key: string, value: unknown) => void runOrQueue(() => sink.metadata!.collection.set(key, value)),
+          delete: (key: string) => void runOrQueue(() => sink.metadata!.collection.delete(key)),
+        },
+      } : undefined
+
       const result = inner({
         ...sink,
+        ...(metadata ? { metadata } : {}),
         begin: (opts?: { snapshot?: boolean }) => runOrQueue(() => applyBegin(opts)),
         write: (message: any) => runOrQueue(() => applyWrite(message)),
-        commit: () => runOrQueue(() => applyCommit(), true),
+        commit: (signal?: AbortSignal) => runOrQueue(() => applyCommit(signal), true),
         markReady: () => runOrQueue(() => applyMarkReady()),
         truncate: () => runOrQueue(() => applyTruncate()),
       })
       return wrapCleanup(result, closeFeed)
     }
-    changefeeds.set(t.id, (timeoutMs: number) => {
-      const feed = currentFeed
-      if (feed === undefined) {
-        return {
-          promise: collections[t.id].isReady()
-            ? Promise.resolve()
-            : Promise.reject(new Error(`collection ${t.id} has no active changefeed`)),
-          cancel: () => {},
+    changefeeds.set(t.id, {
+      hasFailed: () => currentFeed?.error !== undefined,
+      wait: (timeoutMs: number) => {
+        const feed = currentFeed
+        if (feed === undefined) {
+          return {
+            promise: collections[t.id].isReady()
+              ? Promise.resolve()
+              : Promise.reject(new Error(`collection ${t.id} has no active changefeed`)),
+            cancel: () => {},
+          }
         }
-      }
-      if (feed.settled) {
-        return {
-          promise: feed.error ? Promise.reject(feed.error) : Promise.resolve(),
-          cancel: () => {},
+        if (feed.settled) {
+          return {
+            promise: feed.error ? Promise.reject(feed.error) : Promise.resolve(),
+            cancel: () => {},
+          }
         }
-      }
-      let cancel = () => {}
-      const promise = new Promise<void>((resolve, reject) => {
-        const waiter = {
-          resolve: () => {
+        let cancel = () => {}
+        const promise = new Promise<void>((resolve, reject) => {
+          const waiter = {
+            resolve: () => {
+              clearTimeout(timer)
+              resolve()
+            },
+            reject: (err: Error) => {
+              clearTimeout(timer)
+              reject(err)
+            },
+          }
+          const timer = setTimeout(() => {
+            feed.waiters.delete(waiter)
+            reject(new Error(`collection ${t.id} changefeed did not start within ${timeoutMs}ms`))
+          }, timeoutMs)
+          cancel = () => {
             clearTimeout(timer)
-            resolve()
-          },
-          reject: (err: Error) => {
-            clearTimeout(timer)
-            reject(err)
-          },
-        }
-        const timer = setTimeout(() => {
-          feed.waiters.delete(waiter)
-          reject(new Error(`collection ${t.id} changefeed did not start within ${timeoutMs}ms`))
-        }, timeoutMs)
-        cancel = () => {
-          clearTimeout(timer)
-          feed.waiters.delete(waiter)
-        }
-        feed.waiters.add(waiter)
-      })
-      return { promise, cancel }
+            feed.waiters.delete(waiter)
+          }
+          feed.waiters.add(waiter)
+        })
+        return { promise, cancel }
+      },
     })
     const create = config.createShapeCollection ?? createCollection
     return create({
@@ -1126,16 +1236,58 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   // A write needs the changefeed handshake running, not status:ready —
   // Electric answers offset=now&log=changes_only with 204 or a suppressed
   // up-to-date, neither of which calls markReady().
+  const hasActiveDependents = (collection: Collection<any, any, any>): boolean => {
+    const subs = (collection as any).subscribers
+    return Array.isArray(subs) && subs.some((d: any) => d.kind !== "subscription" && d.active)
+  }
+  const recoveries = new Map<string, Promise<void>>()
+  const recoverErroredCollection = (tableId: string): Promise<void> => {
+    const existing = recoveries.get(tableId)
+    if (existing) return existing
+    const collection = collections[tableId]
+    const work = (async () => {
+      if (collection.status !== "error") return
+      if (hasActiveDependents(collection)) {
+        let timer: ReturnType<typeof setTimeout> | undefined
+        const reload = Promise.resolve((collection as any).reload())
+        reload.catch(() => {})
+        try {
+          await Promise.race([
+            reload,
+            new Promise<never>((_, reject) => {
+              timer = setTimeout(
+                () => reject(new Error(`collection ${tableId} recovery did not finish within ${CONFIRM_TIMEOUT_MS}ms`)),
+                CONFIRM_TIMEOUT_MS,
+              )
+            }),
+          ])
+        } finally {
+          if (timer !== undefined) clearTimeout(timer)
+        }
+      } else {
+        await collection.cleanup()
+      }
+    })().finally(() => {
+      if (recoveries.get(tableId) === work) recoveries.delete(tableId)
+    })
+    recoveries.set(tableId, work)
+    return work
+  }
   const mutationLease = async (tableId: string) => {
     const collection = collections[tableId]
-    if (collection.status === "error") {
-      throw new Error(`collection ${tableId} cannot acknowledge a mutation while its changefeed is in error`)
+    if ((collection.status as string) === "crashed") {
+      throw new Error(`collection ${tableId} cannot acknowledge a mutation while crashed`)
     }
-    const waitRunning = changefeeds.get(tableId)
+    if (recoveries.has(tableId) || (collection.status === "error" && !hasActiveDependents(collection))) {
+      await recoverErroredCollection(tableId)
+    }
+    const changefeed = changefeeds.get(tableId)
     let stopReady = () => {}
     let stopError = () => {}
     let cancelWait = () => {}
     let subscription: ReturnType<typeof collection.subscribeChanges> | undefined
+    let reloadPromise: Promise<unknown> | undefined
+    let reloadTimer: ReturnType<typeof setTimeout> | undefined
     const failed = new Promise<never>((_, reject) => {
       stopError = collection.once("status:error", () => {
         reject(new Error(`collection ${tableId} failed while preparing mutation acknowledgement`))
@@ -1144,17 +1296,36 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     failed.catch(() => {})
     try {
       subscription = collection.subscribeChanges(() => {}, { includeInitialState: false })
-      const started = waitRunning
-        ? (() => {
-          const wait = waitRunning(CONFIRM_TIMEOUT_MS)
-          cancelWait = wait.cancel
-          return wait.promise
-        })()
-        : collection.isReady()
-          ? Promise.resolve()
-          : new Promise<void>((resolve) => {
-            stopReady = collection.once("status:ready", () => resolve())
-          })
+      if (collection.status === "error" || changefeed?.hasFailed()) {
+        reloadPromise = Promise.resolve((collection as any).reload())
+        reloadPromise.catch(() => {})
+      }
+      const waitForFeed = () => {
+        if (!changefeed) return Promise.resolve()
+        const wait = changefeed.wait(CONFIRM_TIMEOUT_MS)
+        cancelWait = wait.cancel
+        return wait.promise
+      }
+      const started = reloadPromise
+        ? Promise.race([
+          (changefeed && !changefeed.hasFailed()
+            ? Promise.all([reloadPromise, waitForFeed()])
+            : reloadPromise.then(() => waitForFeed())
+          ).then(() => undefined),
+          new Promise<never>((_, reject) => {
+            reloadTimer = setTimeout(
+              () => reject(new Error(`collection ${tableId} changefeed did not restart within ${CONFIRM_TIMEOUT_MS}ms`)),
+              CONFIRM_TIMEOUT_MS,
+            )
+          }),
+        ])
+        : changefeed
+          ? waitForFeed()
+          : collection.isReady()
+            ? Promise.resolve()
+            : new Promise<void>((resolve) => {
+              stopReady = collection.once("status:ready", () => resolve())
+            })
       started.catch(() => {})
       await Promise.race([started, failed])
       const active = subscription
@@ -1163,9 +1334,19 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       subscription?.unsubscribe()
       throw error
     } finally {
+      if (reloadTimer !== undefined) clearTimeout(reloadTimer)
       cancelWait()
       stopReady()
       stopError()
+    }
+  }
+  const assertMutationAccount = (tableId: string, metadata: any) => {
+    if (disposed) {
+      throw new Error(`collection ${tableId} client was disposed while preparing mutation acknowledgement`)
+    }
+    const expected = metadata?.subject
+    if (expected !== undefined && (identity() ?? null) !== expected) {
+      throw new Error(`collection ${tableId} account changed while preparing mutation acknowledgement`)
     }
   }
   // PostgREST rejects generated and trigger-managed columns on write.
@@ -1199,6 +1380,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`insert:${t.id}`] = async ({ transaction, idempotencyKey }: any) => {
       const release = await mutationLease(t.id)
       try {
+        assertMutationAccount(t.id, transaction.metadata)
         const row = rebindOwner(t, transaction.mutations[0].modified, transaction.metadata)
         const res = await doFetch(`${crudUrl}/${t.table}`, {
           method: "POST",
@@ -1215,6 +1397,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`update:${t.id}`] = async ({ transaction }: any) => {
       const release = await mutationLease(t.id)
       try {
+        assertMutationAccount(t.id, transaction.metadata)
         const m = transaction.mutations[0]
         const key = m.key ?? m.original?.[t.key]
         const changes = m.changes && t.access?.scope === "private" && transaction.metadata?.adoptedFrom !== undefined && m.changes[t.access.owner] === transaction.metadata.adoptedFrom
@@ -1235,6 +1418,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`delete:${t.id}`] = async ({ transaction }: any) => {
       const release = await mutationLease(t.id)
       try {
+        assertMutationAccount(t.id, transaction.metadata)
         const m = transaction.mutations[0]
         const key = m.key ?? m.original?.[t.key]
         const res = await doFetch(`${crudUrl}/${t.table}?${t.key}=eq.${encodeURIComponent(key)}`, {
@@ -1320,18 +1504,29 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
   // awaitTxId and awaitMatch, local-only's exposes acceptMutations. Either one
   // publishing a truncate or a bulk write reopens this; so would taking over
   // their sync.
-  function run(mutationFnName: string, phaseKeys: string[], mutate: () => void): Promise<void> {
-    for (const phaseKey of phaseKeys) setPhase(phaseKey, "queued")
-    // autoCommit off: mutate() would otherwise self-commit and race the
-    // explicit commit below into "no longer pending".
+  function run(tableId: string, mutationFnName: string, phaseKeys: string[], mutate: () => void): Promise<void> {
+    const subject = identity() ?? null
     const isProv = Boolean(config.provisional?.())
-    const tx = executor.createOfflineTransaction({
-      mutationFnName,
-      autoCommit: false,
-      metadata: { subject: identity() ?? null, ...(isProv ? { provisional: true } : {}) },
-    })
-    tx.mutate(mutate)
-    return tx.commit().then(() => undefined)
+    const execute = () => {
+      if (disposed) throw new Error(`collection ${tableId} client was disposed while recovering`)
+      if ((identity() ?? null) !== subject) {
+        throw new Error(`collection ${tableId} account changed while recovering`)
+      }
+      for (const phaseKey of phaseKeys) setPhase(phaseKey, "queued")
+      // autoCommit off: mutate() would otherwise self-commit and race the
+      // explicit commit below into "no longer pending".
+      const tx = executor.createOfflineTransaction({
+        mutationFnName,
+        autoCommit: false,
+        metadata: { subject, ...(isProv ? { provisional: true } : {}) },
+      })
+      tx.mutate(mutate)
+      return tx.commit().then(() => undefined)
+    }
+    const pendingRecovery = recoveries.get(tableId)
+    if (pendingRecovery) return pendingRecovery.then(execute)
+    if (collections[tableId].status !== "error") return execute()
+    return recoverErroredCollection(tableId).then(execute)
   }
 
   function ownerColumnsOf(t: Table | undefined): string[] {
@@ -1638,6 +1833,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       // do when a device row is read back (deviceCollection).
       if (isLocal(t)) return Promise.resolve(void collections[tableId].insert(normalizedRows.map((row) => withDefaults(t.fields, row))))
       return run(
+        tableId,
         `insert:${tableId}`,
         normalizedRows.map((row) => `${tableId}:${String(row[t.key])}`),
         () => collections[tableId].insert(normalizedRows),
@@ -1657,7 +1853,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           list.forEach((draft, i) => Object.assign(draft, normalizedEdits[i].changes))
         })
       if (isLocal(t)) return Promise.resolve(void apply())
-      return run(`update:${tableId}`, keys.map((k) => `${tableId}:${k}`), apply)
+      return run(tableId, `update:${tableId}`, keys.map((k) => `${tableId}:${k}`), apply)
     },
     remove(tableId, keys) {
       const t = byId.get(tableId)
@@ -1665,6 +1861,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       if (keys.length === 0) return Promise.resolve()
       if (isLocal(t)) return Promise.resolve(void collections[tableId].delete(keys))
       return run(
+        tableId,
         `delete:${tableId}`,
         keys.map((k) => `${tableId}:${k}`),
         () => collections[tableId].delete(keys),

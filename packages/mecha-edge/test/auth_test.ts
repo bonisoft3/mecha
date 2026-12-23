@@ -36,13 +36,13 @@ async function makePasskey(rpId = 'test.local') {
   }
 
   return {
-    register(challenge: string, origin: string) {
+    register(challenge: string, origin: string, flags = 0x41) {
       const key = isoCBOR.encode(
         new Map<number, Cbor>([[1, 2], [3, -7], [-1, 1], [-2, raw.slice(1, 33)], [-3, raw.slice(33)]]),
       )
       const authData = isoUint8Array.concat([
         rpIdHash,
-        new Uint8Array([0x41, 0, 0, 0, 0]),
+        new Uint8Array([flags, 0, 0, 0, 0]),
         new Uint8Array(16),
         new Uint8Array([0, id.length]),
         id,
@@ -1299,6 +1299,323 @@ Deno.test({
       const over = await mint('198.51.100.2')
       assert.deepEqual([...statuses, over.status], [...Array(10).fill(200), 429])
       await over.body?.cancel()
+    } finally {
+      await db.close()
+    }
+  },
+})
+
+Deno.test({
+  name: 'mecha-edge passkeys off refuses ceremonies, ends passkey sessions, and ignores stored passkeys in ways',
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const origin = 'https://test.local'
+    const rpId = 'test.local'
+    const secret = 'edge-auth-secret'
+    const issuer = 'https://accounts.google.com'
+    const db = await PGlite.create()
+    try {
+      await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+      await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+      const providers = providersFrom((k) => ({ OIDC_GOOGLE_CLIENT_ID: 'app' }[k]), { providers: ['google'] })
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+      const jwk = { ...(await crypto.subtle.exportKey('jwk', keys.publicKey)), kid: 'k1' }
+      const codes = new Map<string, { client: string; challenge: string; nonce: string }>()
+      const fetcher: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url === `${issuer}/.well-known/openid-configuration`) {
+          return Response.json({
+            issuer,
+            authorization_endpoint: `${issuer}/authorize`,
+            token_endpoint: `${issuer}/token`,
+            jwks_uri: `${issuer}/jwks`,
+          })
+        }
+        if (url === `${issuer}/jwks`) return Response.json({ keys: [jwk] })
+        if (url === `${issuer}/token`) {
+          const form = new URLSearchParams(String(init?.body))
+          const grant = codes.get(form.get('code') ?? '')
+          codes.delete(form.get('code') ?? '')
+          if (!grant || (await sha256url(form.get('code_verifier') ?? '')) !== grant.challenge) {
+            return Response.json({ error: 'invalid_grant' }, { status: 400 })
+          }
+          const b64 = (s: string) => encodeBase64Url(new TextEncoder().encode(s))
+          const head = b64(JSON.stringify({ alg: 'ES256', kid: 'k1', typ: 'JWT' }))
+          const body = b64(JSON.stringify({
+            iss: issuer,
+            aud: grant.client,
+            sub: 'g-off',
+            name: 'Ada',
+            email: 'ada@example.test',
+            email_verified: true,
+            nonce: grant.nonce,
+            exp: Math.floor(Date.now() / 1000) + 300,
+          }))
+          const sig = new Uint8Array(
+            await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(`${head}.${body}`)),
+          )
+          return Response.json({ id_token: `${head}.${body}.${encodeBase64Url(sig)}` })
+        }
+        throw new Error(`unexpected fetch ${url}`)
+      }
+      const baseCfg = { db, tables: ['note', 'board'], secret, origin, rpId, providers, fetcher, log: () => {}, fail: (e: unknown) => { throw e } }
+
+      // Seed an account with both a passkey and a Google link while passkeys are enabled.
+      const signup = await createEdgeCluster({ ...baseCfg, passkeys: 'signup' })
+      const key = await makePasskey(rpId)
+      const regStart = (await (await signup.handle(new Request(`${origin}/auth/register/start`, { method: 'POST', headers: { origin } }))).json()) as CeremonyStart
+      const regRes = await signup.handle(new Request(`${origin}/auth/register/verify`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin },
+        body: JSON.stringify({ state: regStart.state, response: key.register(regStart.challenge, origin) }),
+      }))
+      assert.equal(regRes.status, 200)
+      const passkeyCookie = regRes.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+      const regBody = (await regRes.json()) as AuthSession
+      await db.query(
+        `INSERT INTO mecha_auth.identity_link (provider, issuer, sub, user_id, email)
+         VALUES ('google', $1, 'g-off', $2::uuid, 'ada@example.test')`,
+        [issuer, regBody.user.id],
+      )
+
+      // Flip deployment to passkeys: "off".
+      const off = await createEdgeCluster({ ...baseCfg, passkeys: 'off' })
+      const oidcRes = await (await off.handle(new Request(`${origin}/auth/oidc`))).json() as { passkeys: string }
+      assert.equal(oidcRes.passkeys, 'off')
+
+      // Sign in with Google to get a live provider session.
+      const oidcStart = await off.handle(new Request(`${origin}/auth/oidc/google/start`, { method: 'GET', headers: { origin } }))
+      const authUrl = new URL(oidcStart.headers.get('location')!)
+      const stateCookie = oidcStart.headers.getSetCookie().find((c) => c.startsWith(`${STATE_COOKIE}_google=`))!.split(';')[0]
+      codes.set('c-off', { client: authUrl.searchParams.get('client_id')!, challenge: authUrl.searchParams.get('code_challenge')!, nonce: authUrl.searchParams.get('nonce')! })
+      const cb = await off.handle(new Request(`${origin}/auth/oidc/google/callback?code=c-off&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`, {
+        headers: { cookie: stateCookie },
+      }))
+      assert.equal(cb.status, 303)
+      const providerCookie = cb.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+
+      for (const path of [
+        '/auth/register/start',
+        '/auth/register/verify',
+        '/auth/login/start',
+        '/auth/login/verify',
+        '/auth/ways/passkey',
+        '/auth/ways/passkey/verify',
+        '/auth/step-up/start',
+        '/auth/step-up/verify',
+      ]) {
+        const res = await off.handle(new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+          body: '{}',
+        }))
+        assert.equal(res.status, 403, `${path} should return 403`)
+        assert.deepEqual(await res.json(), { error: 'passkeys are turned off here' })
+      }
+
+      // Existing passkey session ends on next exchange.
+      const stale = await off.handle(new Request(`${origin}/auth/session`, { method: 'POST', headers: { origin, cookie: passkeyCookie } }))
+      assert.equal(stale.status, 401)
+
+      // Provider session sees recent: true, cannot remove its only usable way (Google), and can remove the stale passkey.
+      const waysRes = await off.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { origin, cookie: providerCookie } }))
+      assert.equal(waysRes.status, 200)
+      const ways = await waysRes.json() as { recent: boolean; ways: Array<{ kind: string; id?: string; removable: boolean }> }
+      assert.equal(ways.recent, true)
+      const passkeyWay = ways.ways.find((w) => w.kind === 'passkey')
+      assert.ok(passkeyWay?.id)
+      assert.equal(passkeyWay.removable, true)
+      assert.equal(ways.ways.find((w) => w.kind === 'provider')?.removable, false)
+
+      // Also verify removing a non-current provider link fails with "last" when only a disabled passkey would remain.
+      const googleAlt = await off.handle(new Request(`${origin}/auth/ways/remove`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: JSON.stringify({ kind: 'provider', provider: 'google', issuer, sub: 'g-off' }),
+      }))
+      assert.equal(googleAlt.status, 409)
+      assert.deepEqual(await googleAlt.json(), { error: 'the way this device signed in by' })
+
+      // A ready delayed recovery started before switching off must not leak
+      // into pendingRecovery or grant recent: true to a stale provider session.
+      const staleSince = Math.floor(Date.now() / 1000) - 3600
+      const staleJwt = await signJwt(secret, {
+        purpose: 'device-session',
+        sub: regBody.user.id,
+        way: { kind: 'provider', provider: 'google', issuer, sub: 'g-off' },
+        sid: randomToken(16),
+        since: staleSince,
+        acr: 'loa1',
+        amr: ['fed'],
+        auth_time: staleSince,
+        exp: Math.floor(Date.now() / 1000) + 3600,
+      })
+      const cookieName = providerCookie.slice(0, providerCookie.indexOf('='))
+      const staleProviderCookie = `${cookieName}=${staleJwt}`
+      await db.query(
+        `INSERT INTO mecha_auth.pending_recovery
+           (id, user_id, requested_by, session_binding, cancel_token_hash, notified_at, ready_at, expires_at)
+         VALUES ('rec-off', $1::uuid, $2::text::jsonb, $3, 'hash-off', now() - interval '1 hour', now() - interval '1 minute', now() + interval '1 hour')`,
+        [regBody.user.id, JSON.stringify({ kind: 'provider', provider: 'google', issuer, sub: 'g-off' }), await sha256url(staleJwt)],
+      )
+      const offRecovery = await createEdgeCluster({ ...baseCfg, passkeys: 'off', recovery: { delaySeconds: 0, codes: true } })
+      const staleWaysRes = await offRecovery.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { origin, cookie: staleProviderCookie } }))
+      assert.equal(staleWaysRes.status, 200)
+      const staleWays = await staleWaysRes.json() as { recent: boolean; pendingRecovery: unknown }
+      assert.equal(staleWays.recent, false)
+      assert.equal(staleWays.pendingRecovery, null)
+
+      const removePasskey = await off.handle(new Request(`${origin}/auth/ways/remove`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: JSON.stringify({ kind: 'passkey', id: passkeyWay.id }),
+      }))
+      assert.equal(removePasskey.status, 200)
+      assert.deepEqual(await removePasskey.json(), { removed: true })
+    } finally {
+      await db.close()
+    }
+  },
+})
+
+Deno.test({
+  name: 'mecha-edge passkeys step-up blocks standalone passkey signup/login, allows enrollment and step-up, and keeps the last provider link',
+  sanitizeOps: false,
+  sanitizeResources: false,
+  async fn() {
+    const origin = 'https://test.local'
+    const rpId = 'test.local'
+    const secret = 'edge-auth-secret'
+    const issuer = 'https://accounts.google.com'
+    const db = await PGlite.create()
+    try {
+      await db.exec(await Deno.readTextFile(new URL('../../../services/database/rls/rls.sql', import.meta.url)))
+      await db.exec(await Deno.readTextFile(new URL('fixture.sql', import.meta.url)))
+      const providers = providersFrom((k) => ({ OIDC_GOOGLE_CLIENT_ID: 'app' }[k]), { providers: ['google'] })
+      const keys = await crypto.subtle.generateKey({ name: 'ECDSA', namedCurve: 'P-256' }, true, ['sign', 'verify'])
+      const jwk = { ...(await crypto.subtle.exportKey('jwk', keys.publicKey)), kid: 'k1' }
+      const codes = new Map<string, { client: string; challenge: string; nonce: string }>()
+      const fetcher: typeof fetch = async (input, init) => {
+        const url = String(input)
+        if (url === `${issuer}/.well-known/openid-configuration`) {
+          return Response.json({
+            issuer,
+            authorization_endpoint: `${issuer}/authorize`,
+            token_endpoint: `${issuer}/token`,
+            jwks_uri: `${issuer}/jwks`,
+          })
+        }
+        if (url === `${issuer}/jwks`) return Response.json({ keys: [jwk] })
+        if (url === `${issuer}/token`) {
+          const form = new URLSearchParams(String(init?.body))
+          const grant = codes.get(form.get('code') ?? '')
+          codes.delete(form.get('code') ?? '')
+          if (!grant || (await sha256url(form.get('code_verifier') ?? '')) !== grant.challenge) {
+            return Response.json({ error: 'invalid_grant' }, { status: 400 })
+          }
+          const b64 = (s: string) => encodeBase64Url(new TextEncoder().encode(s))
+          const head = b64(JSON.stringify({ alg: 'ES256', kid: 'k1', typ: 'JWT' }))
+          const body = b64(JSON.stringify({
+            iss: issuer,
+            aud: grant.client,
+            sub: 'g-step-up',
+            name: 'Grace',
+            email: 'grace@example.test',
+            email_verified: true,
+            nonce: grant.nonce,
+            exp: Math.floor(Date.now() / 1000) + 300,
+          }))
+          const sig = new Uint8Array(
+            await crypto.subtle.sign({ name: 'ECDSA', hash: 'SHA-256' }, keys.privateKey, new TextEncoder().encode(`${head}.${body}`)),
+          )
+          return Response.json({ id_token: `${head}.${body}.${encodeBase64Url(sig)}` })
+        }
+        throw new Error(`unexpected fetch ${url}`)
+      }
+      const cluster = await createEdgeCluster({ db, tables: ['note', 'board'], secret, origin, rpId, providers, fetcher, passkeys: 'step-up', recovery: { delaySeconds: 0, codes: true }, log: () => {}, fail: (e: unknown) => { throw e } })
+      const oidcRes = await (await cluster.handle(new Request(`${origin}/auth/oidc`))).json() as { passkeys: string }
+      assert.equal(oidcRes.passkeys, 'step-up')
+
+      for (const path of ['/auth/register/start', '/auth/register/verify', '/auth/login/start', '/auth/login/verify']) {
+        const res = await cluster.handle(new Request(`${origin}${path}`, {
+          method: 'POST',
+          headers: { 'content-type': 'application/json', origin },
+          body: '{}',
+        }))
+        assert.equal(res.status, 403, `${path} should return 403`)
+        assert.deepEqual(await res.json(), { error: 'passkeys here are for step-up only' })
+      }
+
+      // Sign in with Google, enroll a passkey, and step up with it.
+      const oidcStart = await cluster.handle(new Request(`${origin}/auth/oidc/google/start`, { method: 'GET', headers: { origin } }))
+      const authUrl = new URL(oidcStart.headers.get('location')!)
+      const stateCookie = oidcStart.headers.getSetCookie().find((c) => c.startsWith(`${STATE_COOKIE}_google=`))!.split(';')[0]
+      codes.set('c-step', { client: authUrl.searchParams.get('client_id')!, challenge: authUrl.searchParams.get('code_challenge')!, nonce: authUrl.searchParams.get('nonce')! })
+      const cb = await cluster.handle(new Request(`${origin}/auth/oidc/google/callback?code=c-step&state=${encodeURIComponent(authUrl.searchParams.get('state')!)}`, {
+        headers: { cookie: stateCookie },
+      }))
+      assert.equal(cb.status, 303)
+      const providerCookie = cb.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+
+      const key = await makePasskey(rpId)
+      const enrollStart = await cluster.handle(new Request(`${origin}/auth/ways/passkey`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: '{}',
+      }))
+      assert.equal(enrollStart.status, 200)
+      const enrollOpts = await enrollStart.json() as CeremonyStart
+      const enrollVerify = await cluster.handle(new Request(`${origin}/auth/ways/passkey/verify`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: JSON.stringify({ state: enrollOpts.state, response: key.register(enrollOpts.challenge, origin, 0x45) }),
+      }))
+      assert.equal(enrollVerify.status, 200)
+
+      const stepUpStart = await cluster.handle(new Request(`${origin}/auth/step-up/start`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: '{}',
+      }))
+      assert.equal(stepUpStart.status, 200)
+      const stepUpOpts = await stepUpStart.json() as CeremonyStart
+      const stepUpVerify = await cluster.handle(new Request(`${origin}/auth/step-up/verify`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: providerCookie },
+        body: JSON.stringify({ state: stepUpOpts.state, response: await key.login(stepUpOpts.challenge, origin, 1, 0x05) }),
+      }))
+      assert.equal(stepUpVerify.status, 200)
+      const passkeyCookie = stepUpVerify.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(';')[0]
+
+      assert.equal((await cluster.handle(new Request(`${origin}/auth/session`, { method: 'POST', headers: { origin, cookie: passkeyCookie } }))).status, 200)
+      assert.equal((await cluster.handle(new Request(`${origin}/auth/step-up/check`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: passkeyCookie },
+        body: JSON.stringify({ level: 'strong' }),
+      }))).status, 200)
+
+      // Two step-up-only passkeys with one provider and no recovery codes are
+      // still not recoverable: neither passkey can sign in if the provider is lost.
+      await db.query(
+        `INSERT INTO mecha_auth.webauthn_credential (id, user_id, public_key, counter)
+         SELECT 'second-step-up-key', user_id, public_key, 0 FROM mecha_auth.webauthn_credential LIMIT 1`,
+      )
+      const waysRes = await cluster.handle(new Request(`${origin}/auth/ways`, { method: 'POST', headers: { origin, cookie: passkeyCookie } }))
+      assert.equal(waysRes.status, 200)
+      const waysBody = await waysRes.json() as { recoverable: boolean; ways: Array<{ kind: string; current: boolean; removable: boolean }> }
+      assert.equal(waysBody.recoverable, false)
+      assert.equal(waysBody.ways.find((w) => w.kind === 'provider')?.removable, false)
+      assert.equal(waysBody.ways.find((w) => w.kind === 'passkey' && !w.current)?.removable, true)
+
+      // Removing the account's sole provider link is refused even with a passkey enrolled.
+      const removeProvider = await cluster.handle(new Request(`${origin}/auth/ways/remove`, {
+        method: 'POST',
+        headers: { 'content-type': 'application/json', origin, cookie: passkeyCookie },
+        body: JSON.stringify({ kind: 'provider', provider: 'google', issuer, sub: 'g-step-up' }),
+      }))
+      assert.equal(removeProvider.status, 409)
+      assert.deepEqual(await removeProvider.json(), { error: 'the last way in' })
     } finally {
       await db.close()
     }

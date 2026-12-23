@@ -102,21 +102,24 @@ export function expandedSink(effect: string, sink: Sink, env: { readonly [name: 
 
 /** What the deployment's section says of sign-in, its broker expanded from
  * `env` and held to an https origin without a path; none where the section
- * carries no identity. `passkeys` is stated only where it is `enrolled`. A
- * refusal names the deployment and the setting, never what the broker
- * expanded to, which may be a secret's. */
-export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string; passkeys?: "enrolled"; exchange?: Json } | undefined {
+ * carries no identity. `passkeys` is stated only where it is `enrolled`,
+ * `step-up`, or `off`. A refusal names the deployment and the setting, never
+ * what the broker expanded to, which may be a secret's. */
+export function identityOf(deployment: Deployment, env: { readonly [name: string]: string | undefined }): { providers: string[]; broker?: string; passkeys?: "enrolled" | "step-up" | "off"; exchange?: Json } | undefined {
   const id = deployment.section.identity as { [key: string]: unknown } | undefined;
   if (id === undefined) return undefined;
   const at = `deployment ${deployment.name}'s identity`;
   const { providers, broker: template, passkeys, exchange, ...rest } = object(id) ? id : { providers: undefined, broker: undefined, passkeys: undefined, exchange: undefined };
   if (
     !object(id) || Object.keys(rest).length > 0 || !Array.isArray(providers) || !providers.every((p) => typeof p === "string") ||
-    (template !== undefined && typeof template !== "string") || (passkeys !== undefined && passkeys !== "enrolled") ||
+    (template !== undefined && typeof template !== "string") ||
+    (passkeys !== undefined && passkeys !== "enrolled" && passkeys !== "step-up" && passkeys !== "off") ||
     (exchange !== undefined && !object(exchange))
-  ) throw new Error(`${at} is not {providers, broker?, passkeys?: "enrolled", exchange?}: generate the app`);
+  ) throw new Error(`${at} is not {providers, broker?, passkeys?: "enrolled" | "step-up" | "off", exchange?}: generate the app`);
   if (passkeys === "enrolled" && providers.length === 0) throw new Error(`${at} enrolls passkeys and offers no provider to make an account through: generate the app`);
-  const mode = passkeys === undefined ? {} : { passkeys: "enrolled" as const };
+  if (passkeys === "step-up" && providers.length === 0) throw new Error(`${at} restricts passkeys to step-up and offers no provider to sign in through: generate the app`);
+  if (passkeys === "off" && providers.length === 0) throw new Error(`${at} turns passkeys off and offers no provider to sign in through: generate the app`);
+  const mode: { passkeys?: "enrolled" | "step-up" | "off" } = passkeys === undefined ? {} : { passkeys };
   // An exchange's keys may name the variable a deployment's secret sits in.
   const exchanged = exchange === undefined ? {} : { exchange: expand(exchange as Json, env, `${at}.exchange`) };
   if (template === undefined) return { providers: [...providers], ...mode, ...exchanged };

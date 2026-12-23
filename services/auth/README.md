@@ -74,9 +74,20 @@ names its account (a resident key).
 - A registration's challenge is spent with the account it makes, and stays
   spent after that account is deleted: one answer makes one account, once.
 - A deployment whose identity in config.json says `passkeys: "enrolled"`
-  refuses both (403): a passkey then makes no account and promotes no guest,
-  and is a way in only once an account adds it at [Ways in](#ways-in).
-  Otherwise, the above. `GET /auth/oidc` answers the mode as `passkeys`.
+  refuses both registration endpoints (403): a passkey then makes no account
+  and promotes no guest, and is a way in only once an account adds it at
+  [Ways in](#ways-in). A deployment saying `passkeys: "step-up"` also refuses
+  standalone passkey login (`login/start`, `login/verify`) with 403 and keeps
+  passkeys out of the account's standalone sign-in count (so the last provider
+  link cannot be removed), while allowing in-session enrollment
+  (`ways/passkey`, `ways/passkey/verify`) and WebAuthn step-up (`step-up/start`,
+  `step-up/verify`). A deployment saying `passkeys: "off"` refuses all passkey
+  endpoints (`register/*`, `login/*`, `ways/passkey`, `ways/passkey/verify`,
+  `step-up/start`, `step-up/verify`) with 403, ends existing passkey sessions
+  at their next exchange, and ignores stored passkeys for `recent`,
+  `recoverable`, delayed recovery, and link-removal guards while leaving them
+  visible to remove. Otherwise, the above. `GET /auth/oidc` answers the mode as
+  `passkeys`.
 - `POST /auth/rename {name}` with a session renames its account, guest or
   person: the handle's name changes and its suffix stays (400, 409 as above),
   and the session comes back issued again as it was signed in and until it

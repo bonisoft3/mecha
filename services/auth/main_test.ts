@@ -599,6 +599,106 @@ Deno.test({
   },
 });
 
+Deno.test({
+  name: "passkeys off refuses every passkey ceremony, ends passkey sessions, and ignores stored passkeys in ways and unlink guards",
+  ...opts,
+  async fn() {
+    const providers = providersFrom((k) => k === "OIDC_GOOGLE_CLIENT_ID" ? "app" : undefined, { providers: ["google"] });
+    const serve = createHandler({ passkeys: "off", providers });
+    assertEquals((await (await serve(new Request("http://auth/auth/oidc"))).json()).passkeys, "off");
+
+    const owner = await account();
+    const googleLink = { provider: "google", issuer: "https://accounts.google.com", sub: "g-off" };
+    await sql`INSERT INTO mecha_auth.identity_link (provider, issuer, sub, user_id, email)
+      VALUES (${googleLink.provider}, ${googleLink.issuer}, ${googleLink.sub}, ${owner.user.id}::uuid, 'off@example.test')`;
+    const providerCookie = await (await import("./session.ts")).deviceSession({
+      secret: Deno.env.get("JWT_SECRET")!,
+      origin: () => `https://${door}`,
+      still: async () => ({ id: owner.user.id, handle: owner.user.handle }),
+      issue: async () => "t",
+    }).signedIn(
+      new Request(`https://${door}/auth/session`, { headers: { origin: `https://${door}` } }),
+      owner.user.id,
+      { kind: "provider", ...googleLink },
+      { acr: "loa1", amr: ["fed"], auth_time: Math.floor(Date.now() / 1000) },
+    );
+    const providerPair = providerCookie.find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(";")[0];
+    const eq = providerPair.indexOf("=");
+    const providerJar: Record<string, string> = { [providerPair.slice(0, eq)]: providerPair.slice(eq + 1) };
+
+    for (const path of [
+      "/auth/register/start",
+      "/auth/register/verify",
+      "/auth/login/start",
+      "/auth/login/verify",
+      "/auth/ways/passkey",
+      "/auth/ways/passkey/verify",
+      "/auth/step-up/start",
+      "/auth/step-up/verify",
+    ]) {
+      const res = await serve(atDoor(path, {}, door, undefined, providerJar, `https://${door}`));
+      assertEquals(res.status, 403, `${path} should return 403`);
+      assertEquals((await res.json()).error, "passkeys are turned off here", `${path} error`);
+    }
+
+    // Existing passkey session ends on next exchange.
+    assertEquals((await serve(atDoor("/auth/session", {}, door, undefined, owner.jar, `https://${door}`))).status, 401);
+
+    // Provider session sees stored passkey as removable, gets recent: true, cannot remove last provider link, and can remove stale passkey.
+    const waysRes = await serve(atDoor("/auth/ways", {}, door, undefined, providerJar, `https://${door}`));
+    assertEquals(waysRes.status, 200);
+    const ways = await waysRes.json();
+    assertEquals(ways.recent, true);
+    assertEquals(ways.ways.some((w: { kind: string }) => w.kind === "passkey"), true);
+
+    const removeProvider = await serve(atDoor("/auth/ways/remove", { kind: "provider", ...googleLink }, door, undefined, providerJar, `https://${door}`));
+    assertEquals(removeProvider.status, 409);
+    const passkeyWay = ways.ways.find((w: { kind: string }) => w.kind === "passkey");
+    const removePasskey = await serve(atDoor("/auth/ways/remove", { kind: "passkey", id: passkeyWay.id }, door, undefined, providerJar, `https://${door}`));
+    assertEquals(removePasskey.status, 200);
+  },
+});
+
+Deno.test({
+  name: "passkeys step-up refuses standalone passkey signup and login while allowing enrollment, step-up, and keeping the last provider link",
+  ...opts,
+  async fn() {
+    const providers = providersFrom((k) => k === "OIDC_GOOGLE_CLIENT_ID" ? "app" : undefined, { providers: ["google"] });
+    const serve = createHandler({ passkeys: "step-up", providers });
+    assertEquals((await (await serve(new Request("http://auth/auth/oidc"))).json()).passkeys, "step-up");
+
+    const owner = await account();
+    const googleLink = { provider: "google", issuer: "https://accounts.google.com", sub: "g-step-up" };
+    await sql`INSERT INTO mecha_auth.identity_link (provider, issuer, sub, user_id, email)
+      VALUES (${googleLink.provider}, ${googleLink.issuer}, ${googleLink.sub}, ${owner.user.id}::uuid, 'stepup@example.test')`;
+
+    for (const path of ["/auth/register/start", "/auth/register/verify", "/auth/login/start", "/auth/login/verify"]) {
+      const res = await serve(atDoor(path, {}, door));
+      assertEquals(res.status, 403, `${path} should return 403`);
+      assertEquals((await res.json()).error, "passkeys here are for step-up only", `${path} error`);
+    }
+
+    // Enrolled passkey can step up and its session stays valid.
+    const stepUpStart = await serve(atDoor("/auth/step-up/start", {}, door, undefined, owner.jar, `https://${door}`));
+    assertEquals(stepUpStart.status, 200);
+    const begun = await stepUpStart.json();
+    const stepUpVerify = await serve(atDoor("/auth/step-up/verify", {
+      state: begun.state,
+      response: await owner.key.login(begun.challenge, `https://${door}`, { counter: 1 }),
+    }, door, undefined, owner.jar, `https://${door}`));
+    assertEquals(stepUpVerify.status, 200);
+    const upgradedPair = stepUpVerify.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(";")[0];
+    const eq = upgradedPair.indexOf("=");
+    const upgradedJar: Record<string, string> = { [upgradedPair.slice(0, eq)]: upgradedPair.slice(eq + 1) };
+    assertEquals((await serve(atDoor("/auth/step-up/check", { level: "strong" }, door, undefined, upgradedJar, `https://${door}`))).status, 200);
+
+    // Last provider link cannot be removed even though a passkey is enrolled.
+    const removeLastProvider = await serve(atDoor("/auth/ways/remove", { kind: "provider", ...googleLink }, door, undefined, upgradedJar, `https://${door}`));
+    assertEquals(removeLastProvider.status, 409);
+    assertEquals((await removeLastProvider.json()).error, "the last way in");
+  },
+});
+
 async function mint(table: string) {
   const user = await sql`INSERT INTO app_user (id, handle)
     VALUES (gen_random_uuid(), ${"gk-" + crypto.randomUUID().slice(0, 8)}) RETURNING id, handle`;

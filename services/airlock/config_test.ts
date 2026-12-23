@@ -166,7 +166,11 @@ Deno.test("a deployment's broker expands from the environment and is refused nam
     assertEquals(e.message.includes(value), false);
   }
   assertThrows(() => identityOf(brokered, {}), Error, "BROKER is not set (deployment staging's identity.broker)");
-  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?, passkeys?: \"enrolled\", exchange?}");
+  assertEquals(identityOf(signing({ providers: ["google"], passkeys: "step-up" }), {}), { providers: ["google"], passkeys: "step-up" });
+  assertThrows(() => identityOf(signing({ providers: [], passkeys: "step-up" }), {}), Error, "deployment staging's identity restricts passkeys to step-up and offers no provider to sign in through");
+  assertEquals(identityOf(signing({ providers: ["google"], passkeys: "off" }), {}), { providers: ["google"], passkeys: "off" });
+  assertThrows(() => identityOf(signing({ providers: [], passkeys: "off" }), {}), Error, "deployment staging's identity turns passkeys off and offers no provider to sign in through");
+  assertThrows(() => identityOf(signing({ providers: "email" }), {}), Error, "deployment staging's identity is not {providers, broker?, passkeys?: \"enrolled\" | \"step-up\" | \"off\", exchange?}");
 });
 
 Deno.test("a deployment's exchange keys expand from the environment, refused naming the setting when unset", () => {

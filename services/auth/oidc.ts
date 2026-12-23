@@ -317,7 +317,7 @@ export type Config = {
   providers: Record<string, Provider>;
   /** What a passkey may do here, which the terminal draws its sign-in by;
    * unstated, it signs up. */
-  passkeys?: "signup" | "enrolled";
+  passkeys?: "signup" | "enrolled" | "step-up" | "off";
   links: Links;
   admit?: (proof: Proof) => Promise<void>;
   device: Device;

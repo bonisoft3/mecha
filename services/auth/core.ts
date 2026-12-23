@@ -144,12 +144,15 @@ export const GUEST_TTL_S = 24 * 3600;
 /** A link's removal that would leave the account's passkeys unadmitted. */
 class StrandsPasskeys extends Error {}
 
-/** What a passkey may do: make an account and sign into it (`signup`), or
+/** What a passkey may do: make an account and sign into it (`signup`),
  * only sign into an account it was enrolled in from its ways in
- * (`enrolled`), an app whose accounts come from its providers. */
-export type Passkeys = "signup" | "enrolled";
+ * (`enrolled`), serve only for in-session step-up (`step-up`), or stay
+ * disabled for provider-only deployments (`off`). */
+export type Passkeys = "signup" | "enrolled" | "step-up" | "off";
 
 const ENROLLED_ONLY = "a passkey here is enrolled from an account's ways in";
+const PASSKEYS_STEP_UP_ONLY = "passkeys here are for step-up only";
+const PASSKEYS_OFF = "passkeys are turned off here";
 
 export type AuthCoreConfig = {
   admission?: boolean;
@@ -292,6 +295,10 @@ async function spend(q: Query, challenge: string, exp: number): Promise<boolean>
 export function authCore(cfg: AuthCoreConfig) {
   const { db, secret } = cfg;
   const accountsOnly = cfg.accountsOnly || cfg.admission;
+  const passkeysOff = cfg.passkeys === "off";
+  const passkeysStepUpOnly = cfg.passkeys === "step-up";
+  const passkeySignsIn = !passkeysOff && !passkeysStepUpOnly;
+  const activePasskey = (q: Query, id: string) => passkeysOff ? Promise.resolve(false) : hasPasskey(q, id);
   // Guests are admission's to decide only where the app says so.
   const admittedGuests = cfg.admission === true && cfg.admissionGuests === true;
   const guestMints = perMinute(cfg.guestMintsPerMinute ?? GUEST_MINTS_PER_MINUTE);
@@ -337,7 +344,7 @@ export function authCore(cfg: AuthCoreConfig) {
     const isRecent = since !== null && since >= Math.floor(Date.now() / 1000) - RECENT_S;
     let readyRecoveryId: string | null = null;
     if (recent) {
-      if (await hasPasskey(q, id) && !freshPasskey(by)) {
+      if (await activePasskey(q, id) && !freshPasskey(by)) {
         if (!allowRecovery) return { ok: false, readyRecoveryId: null };
         const ready = await hasReadyRecovery(q, id);
         if (!ready) return { ok: false, readyRecoveryId: null };
@@ -800,6 +807,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (way.kind === "provider") return await providerStands(way, sub);
     return await db.tx(async (q) => {
       if (way.kind === "passkey") {
+        if (passkeysOff) return null;
         const [u] = await q(
           `select u.handle from mecha_auth.webauthn_credential c join app_user u on u.id = c.user_id
              where c.id = $1 and c.user_id = $2::uuid`,
@@ -840,7 +848,7 @@ export function authCore(cfg: AuthCoreConfig) {
     if (own.way.kind === "guest") return jsonError(guestStatus, "a guest's ways in are signing in");
     if (recent) {
       const isRecent = own.since !== null && own.since >= now() - RECENT_S;
-      if (await hasPasskey(db.query, own.user.id) && !freshPasskey(own)) {
+      if (await activePasskey(db.query, own.user.id) && !freshPasskey(own)) {
         if (!allowRecovery) {
           return json(401, isRecent
             ? { error: "insufficient_user_authentication", acr_values: "phr", max_age: RECENT_S }
@@ -938,10 +946,10 @@ export function authCore(cfg: AuthCoreConfig) {
     });
     const { listed, codes, pending, recentEvents, r } = state;
     // A provider this deployment no longer signs in by is no way back in.
-    const usable = listed.filter((w) => w.kind === "passkey" || Object.values(cfg.providers).some((p) => p.issuer === w.issuer));
+    const usable = listed.filter((w) => w.kind === "passkey" ? passkeySignsIn : Object.values(cfg.providers).some((p) => p.issuer === w.issuer));
     const remaining = recoveryCodesEnabled ? Number(codes?.remaining ?? 0) : 0;
     const total = recoveryCodesEnabled ? Number(codes?.total ?? 0) : 0;
-    const passkeyCount = listed.filter((w) => w.kind === "passkey").length;
+    const passkeyCount = passkeysOff ? 0 : listed.filter((w) => w.kind === "passkey").length;
     const hasPasskeyWay = passkeyCount > 0;
     const notifierConfigured = Boolean(cfg.recovery?.onSecurityEvent);
     const providerLinks = listed.filter((w): w is Extract<Listed, { kind: "provider" }> => w.kind === "provider");
@@ -954,14 +962,15 @@ export function authCore(cfg: AuthCoreConfig) {
     const hasDelayedRecoveryPath = recoveryEnabled && notifierConfigured &&
       fallbackWays.some((way) => selectRecipients(providerLinks, way).some((rec) => rec.independent));
     const canRestoreLostPasskey = passkeyCount >= 2 || hasDelayedRecoveryPath;
+    const hasBackupSignIn = usable.length >= 2 || remaining > 0;
     const recoverable = passkeyCount === 0
-      ? usable.length >= 2 || remaining > 0
-      : (recoveryEnabled ? canRestoreLostPasskey : usable.length >= 2);
+      ? hasBackupSignIn
+      : (recoveryEnabled ? canRestoreLostPasskey && (!passkeysStepUpOnly || hasBackupSignIn) : usable.length >= 2);
     const recoveryPrerequisite = recoveryEnabled && passkeyCount === 1 && fallbackWays.length > 0 && !canRestoreLostPasskey
       ? (notifierConfigured ? "contact" : "notifier")
       : null;
     const recentOk = own.since !== null && own.since >= now() - RECENT_S;
-    const activePending = recoveryEnabled ? pending : null;
+    const activePending = recoveryEnabled && !passkeysOff ? pending : null;
     const pendingReady = Boolean(activePending?.ready);
     const sameRecoverySession = Boolean(
       activePending && activePending.session_binding !== null && activePending.session_binding === own.binding,
@@ -972,6 +981,7 @@ export function authCore(cfg: AuthCoreConfig) {
       ways: listed.map((w) => ({
         ...w,
         current: isWay(w, own.way),
+        removable: !isWay(w, own.way) && usable.some((u) => u !== w),
         ...(w.kind === "provider" && cfg.providers[w.provider]?.brokered === true && cfg.providers[w.provider]?.issuer === w.issuer
           ? { manageUrl: `${OIDC_PREFIX}/${encodeURIComponent(w.provider)}/manage` }
           : {}),
@@ -1043,7 +1053,7 @@ export function authCore(cfg: AuthCoreConfig) {
       if (target === undefined) return "none";
       if (isWay(target, own.way)) return "current";
       const remainingUsable = listed.filter((w) =>
-        w !== target && (w.kind === "passkey" || Object.values(cfg.providers).some((p) => p.issuer === w.issuer))
+        w !== target && (w.kind === "passkey" ? passkeySignsIn : Object.values(cfg.providers).some((p) => p.issuer === w.issuer))
       );
       if (remainingUsable.length === 0) return "last";
       if (target.kind === "passkey") await q("delete from mecha_auth.webauthn_credential where id = $1 and user_id = $2::uuid", [target.id, own.user.id]);
@@ -1051,7 +1061,7 @@ export function authCore(cfg: AuthCoreConfig) {
         // An app admitting passkeys by the account's links would refuse them
         // once the link that admits them goes; the removal rolls back.
         const asPasskey: Proof = { signin: { method: "passkey" } };
-        const guarded = cfg.admission === true && listed.some((w) => w.kind === "passkey");
+        const guarded = !passkeysOff && cfg.admission === true && listed.some((w) => w.kind === "passkey");
         const before = guarded && await admitted(own.user.id, asPasskey, q);
         await q(
           "delete from mecha_auth.identity_link where issuer = $1 and sub = $2 and user_id = $3::uuid",
@@ -1220,7 +1230,7 @@ export function authCore(cfg: AuthCoreConfig) {
     const pre = await db.tx(async (q) => {
       const authz = await authorize(q, own.user.id, own, false);
       if (!authz.ok) return { error: jsonError(401, "not signed in") };
-      if (!(await hasPasskey(q, own.user.id))) return { error: jsonError(409, "no passkey to recover") };
+      if (!(await activePasskey(q, own.user.id))) return { error: jsonError(409, "no passkey to recover") };
       if (freshPasskey(own)) return { error: jsonError(409, "already verified with passkey") };
       const linkRows = await q(
         `select provider, issuer, sub, email from mecha_auth.identity_link
@@ -1286,7 +1296,7 @@ export function authCore(cfg: AuthCoreConfig) {
         await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
         return { error: jsonError(401, "not signed in") };
       }
-      if (!(await hasPasskey(q, own.user.id))) {
+      if (!(await activePasskey(q, own.user.id))) {
         await q(`delete from mecha_auth.pending_recovery where id = $1 and notified_at is null and cancelled_at is null`, [recoveryId]);
         return { error: jsonError(409, "no passkey to recover") };
       }
@@ -1429,6 +1439,7 @@ export function authCore(cfg: AuthCoreConfig) {
   /** A passkey's creation options for the account, its own passkeys
    * excluded so an authenticator holding one makes no second. */
   async function addPasskeyStart(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
     const own = await owner(req, true, 403, true);
     if (own instanceof Response) return own;
     const held = await db.query("select id from mecha_auth.webauthn_credential where user_id = $1::uuid", [own.user.id]);
@@ -1447,6 +1458,7 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function addPasskeyVerify(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
     const own = await owner(req, true, 403, true);
     if (own instanceof Response) return own;
     const body = await readBody(req);
@@ -1585,6 +1597,8 @@ export function authCore(cfg: AuthCoreConfig) {
   // --- Passkeys -----------------------------------------------------------
 
   async function registerStart(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
+    if (passkeysStepUpOnly) return jsonError(403, PASSKEYS_STEP_UP_ONLY);
     if (cfg.passkeys === "enrolled") return jsonError(403, ENROLLED_ONLY);
     const subject = await subjectOf(req);
     if (subject === "refused") return jsonError(401, "invalid token");
@@ -1629,6 +1643,8 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function registerVerify(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
+    if (passkeysStepUpOnly) return jsonError(403, PASSKEYS_STEP_UP_ONLY);
     if (cfg.passkeys === "enrolled") return jsonError(403, ENROLLED_ONLY);
     const body = await readBody(req);
     if (!body) return jsonError(400, "invalid json body");
@@ -1687,6 +1703,8 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function loginStart(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
+    if (passkeysStepUpOnly) return jsonError(403, PASSKEYS_STEP_UP_ONLY);
     // Usernameless by doctrine: allowCredentials is empty so the authenticator
     // surfaces its discoverable (resident) credentials for this RP.
     const options = await generateAuthenticationOptions({ rpID: cfg.rpId(req), allowCredentials: [] });
@@ -1876,6 +1894,7 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function stepUpStart(req: Request): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
     const own = await owner(req, false);
     if (own instanceof Response) return own;
     const keys = await db.query("select id from mecha_auth.webauthn_credential where user_id = $1::uuid order by id", [own.user.id]);
@@ -1890,6 +1909,8 @@ export function authCore(cfg: AuthCoreConfig) {
   }
 
   async function loginVerify(req: Request, stepUp = false): Promise<Response> {
+    if (passkeysOff) return jsonError(403, PASSKEYS_OFF);
+    if (!stepUp && passkeysStepUpOnly) return jsonError(403, PASSKEYS_STEP_UP_ONLY);
     // A guest signs in with its token, so a passkey that is another account's
     // is OpenID Connect's `login_required` rather than a silent switch.
     const subject = await subjectOf(req);

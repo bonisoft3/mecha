@@ -59,14 +59,22 @@ Deno.test("a deployment's passkeys mode is its section's, signup where it states
   const path = await written({
     dev: { tier: "dev", target: "compose", identity: { providers: [] } },
     live: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "enrolled" } },
+    stepUp: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "step-up" } },
+    off: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "off" } },
     alone: { tier: "production", target: "k8s", identity: { providers: [], passkeys: "enrolled" } },
-    odd: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "off" } },
+    stepUpAlone: { tier: "production", target: "k8s", identity: { providers: [], passkeys: "step-up" } },
+    offAlone: { tier: "production", target: "k8s", identity: { providers: [], passkeys: "off" } },
+    odd: { tier: "production", target: "k8s", identity: { providers: ["google"], passkeys: "never" } },
   });
   const at = (name: string) => deploymentIdentity({ ...PROGRAM, PRONTO_CONFIG: path, PRONTO_DEPLOYMENT: name });
   assertEquals((await at("dev")).passkeys, "signup");
   assertEquals((await at("live")).passkeys, "enrolled");
+  assertEquals((await at("stepUp")).passkeys, "step-up");
+  assertEquals((await at("off")).passkeys, "off");
   await assertRejects(() => at("alone"), Error, "deployment alone's identity enrolls passkeys and offers no provider");
-  await assertRejects(() => at("odd"), Error, "deployment odd's identity is not {providers, broker?, passkeys?: \"enrolled\", exchange?}");
+  await assertRejects(() => at("stepUpAlone"), Error, "deployment stepUpAlone's identity restricts passkeys to step-up and offers no provider");
+  await assertRejects(() => at("offAlone"), Error, "deployment offAlone's identity turns passkeys off and offers no provider");
+  await assertRejects(() => at("odd"), Error, "deployment odd's identity is not {providers, broker?, passkeys?: \"enrolled\" | \"step-up\" | \"off\", exchange?}");
   // A stack generated before the mode moved here would otherwise sign up where it enrolled.
   await assertRejects(() => deploymentIdentity({ ...PROGRAM, PRONTO_CONFIG: path, PRONTO_DEPLOYMENT: "live", AUTH_PASSKEYS: "enrolled" }), Error, "AUTH_PASSKEYS is set, but the passkeys mode is the deployment's identity");
 });

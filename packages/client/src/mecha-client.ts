@@ -1340,6 +1340,11 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       stopError()
     }
   }
+  const adoptedMetadata = new Map<string, { adoptedFrom: string | null; subject: string; provisional: false }>()
+  const effectiveMetadata = (tx: any) => {
+    const adopted = typeof tx?.id === "string" ? adoptedMetadata.get(tx.id) : undefined
+    return adopted ? { ...tx?.metadata, ...adopted } : tx?.metadata
+  }
   const assertMutationAccount = (tableId: string, metadata: any) => {
     if (disposed) {
       throw new Error(`collection ${tableId} client was disposed while preparing mutation acknowledgement`)
@@ -1380,8 +1385,9 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`insert:${t.id}`] = async ({ transaction, idempotencyKey }: any) => {
       const release = await mutationLease(t.id)
       try {
-        assertMutationAccount(t.id, transaction.metadata)
-        const row = rebindOwner(t, transaction.mutations[0].modified, transaction.metadata)
+        const meta = effectiveMetadata(transaction)
+        assertMutationAccount(t.id, meta)
+        const row = rebindOwner(t, transaction.mutations[0].modified, meta)
         const res = await doFetch(`${crudUrl}/${t.table}`, {
           method: "POST",
           headers: headers({ Prefer: "return=representation", "Idempotency-Key": idempotencyKey }),
@@ -1389,6 +1395,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         })
         await requireOk(res, `insert ${t.table}`)
         await confirmWrite(t.id, res, `insert ${t.table}`)
+        if (typeof transaction.id === "string") adoptedMetadata.delete(transaction.id)
         setPhase(`${t.id}:${row[t.key]}`, null)
       } finally {
         release()
@@ -1397,11 +1404,12 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`update:${t.id}`] = async ({ transaction }: any) => {
       const release = await mutationLease(t.id)
       try {
-        assertMutationAccount(t.id, transaction.metadata)
+        const meta = effectiveMetadata(transaction)
+        assertMutationAccount(t.id, meta)
         const m = transaction.mutations[0]
         const key = m.key ?? m.original?.[t.key]
-        const changes = m.changes && t.access?.scope === "private" && transaction.metadata?.adoptedFrom !== undefined && m.changes[t.access.owner] === transaction.metadata.adoptedFrom
-          ? { ...m.changes, [t.access.owner]: transaction.metadata.subject }
+        const changes = m.changes && t.access?.scope === "private" && meta?.adoptedFrom !== undefined && m.changes[t.access.owner] === meta.adoptedFrom
+          ? { ...m.changes, [t.access.owner]: meta.subject }
           : m.changes
         const res = await doFetch(`${crudUrl}/${t.table}?${t.key}=eq.${encodeURIComponent(key)}`, {
           method: "PATCH",
@@ -1410,6 +1418,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         })
         await requireOk(res, `update ${t.table}`)
         await confirmWrite(t.id, res, `update ${t.table}`, key)
+        if (typeof transaction.id === "string") adoptedMetadata.delete(transaction.id)
         setPhase(`${t.id}:${key}`, null)
       } finally {
         release()
@@ -1418,7 +1427,8 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     mutationFns[`delete:${t.id}`] = async ({ transaction }: any) => {
       const release = await mutationLease(t.id)
       try {
-        assertMutationAccount(t.id, transaction.metadata)
+        const meta = effectiveMetadata(transaction)
+        assertMutationAccount(t.id, meta)
         const m = transaction.mutations[0]
         const key = m.key ?? m.original?.[t.key]
         const res = await doFetch(`${crudUrl}/${t.table}?${t.key}=eq.${encodeURIComponent(key)}`, {
@@ -1427,6 +1437,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         })
         await requireOk(res, `delete ${t.table}`)
         await confirmWrite(t.id, res, `delete ${t.table}`, key)
+        if (typeof transaction.id === "string") adoptedMetadata.delete(transaction.id)
         setPhase(`${t.id}:${key}`, null)
       } finally {
         release()
@@ -1575,6 +1586,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     const keys = await outboxStorage.keys()
     let adopted = 0
     const adoptedFromById = new Map<string, string | null>()
+    const adoptedMetaById = new Map<string, { adoptedFrom: string | null; subject: string; provisional: false }>()
     for (const key of keys) {
       const raw = await outboxStorage.get(key)
       if (!raw) continue
@@ -1582,17 +1594,24 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const meta = parsed?.metadata
       if (!meta || (meta.provisional !== true && (fromSubject === null || meta.subject !== fromSubject))) continue
       const effectiveFrom: string | null = meta.subject ?? fromSubject
-      parsed.metadata = {
-        ...meta,
+      const nextMeta = {
         adoptedFrom: meta.adoptedFrom !== undefined ? meta.adoptedFrom : effectiveFrom,
         subject: toSubject,
-        provisional: false,
+        provisional: false as const,
+      }
+      parsed.metadata = {
+        ...meta,
+        ...nextMeta,
       }
       const tableId = typeof parsed.mutationFnName === "string" ? parsed.mutationFnName.replace(/^(insert|update|delete):/, "") : ""
       const t = byId.get(tableId)
       rewriteMutationOwners(parsed.mutations, ownerColumnsOf(t), t?.access?.scope === "private", effectiveFrom, toSubject)
       await outboxStorage.set(key, JSON.stringify(parsed))
-      if (typeof parsed.id === "string") adoptedFromById.set(parsed.id, effectiveFrom)
+      if (typeof parsed.id === "string") {
+        adoptedFromById.set(parsed.id, effectiveFrom)
+        adoptedMetaById.set(parsed.id, nextMeta)
+        adoptedMetadata.set(parsed.id, nextMeta)
+      }
       adopted++
     }
     if (adopted > 0) {
@@ -1603,27 +1622,27 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
         const updated = pending.map((tx) => {
           if (!adoptedFromById.has(tx.id)) return tx
           const effectiveFrom = adoptedFromById.get(tx.id) ?? fromSubject
+          const nextMeta = adoptedMetaById.get(tx.id)!
           const tableId = typeof tx.mutationFnName === "string" ? tx.mutationFnName.replace(/^(insert|update|delete):/, "") : ""
           const t = byId.get(tableId)
           const ownerCols = ownerColumnsOf(t)
           const isPriv = t?.access?.scope === "private"
           rewriteMutationOwners(tx.mutations, ownerCols, isPriv, effectiveFrom, toSubject)
           const restTx = (executor as any).restorationTransactions?.get?.(tx.id)
-          if (restTx?.mutations) {
-            rewriteMutationOwners(restTx.mutations, ownerCols, isPriv, effectiveFrom, toSubject)
-            for (const m of restTx.mutations) {
-              if (m?.collection) touchedCollections.add(m.collection)
+          if (restTx) {
+            restTx.metadata = { ...restTx.metadata, ...nextMeta }
+            if (restTx.mutations) {
+              rewriteMutationOwners(restTx.mutations, ownerCols, isPriv, effectiveFrom, toSubject)
+              for (const m of restTx.mutations) {
+                if (m?.collection) touchedCollections.add(m.collection)
+              }
             }
           }
+          tx.metadata = { ...tx.metadata, ...nextMeta }
           return {
             ...tx,
             nextAttemptAt: Date.now(),
-            metadata: {
-              ...tx.metadata,
-              adoptedFrom: tx.metadata?.adoptedFrom !== undefined ? tx.metadata.adoptedFrom : effectiveFrom,
-              subject: toSubject,
-              provisional: false,
-            },
+            metadata: { ...tx.metadata },
           }
         })
         scheduler.updateTransactions?.(updated)

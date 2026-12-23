@@ -1635,6 +1635,78 @@ describe("createMechaClient", () => {
     }
   }, 10_000)
 
+  it("allows an in-flight provisional write to complete after adoptProvisionalSubject while mutationLease waits", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" }, owner: { type: "text" }, txid: { type: "int8" } } }
+    const electric = fakeElectric({ schema })
+    const provisionalId = "019a0000-0000-7000-8000-000000000001"
+    const adoptedId = "019a0000-0000-7000-8000-000000000099"
+    let subject = provisionalId
+    let isProvisional = true
+    let online = false
+    let attemptedShape = false
+    const posted: any[] = []
+    const store = new Map<string, string>()
+    const remote = createMechaClient({
+      tables: [{
+        id: "task",
+        table: "task",
+        access: { scope: "private", owner: "owner" },
+      }],
+      storage: {
+        get: async (k) => store.get(k) ?? null,
+        set: async (k, v) => { store.set(k, v) },
+        delete: async (k) => { store.delete(k) },
+        keys: async () => [...store.keys()],
+        clear: async () => { store.clear() },
+      },
+      electricUrl: "http://fake/electric",
+      crudUrl: "http://fake/crud",
+      authUrl: "http://fake/auth",
+      shapeIdleMs: 5000,
+      subject: () => subject,
+      token: () => subject,
+      provisional: () => isProvisional,
+      snapshots: {
+        load: async () => ({ ready: false, rows: [] }),
+        applyBatch: async () => {},
+        truncate: async () => {},
+      },
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = new URL(String(input instanceof Request ? input.url : input))
+        if (!online) {
+          if (url.pathname.endsWith("/auth/shape") || url.pathname.endsWith("/v1/shape")) {
+            attemptedShape = true
+          }
+          throw new TypeError("Failed to fetch: offline")
+        }
+        if (url.pathname.startsWith("/crud/")) {
+          const row = JSON.parse(String(init?.body ?? "{}"))
+          posted.push(row)
+          electric.push("task", { operation: "insert", value: { ...row, txid: "2" }, txid: 2 })
+          return Response.json([{ ...row, txid: "2" }], { status: 201, headers: { "x-txid": "2" } })
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+
+    await remote.ready
+    const write = remote.insert("task", [{ id: "r-prov", title: "offline", owner: provisionalId }])
+    write.catch(() => {})
+    try {
+      await vi.waitFor(() => expect(attemptedShape && store.size === 1).toBe(true))
+      subject = adoptedId
+      isProvisional = false
+      online = true
+      expect(await remote.adoptProvisionalSubject(provisionalId, adoptedId)).toBe(1)
+      await write
+      expect(posted).toHaveLength(1)
+      expect(posted[0].owner).toBe(adoptedId)
+    } finally {
+      remote.dispose?.()
+      await remote.collections.task.cleanup()
+    }
+  }, 10_000)
+
   // A write that changed nothing is quiet only when its row is gone; a row this
   // reader still holds that the server would not change is a refusal (a row
   // policy that shows it but forbids the change), and must say so rather than

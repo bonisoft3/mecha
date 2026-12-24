@@ -400,17 +400,25 @@ mandatory baseline fuel. Mandatory assertions run even when
 another case covers the same arrow. Reports separate baseline, total, and
 generated fuel; all are declared operation units rather than time estimates.
 
-## Managed workers
+## Battery workers
 
-`ManagedWorkerPool` owns a fixed set of module workers. It queues serializable
-jobs, returns results in input order, and terminates the pool on initialization,
-job, worker, or abort failure. `close()` drains queued work and terminates its
-workers. Worker execution deliberately does not provide Deno resource or
+[Piscina](https://github.com/piscinajs/piscina) runs independent jobs in
+Deno worker threads. A worker module exports a default task function and
+reads its initialization data from `node:worker_threads`. It must close
+resources it opens before returning. Snapcards opens one database per
+scheduled job from a prepared image. Checkpoints stay within that job.
+
+At startup each battery limits physical threads by available CPU count,
+one thread per 768 MiB of available memory and the requested width.
+A batch of isolated authored cases also caps threads by case count. Shared
+suites run as a single job. Without permission to read `systemMemoryInfo`
+the pool uses one thread. This is a sizing heuristic. It imposes no heap
+limit and leaves the planner's logical lanes and case selection unchanged.
+
+Mecha returns results in input order. A worker error, job failure or
+cancellation ends the batch and destroys the pool. Normal close drains
+outstanding jobs. Worker execution cannot provide Deno resource or
 operation sanitizers.
-
-A frozen `CortexRoot` retains an immutable filesystem image and an initial
-observation, never a live PostgreSQL engine. Forks are local to their worker;
-workers do not share a live heap or automatically recycle databases.
 
 ## Incremental Cortex revisions
 

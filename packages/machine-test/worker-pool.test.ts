@@ -1,5 +1,6 @@
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
-import { ManagedWorkerPool } from "./worker-pool.ts";
+import { Piscina } from "npm:piscina@5.4.0";
+import { createWorkerPool, workerCapacity } from "./worker-pool.ts";
 
 type Init = { prefix: string; counters?: SharedArrayBuffer; fail?: boolean };
 type Job =
@@ -32,12 +33,20 @@ function release(counters: Int32Array): void {
 }
 
 async function create(init: Init, size = 2) {
-  return await ManagedWorkerPool.create<Init, Job, string>({
+  return await createWorkerPool<Init, Job, string>({
     url: fixture,
     size,
     init,
   });
 }
+
+Deno.test("physical worker limits preserve one lane and respect CPU, memory and job caps", () => {
+  const MiB = 1024 ** 2;
+  assertEquals(workerCapacity(8, 8, 0), 1);
+  assertEquals(workerCapacity(8, 8, 1536 * MiB), 2);
+  assertEquals(workerCapacity(8, 4, 8192 * MiB), 4);
+  assertEquals(workerCapacity(3, 8, 8192 * MiB), 3);
+});
 
 Deno.test("worker pool bounds concurrency and preserves input order", async () => {
   const shared = counters();
@@ -67,13 +76,17 @@ Deno.test("worker pool bounds concurrency and preserves input order", async () =
 
 Deno.test("worker initialization failures terminate the whole pool", async () => {
   await assertRejects(
-    () => create({ prefix: "", fail: true }),
+    async () =>
+      (await create({ prefix: "", fail: true })).run([{
+        kind: "value",
+        value: 1,
+      }]),
     Error,
     "fixture initialization failed",
   );
   await assertRejects(
     () =>
-      ManagedWorkerPool.create<unknown, Job, string>({
+      createWorkerPool<unknown, Job, string>({
         url: fixture,
         size: 2,
         init: () => undefined,
@@ -84,7 +97,7 @@ Deno.test("worker initialization failures terminate the whole pool", async () =>
   controller.abort(new Error("pre-aborted"));
   await assertRejects(
     () =>
-      ManagedWorkerPool.create<Init, Job, string>({
+      createWorkerPool<Init, Job, string>({
         url: fixture,
         size: 2,
         init: { prefix: "" },
@@ -164,6 +177,25 @@ Deno.test("aborting a run cancels queued and active work and closes the pool", a
     "test abort",
   );
   await assertRejects(() => pool.close(), Error, "test abort");
+});
+
+Deno.test("pre-aborted batches wait for worker teardown before rejecting", async () => {
+  const destroy = Piscina.prototype.destroy;
+  let completed = 0;
+  Piscina.prototype.destroy = async function () {
+    await destroy.call(this);
+    completed++;
+  };
+  try {
+    const pool = await create({ prefix: "" }, 1);
+    const signal = AbortSignal.abort(new Error("already cancelled"));
+    await assertRejects(() => pool.run([], { signal }), Error, "already cancelled");
+    assertEquals(completed, 1);
+    await assertRejects(() => pool.close(), Error, "already cancelled");
+    assertEquals(completed, 1);
+  } finally {
+    Piscina.prototype.destroy = destroy;
+  }
 });
 
 Deno.test("an abort releases a close waiting for active work", async () => {

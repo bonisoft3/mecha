@@ -1,5 +1,5 @@
 import type { ExecutionGroup, ExecutionSchedule } from "./execution-planner.ts";
-import { ManagedWorkerPool, type WorkerPoolRunOptions } from "./worker-pool.ts";
+import { batteryWorkers, createWorkerPool, type WorkerPoolRunOptions } from "./worker-pool.ts";
 
 export type PlannedWorkerPool<Case, Report> = {
 	run(
@@ -31,13 +31,13 @@ export async function createPlannedWorkerPool<
 		signal?: AbortSignal;
 	},
 ): Promise<PlannedWorkerPool<Case, Report>> {
-	const pool = await ManagedWorkerPool.create<
+	const pool = await createWorkerPool<
 		Init,
 		ScheduledWorkerJob<Case>,
 		Report
 	>({
 		url: options.url,
-		size: options.workers,
+		size: batteryWorkers(options.workers),
 		init: options.init,
 		signal: options.signal,
 	});

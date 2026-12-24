@@ -11,7 +11,6 @@ import {
 	planBattery,
 	reportBattery,
 } from "./battery.ts";
-import { ManagedWorkerPool } from "./worker-pool.ts";
 import { pathToFileURL } from "node:url";
 
 export type DenoBatteryCase = {
@@ -26,7 +25,7 @@ export type DenoBatteryCase = {
 
 export type DenoBatteryContext = BatteryContext & { readonly name: string };
 
-export type DenoSuiteWorkerOptions = { module: string | URL; size: number };
+export type DenoSuiteWorkerOptions = { module: string | URL; size?: number };
 
 export type DenoSuiteOptions = {
 	id: string;
@@ -61,7 +60,7 @@ export type CollectedDenoSuiteEntry = {
 	module: string | URL;
 	suite: CollectedDenoSuite;
 };
-export type DenoSuitesExecution = { workers: number };
+export type DenoSuitesExecution = { workers?: number };
 export type AuthoredWorkerInit = { modules: string[] };
 export type AuthoredWorkerJob = {
 	module: string;
@@ -173,38 +172,25 @@ export async function executeCollectedDenoSuite(
 	if (!worker) return await executeBattery(cases, options);
 	validateWorkerCases(suite);
 	planBattery(cases, options);
-	const pool = await ManagedWorkerPool.create<
-		AuthoredWorkerInit,
-		AuthoredWorkerJob,
-		BatteryCaseOutcome[]
-	>({
-		url: new URL("./authored-worker.ts", import.meta.url),
-		size: suite.options.isolation === "shared" ? 1 : worker.size,
-		init: { modules: [moduleUrl(worker.module)] },
-	});
-	try {
-		const module = moduleUrl(worker.module);
-		const jobs: AuthoredWorkerJob[] = suite.options.isolation === "shared"
-			? [{
-				module,
-				suiteId: suite.options.id,
-				caseIds: cases.map((test) => test.id),
-			}]
-			: cases.map((test) => ({
-				module,
-				suiteId: suite.options.id,
-				caseIds: [test.id],
-			}));
-		const outcomes = (await pool.run(jobs)).flat();
-		return reportBattery(cases, options, outcomes);
-	} finally {
-		await pool.close();
-	}
+	const module = moduleUrl(worker.module);
+	const jobs: AuthoredWorkerJob[] = suite.options.isolation === "shared"
+		? [{ module, suiteId: suite.options.id, caseIds: cases.map((test) => test.id) }]
+		: cases.map((test) => ({ module, suiteId: suite.options.id, caseIds: [test.id] }));
+	const outcomes = await runAuthored(jobs, worker.size);
+	return reportBattery(cases, options, outcomes.flat());
 }
+
+export type AuthoredRunner = (jobs: AuthoredWorkerJob[], limit?: number) => Promise<BatteryCaseOutcome[][]>;
+
+const runAuthored: AuthoredRunner = async (jobs, limit) => {
+	// Serial suites do not include the thread runtime in their frozen app locks.
+	const pool: { runAuthored: AuthoredRunner } = await import(new URL("./authored-pool.ts", import.meta.url).href);
+	return await pool.runAuthored(jobs, limit);
+};
 
 export async function executeCollectedDenoSuites(
 	entries: readonly CollectedDenoSuiteEntry[],
-	execution: DenoSuitesExecution,
+	execution: DenoSuitesExecution = {},
 ): Promise<BatteryReport[]> {
 	if (!entries.length) return [];
 	const prepared = entries.map((entry) => {
@@ -224,41 +210,20 @@ export async function executeCollectedDenoSuites(
 		planBattery(cases, options);
 		return { ...entry, module: moduleUrl(entry.module), cases, options };
 	});
-	const modules = [...new Set(prepared.map((entry) => entry.module))];
-	const pool = await ManagedWorkerPool.create<
-		AuthoredWorkerInit,
-		AuthoredWorkerJob,
-		BatteryCaseOutcome[]
-	>({
-		url: new URL("./authored-worker.ts", import.meta.url),
-		size: execution.workers,
-		init: { modules },
+	const jobs = prepared.flatMap((entry) =>
+		entry.cases.map((test) => ({
+			module: entry.module,
+			suiteId: entry.suite.options.id,
+			caseIds: [test.id],
+		}))
+	);
+	const results = await runAuthored(jobs, execution.workers);
+	let offset = 0;
+	return prepared.map((entry) => {
+		const start = offset;
+		offset += entry.cases.length;
+		return reportBattery(entry.cases, entry.options, results.slice(start, offset).flat());
 	});
-	try {
-		const jobs = prepared.flatMap((entry) =>
-			entry.cases.map((test) => ({
-				module: entry.module,
-				suiteId: entry.suite.options.id,
-				caseIds: [test.id],
-			}))
-		);
-		const results = await pool.run(jobs);
-		return prepared.map((entry) =>
-			reportBattery(
-				entry.cases,
-				entry.options,
-				results.flatMap((outcomes, index) => {
-					const job = jobs[index];
-					return job.module === entry.module &&
-							job.suiteId === entry.suite.options.id
-						? outcomes
-						: [];
-				}),
-			)
-		);
-	} finally {
-		await pool.close();
-	}
 }
 
 export async function collectDenoSuites(

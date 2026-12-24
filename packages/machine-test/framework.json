@@ -13,6 +13,8 @@
   "planned-worker-pool.test.ts",
   "seed.test.ts",
   "app-plan.test.ts",
+  "history.test.ts",
+  "replay-coverage.test.ts",
   "check-sql.test.ts",
   "event-cases.test.ts",
   "witnesses.test.ts",

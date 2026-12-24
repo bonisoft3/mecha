@@ -7,6 +7,7 @@ import {
 	firstDifference,
 	type Reducer,
 	replayCoverage,
+	replayReducerCases,
 	selectReplayCases,
 	type TestCase,
 } from "./cases.ts";
@@ -46,6 +47,45 @@ function execute(stepFn: (input: { phase?: string; event?: string }) => unknown)
 		return Promise.resolve(stepFn({ phase: state.phase, event: req.event.kind }));
 	};
 }
+
+Deno.test("reducer verification shares prefixes without masking conflicting outcomes", async () => {
+	let calls = 0;
+	const exec = execute(({ phase }) => {
+		calls++;
+		return { kind: "accepted", state: { phase: phase + "!" }, trace: [] };
+	});
+	const identity = { machine: SPEC.name, code: "c1" };
+	const root = await ReducerSession.initialize(SPEC, exec, {});
+	const recording = await root.fork();
+	try {
+		const initial = await root.observe();
+		const stimulus = { kind: "event" as const, event: "go", payload: {} };
+		const prefix = { stimulus, outcome: await recording.step(stimulus) };
+		const suffix = { stimulus, outcome: await recording.step(stimulus) };
+		const test: TestCase = { version: 1, ...identity, initial, steps: [prefix, suffix] };
+		const branch = structuredClone(test);
+		branch.steps[1].stimulus = { ...stimulus, payload: { other: true } };
+		calls = 0;
+		await replayReducerCases(root, [test, branch, structuredClone(test), { ...test, steps: [prefix] }], identity);
+		assertEquals(calls, 3);
+		const conflict = structuredClone(test);
+		conflict.steps[1].outcome = prefix.outcome;
+		await assertRejects(() => replayReducerCases(root, [test, conflict], identity), Error, "diverged at step 1");
+		const empty = { ...test, steps: [] };
+		await assertRejects(
+			() => replayReducerCases(root, [test, { ...empty, code: "other" }], identity),
+			Error, "code identity differs",
+		);
+		await assertRejects(
+			() => replayReducerCases(root, [{ ...empty, initial: { ...initial, phase: "other" } }], identity),
+			Error, "initial observation differs",
+		);
+		assertEquals(await root.observe(), initial);
+	} finally {
+		await recording.close();
+		await root.close();
+	}
+});
 
 Deno.test("replayCoverage verifies 0-case roots and matching multi-step cases", async () => {
 	const exec = execute(({ phase }) =>

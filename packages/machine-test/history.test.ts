@@ -20,12 +20,12 @@ Deno.test("shared histories preserve divergent witnesses and separate code ident
 		initial,
 		steps: [step("start"), step("left")],
 	};
-	const cases = [base, { ...base, steps: [step("start"), step("right")] }, {
+	const cases = [base, { ...base, steps: [base.steps[1]] }, { ...base, steps: [step("start"), step("right")] }, {
 		...base,
 		code: "two",
 	}];
 	const shared = shareHistories(cases);
-	assertEquals(shared.nodes.length, 5);
+	assertEquals(shared.nodes.length, 6);
 	assertEquals(shared.roots.length, 2);
 	assertEquals(expandHistories(shared), cases);
 	shared.nodes[1].parent = 1;

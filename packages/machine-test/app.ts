@@ -4,7 +4,7 @@ import {
 	coverReducer,
 	type EventCases,
 	type Reducer,
-	replay,
+	replayReducerCases,
 	reducerGraph,
 	minimizeFailures,
 	runMatchingCorpusCases,
@@ -134,14 +134,7 @@ export async function coverAppReducer(
 			if (options.battery) await minimizeFailures(root, coverage);
 			await runMatchingCorpusCases(spec, root, pendingCorpus, covered, coverage, artifact.engine.sha256);
 			if (options.battery) {
-				for (const test of coverage.cases) {
-					const session = await root.fork();
-					try {
-						await replay(test, session, { machine: spec.name, code: artifact.engine.sha256 });
-					} finally {
-						await session.close();
-					}
-				}
+				await replayReducerCases(root, coverage.cases, { machine: spec.name, code: artifact.engine.sha256 });
 			}
 			result.roots.push({ witness, coverage });
 			for (const id of coverage.covered) covered.add(id);

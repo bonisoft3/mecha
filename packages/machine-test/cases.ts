@@ -1,4 +1,6 @@
 import fc from "fast-check";
+import { shareHistories } from "./history.ts";
+import type { ReducerSession } from "./reducer-session.ts";
 import { shapeArbitrary } from "./arbitrary.ts";
 import { type Edge, postman } from "./postman.ts";
 import { deriveStream, type Stream } from "./seed.ts";
@@ -671,12 +673,11 @@ export function firstDifference(recorded: unknown, replayed: unknown, path = "$"
 	return undefined;
 }
 
-export async function replay(
-	test: TestCase,
-	session: Pick<MachineSession, "observe" | "step">,
+async function verifyRoot(
+	test: Omit<TestCase, "steps">,
+	session: Pick<MachineSession, "observe">,
 	identity: { machine: string; code: string },
-	executed?: Recorded[],
-): Promise<void> {
+) {
 	if (
 		test.version !== 1 || test.machine !== identity.machine ||
 		test.code !== identity.code
@@ -685,17 +686,67 @@ export async function replay(
 	if (!canonicalEqual(initial, test.initial)) {
 		throw new Error(`replay initial observation differs at ${firstDifference(test.initial, initial)}`);
 	}
+}
+
+async function verifyStep(session: Pick<MachineSession, "step">, step: Recorded, index: number) {
+	const observed = await session.step(step.stimulus);
+	if (observed.kind === "rejected" && observed.trace.length) {
+		throw new Error("refused step reported committed arrows");
+	}
+	if (!canonicalEqual(observed, step.outcome)) {
+		throw new Error(
+			`replay diverged at step ${index} at ${firstDifference(step.outcome, observed)}: ${JSON.stringify(observed)}`,
+		);
+	}
+	return observed;
+}
+
+export async function replay(
+	test: TestCase,
+	session: Pick<MachineSession, "observe" | "step">,
+	identity: { machine: string; code: string },
+	executed?: Recorded[],
+): Promise<void> {
+	await verifyRoot(test, session, identity);
 	for (const [index, step] of test.steps.entries()) {
-		const observed = await session.step(step.stimulus);
-		if (observed.kind === "rejected" && observed.trace.length) {
-			throw new Error("refused step reported committed arrows");
-		}
-		if (!canonicalEqual(observed, step.outcome)) {
-			throw new Error(
-				`replay diverged at step ${index} at ${firstDifference(step.outcome, observed)}: ${JSON.stringify(observed)}`,
-			);
-		}
+		const observed = await verifyStep(session, step, index);
 		executed?.push({ stimulus: step.stimulus, outcome: observed });
+	}
+}
+
+/** Only deterministic reducer forks can reuse verified state across cases. */
+export async function replayReducerCases(
+	root: ReducerSession,
+	cases: TestCase[],
+	identity: { machine: string; code: string },
+) {
+	const history = shareHistories(cases);
+	for (const initial of history.roots) await verifyRoot(initial, root, identity);
+
+	// Parents precede children in first-seen order. The last child takes
+	// ownership of its parent's session instead of copying it again.
+	const lastChild = new Map<number, number>();
+	for (const [index, { parent }] of history.nodes.entries()) {
+		if (parent !== null) lastChild.set(parent, index);
+	}
+	const live = new Map<number, ReducerSession>();
+	const depth: number[] = [];
+	try {
+		for (const [index, { parent, step }] of history.nodes.entries()) {
+			const base = parent === null ? root : live.get(parent)!;
+			const take = parent !== null && lastChild.get(parent) === index;
+			const session = take ? base : await base.fork();
+			if (take) live.delete(parent);
+			live.set(index, session);
+			depth[index] = parent === null ? 0 : depth[parent] + 1;
+			await verifyStep(session, step, depth[index]);
+			if (!lastChild.has(index)) {
+				live.delete(index);
+				await session.close();
+			}
+		}
+	} finally {
+		for (const session of live.values()) await session.close();
 	}
 }
 

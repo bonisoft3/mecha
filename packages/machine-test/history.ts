@@ -22,6 +22,7 @@ const canonical = (value: unknown): string =>
 export function shareHistories(cases: TestCase[]): History {
 	const history: History = { version: 1, roots: [], nodes: [], tips: [] };
 	const roots = new Map<string, number>(), nodes = new Map<string, number>();
+	const seen = new WeakMap<Recorded, number>();
 	for (const test of cases) {
 		const { steps, ...initial } = test;
 		const key = canonical(initial);
@@ -33,6 +34,12 @@ export function shareHistories(cases: TestCase[]): History {
 		}
 		let parent: number | null = null;
 		for (const step of steps) {
+			// Tours reuse step objects, imported histories may only match by value.
+			const prior = seen.get(step);
+			if (prior !== undefined && history.nodes[prior].root === root && history.nodes[prior].parent === parent) {
+				parent = prior;
+				continue;
+			}
 			const key = canonical({ root, parent, step });
 			let node = nodes.get(key);
 			if (node === undefined) {
@@ -40,6 +47,7 @@ export function shareHistories(cases: TestCase[]): History {
 				nodes.set(key, node);
 				history.nodes.push({ root, parent, step });
 			}
+			seen.set(step, node);
 			parent = node;
 		}
 		history.tips.push({ root, node: parent });
@@ -100,7 +108,7 @@ const isCaseOwner = (value: Record<string, unknown>): boolean =>
 
 const encodeValue = (value: unknown): unknown => {
 	if (Array.isArray(value)) return value.map(encodeValue);
-	if (!isRecord(value)) return value;
+	if (!isRecord(value) || typeof value.toJSON === "function") return value;
 	const compressCases = Array.isArray(value.cases) &&
 		(value.cases.length > 0
 			? value.cases.every(isTestCase)
@@ -133,8 +141,7 @@ const decodeValue = (value: unknown): unknown => {
 };
 
 export const reportJson = (report: unknown): string =>
-	JSON.stringify(encodeValue(JSON.parse(JSON.stringify(report))), null, 2) +
-	"\n";
+	JSON.stringify(encodeValue(report), null, 2) + "\n";
 
 /** Parse a report written by `reportJson`, expanding compressed history DAGs back to `TestCase[]`. */
 export const parseReportJson = <T>(raw: string): T =>

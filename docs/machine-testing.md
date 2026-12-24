@@ -268,6 +268,13 @@ values as JSON text and omit transaction bookkeeping columns.
 
 ## Snapshots and replay
 
+The automated reducer battery verifies every recorded case after discovery
+and corpus execution. This pass checks reproducibility without adding coverage.
+Within one initialized deterministic reducer, cases with the same root and
+recorded prefix share its verification. Branches fork from the verified state.
+Distinct stimuli or expected outcomes require separate checks. SQL sessions
+do not share these checkpoints.
+
 `DatabaseImage` snapshots a closed PGlite filesystem after `CHECKPOINT` and
 forks copy-on-write filesystem blocks. It is not a clone of a live PostgreSQL
 engine or a browser, worker, network request, or native service. A session owns

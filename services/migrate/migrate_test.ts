@@ -323,7 +323,7 @@ _cluster: cluster.#Cluster & {
 }
 project: bayt.#project & {name: "large_migration_fixture", dir: "libraries/mecha/${relative}", targets: migrate: dockerfile: _cluster.surface.targets.migrate.dockerfile}
 `);
-    const nu = `use ${root}/plugins/sayt/auto-bayt.nu docker-env; with-env (docker-env) { cd ${dir}; use ${root}/plugins/bayt/core/generate.nu; generate --runtime plugins/bayt }`;
+    const nu = `cd ${dir}; use ${root}/plugins/bayt/core/generate.nu; generate --runtime plugins/bayt`;
     await must(run("mise", ["x", "--", "nu", "-c", nu]), "bayt generate");
     await must(run("docker", ["build", "-q", "--target", "migrate", "-t", tag, "-f", `${dir}/.bayt/Dockerfile.migrate`, dir]), "build migration image");
     built = true;

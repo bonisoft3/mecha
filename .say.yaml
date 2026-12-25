@@ -1,4 +1,8 @@
 say:
+  generate:
+    rulemap:
+      auto-bayt:
+        cmds: [{use: "project:../../plugins/bayt/stacks/sayt/auto-bayt.nu", do: "auto-bayt"}]
   self: {}
 
   lint:
@@ -6,12 +10,12 @@ say:
 
   test:
     jobs: 4
-    unitCache:
-      runtime: ../../plugins/bayt/runtime/cache.nu
+    runner:
+      module: ../../plugins/bayt/stacks/sayt/rules.nu
       root: ../..
       entrypoints: '^\S+_test\.(?:ts|js)$'
       exclude: ["plugins/*/docs/**/*.md", "libraries/*/docs/**/*.md"]
-      sources:
+      srcs:
         - "libraries/mecha/**"
         - "plugins/sayt/**"
         - "plugins/bayt/**"
@@ -36,32 +40,32 @@ say:
         cmds:
           - do: "mise x -- deno test --no-config --import-map packages/mecha-browser/cluster.deno.json --lock packages/mecha-browser/deno.lock --frozen --allow-read --allow-env packages/mecha-browser/cluster_test.ts packages/mecha-browser/drains_test.ts packages/mecha-browser/shapes_test.ts packages/incremental-views/runtime_test.ts"
       ticker:
-        unit: {seeded: false}
+        unit: &service {seeded: false, exclude: ["plugins/pronto/**", "plugins/omnishell/**"]}
         priority: -1
         cmds:
           - do: "mise x -- task test:ticker"
       compute:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:compute"
       lake:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:lake"
       durex:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:durex"
       airlock:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:airlock"
       auth:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:auth"
@@ -81,7 +85,7 @@ say:
         cmds:
           - do: "mise x -- task test:isolate"
       browser:
-        unit: {seeded: false}
+        unit: *service
         priority: -1
         cmds:
           - do: "mise x -- task test:browser"

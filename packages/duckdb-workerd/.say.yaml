@@ -1,4 +1,8 @@
 say:
+  generate:
+    rulemap:
+      auto-bayt:
+        cmds: [{use: "project:../../../../plugins/bayt/stacks/sayt/auto-bayt.nu", do: "auto-bayt"}]
   # Export the published static-link package to dist/.
   build:
     rulemap:

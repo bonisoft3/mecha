@@ -145,6 +145,8 @@ export function rowMintSql(): string {
     REVOKE ALL ON FUNCTION public.machine_uuid() FROM PUBLIC;`;
 }
 
+export class CortexPhaseMismatch extends Error {}
+
 // Legacy row charts accept a target column write. An observed target can
 // identify a branch only when one declared arrow owns that target; aliases,
 // self writes and composed charts need their own execution trace.
@@ -428,6 +430,11 @@ export class RowSession implements MachineSession {
 				 ) ORDER BY id`,
 				[ident(this.table), this.field, Object.keys(this.key)[0], ...Object.values(this.key)],
 			));
+			// Automatic hops can settle the row after the last command eligible for coverage.
+			const expected = rows.at(-1)?.target ?? beforePhase;
+			if (observation.phase !== expected) {
+				throw new CortexPhaseMismatch(`${this.spec.name}.${stimulus.event}: Cortex expected ${expected}, stored ${this.table}.${this.field} is ${observation.phase}`);
+			}
 			const trace = rows.filter(r => this.spec.states[r.state]?.on[r.key]).map(r => ({
 				state: r.state, key: r.key, index: r.index, from: r.state, to: r.target,
 			}));

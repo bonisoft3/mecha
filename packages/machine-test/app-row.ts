@@ -17,6 +17,7 @@ import {
 } from "./cases.ts";
 import type { TestDatabase } from "./database.ts";
 import {
+	CortexPhaseMismatch,
 	rowClockSql,
 	rowMintSql,
 	rowGraph,
@@ -179,10 +180,16 @@ export async function coverRow(
 		const guards = await guardRoot?.(machine.name, key, code, root, coverage);
 		if (guards?.length) countGuardArrows(coverage, guards);
 		if (budget && recorded && !recorded.commandBoundaries) throw Error(`${machine.name}: missing command boundary inventory`);
-		const commandBoundaries = budget
-			? await rowBoundaries(machine, entity.cel?.enums ?? {}, pk, root, code,
-				recorded?.coverage ?? coverage, budget, recorded?.commandBoundaries)
-			: undefined;
+		let commandBoundaries: BoundaryResult[] | undefined;
+		if (budget) {
+			try {
+				commandBoundaries = await rowBoundaries(machine, entity.cel?.enums ?? {}, pk, root, code,
+					recorded?.coverage ?? coverage, budget, recorded?.commandBoundaries);
+			} catch (error) {
+				if (!(error instanceof CortexPhaseMismatch)) throw error;
+				result.errors.push(error.message);
+			}
+		}
 		if (commandBoundaries) countEvidenceArrows(coverage, commandBoundaries);
 		result.roots.push({ key, origin: "seed", coverage, ...(commandBoundaries && { commandBoundaries }) });
 		for (const arrow of coverage.covered) covered.add(arrow);

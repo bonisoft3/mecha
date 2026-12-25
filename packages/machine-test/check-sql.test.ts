@@ -12,6 +12,7 @@ import type { MachineSession, Reducer, TestCase } from "./cases.ts";
 import { checkReplayEvidence, checkSqlApp, coverageSql, parseCheckSqlCliArgs, runCheckSqlCli, uncoveredGaps } from "./check-sql.ts";
 import { pin as pglitePin } from "../mecha-pglite/fetch.ts";
 import { join } from "node:path";
+import { cp } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
 
 Deno.test("coverage builds pgroll columns with their defaults, nullability and checks", async () => {
@@ -303,7 +304,7 @@ Deno.test("checkSqlApp tours invoke:done and invoke:error under default fuel whe
 		const digest = (await pglitePin()).split("@sha256:")[1];
 		const distDir = fileURLToPath(new URL("../mecha-pglite/dist", import.meta.url));
 		await Deno.mkdir(join(tmp, ".pronto/development"), { recursive: true });
-		await Deno.symlink(distDir, join(tmp, `.pronto/development/mecha-pglite-${digest.slice(0, 16)}`));
+		await cp(distDir, join(tmp, `.pronto/development/mecha-pglite-${digest.slice(0, 16)}`), { recursive: true, dereference: true });
 		await Deno.mkdir(join(tmp, ".pronto/shell"), { recursive: true });
 		await Deno.mkdir(join(tmp, ".pronto/database/migrations"), { recursive: true });
 		await Deno.mkdir(join(tmp, ".pronto/airlock"), { recursive: true });
@@ -591,6 +592,61 @@ Deno.test("a held clock answers a default under the roles that insert", async ()
 		} finally {
 			await branch.close();
 		}
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("a later trigger cannot silently override the last Cortex target", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`
+			${rowClockSql(0)}
+			CREATE TABLE progress (id text PRIMARY KEY, status text NOT NULL);
+			INSERT INTO progress VALUES ('p1', 'drafting'), ('p2', 'drafting');
+			CREATE TABLE machine_test.cortex_trace (
+				id serial, relation text, field text, row_key jsonb, state text, key text, index int, target text
+			);
+			CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
+				VALUES ('progress', 'status', to_jsonb(NEW.id), OLD.status, 'finish', 0, NEW.status);
+				IF NEW.id = 'p2' THEN
+					INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
+					VALUES ('progress', 'status', to_jsonb(NEW.id), NEW.status, 'always', 0, 'partial');
+					NEW.status := 'partial';
+				END IF;
+				RETURN NEW;
+			END $$;
+			CREATE TRIGGER trg_progress_status_machine BEFORE UPDATE ON progress
+				FOR EACH ROW EXECUTE FUNCTION advance();
+			CREATE FUNCTION sync_progress() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				NEW.status := 'partial';
+				RETURN NEW;
+			END $$;
+			CREATE TRIGGER zz_sync_progress BEFORE UPDATE ON progress
+				FOR EACH ROW EXECUTE FUNCTION sync_progress();
+		`));
+		const spec: Reducer = {
+			name: "Progress", fuel: 1, initial: "drafting", events: {},
+			state: { type: "object", fields: {} },
+			states: {
+				drafting: { final: false, on: { finish: { target: "done" } } },
+				done: { final: false, on: {} },
+				partial: { final: true, on: {} },
+			},
+		};
+		const finish = (id: string) => new RowSession(db, spec, "progress", "status", { id }, "postgres", [], false, true, true)
+			.step({ kind: "event", event: "finish", payload: { candidate: 0 } });
+		const settled = await finish("p2");
+		assertEquals(settled.observation.phase, "partial");
+		assertEquals(settled.trace.map(t => t.key), ["finish"]);
+		await assertRejects(
+			() => finish("p1"),
+			Error,
+			"Progress.finish: Cortex expected done, stored progress.status is partial",
+		);
 	} finally {
 		await db.close();
 	}

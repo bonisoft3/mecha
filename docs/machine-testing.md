@@ -316,7 +316,9 @@ Guarded outcomes with multiple branches still need authored cases. A target
 update can identify a branch when exactly one declared arrow owns the target. For a composed
 Cortex chart with a single-column primary key, the SQL gate instruments the installed
 trigger after matching its body against the compiler output. The actual trigger
-trace then identifies the branch and row for each status command. The same
+trace identifies the branch and row for each status command. The stored phase
+must match the last traced target, including automatic transitions. Without a
+trace the phase must remain unchanged. The same
 command tour drives PGlite discovery and supplies histories for native replay.
 
 A same-state write, a missing seed row, a changed trigger body or a command

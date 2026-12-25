@@ -66,6 +66,7 @@ export async function coverSqlReducer(
 		planReplay?: ReplayPlanner;
 		guardRoot?: GuardRoot;
 		cases?: EventCases;
+		observeReplay?: import("./cases.ts").ReplayObserver;
 		execute?: Execute;
 		seed?: string;
 		ephemeralFork?: boolean;
@@ -193,7 +194,7 @@ export async function coverSqlReducer(
 				? await replayCoverage(spec, root, mode.cases, {
 					machine: spec.name,
 					code,
-				}, { plan: options.planReplay })
+				}, { plan: options.planReplay, minimal: !options.observeReplay, observeReplay: options.observeReplay })
 				: mode.kind === "seed"
 				? await coverFromCases(spec, root, mode.cases, {
 					machine: spec.name,

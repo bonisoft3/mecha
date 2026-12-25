@@ -652,6 +652,9 @@ export function canonicalEqual(left: unknown, right: unknown): boolean {
 	return JSON.stringify(canonicalValue(left)) === JSON.stringify(canonicalValue(right));
 }
 
+export type AfterReplayStep = (step: Recorded, index: number) => Promise<void>;
+export type ReplayObserver = (session: MachineSession, resources: AsyncDisposableStack) => Promise<AfterReplayStep>;
+
 /** Where two observations first part, by path, with both values: what a
  * refused replay names, so the field that moved is read off the error. */
 export function firstDifference(recorded: unknown, replayed: unknown, path = "$"): string | undefined {
@@ -706,11 +709,14 @@ export async function replay(
 	session: Pick<MachineSession, "observe" | "step">,
 	identity: { machine: string; code: string },
 	executed?: Recorded[],
+	afterStep?: AfterReplayStep,
 ): Promise<void> {
 	await verifyRoot(test, session, identity);
 	for (const [index, step] of test.steps.entries()) {
 		const observed = await verifyStep(session, step, index);
-		executed?.push({ stimulus: step.stimulus, outcome: observed });
+		const record = { stimulus: step.stimulus, outcome: observed };
+		executed?.push(record);
+		await afterStep?.(record, index);
 	}
 }
 
@@ -840,7 +846,7 @@ export async function replayCoverage(
 	root: MachineSession,
 	cases: readonly TestCase[],
 	identity: { machine: string; code: string },
-	options: { minimal?: boolean; plan?: ReplayPlanner } = {},
+	options: { minimal?: boolean; plan?: ReplayPlanner; observeReplay?: ReplayObserver } = {},
 ): Promise<Coverage> {
 	const declared = reducerGraph(spec).arrows.map(arrowId);
 	const declaredSet = new Set(declared);
@@ -857,7 +863,9 @@ export async function replayCoverage(
 		const session = await forkEphemeral(root);
 		const executed: Recorded[] = [];
 		try {
-			await replay(test, session, identity, executed);
+			await using resources = new AsyncDisposableStack();
+			const afterStep = await options.observeReplay?.(session, resources);
+			await replay(test, session, identity, executed, afterStep);
 			replayed.push(test);
 			for (const step of test.steps) {
 				if (step.outcome.kind === "rejected" && step.outcome.trace.length) {

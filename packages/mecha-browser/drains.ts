@@ -23,14 +23,8 @@ import { backoff } from './clock.ts'
 import type { Time } from './cluster.ts'
 import { SPAN_KIND, startTrace, type Telemetry, type TraceContext } from './telemetry.ts'
 
-export interface Drain {
-  name: string
-  /** The tables whose change wakes it. */
-  on: string[]
-  /** The function, called with `body` as its named arguments. */
-  call: string
-  body: Record<string, boolean | number | string>
-}
+import { drainSql, ident, type Drain } from './drain-sql.ts'
+export type { Drain } from './drain-sql.ts'
 
 export interface DrainsConfig {
   db: PGlite
@@ -58,6 +52,8 @@ export interface Drains {
    * call of every drain included: what the host's timer calls. Later wakes do
    * not hold it, as idle's wait would. */
   retryDue: () => Promise<void>
+  /** The batch currently running, even if another batch is scheduled later. */
+  settled: () => Promise<void>
   /** Resolves when no drain is owed, settling or running. */
   idle: () => Promise<void>
   /** Ends the dispatcher once a call under way returns, for a host that
@@ -76,42 +72,14 @@ const hostTime: Time = {
   },
 }
 
-const IDENTIFIER = /^[a-z_][a-z0-9_]{0,62}$/
-const ident = (s: string) => `"${s.replaceAll('"', '""')}"`
-function refuse(message: string): never {
-  throw new Error(message)
-}
-/** As PostgREST passes a JSON body's values to a function: untyped text,
- * which Postgres reads as the argument's own type, so `50` reaches a `text`
- * parameter as it reaches an `integer` one. */
-function literal(drain: string, v: boolean | number | string): string {
-  if (typeof v === 'number' && !Number.isSafeInteger(v)) refuse(`drain ${drain} passes ${v}, which is not an integer`)
-  return `'${String(v).replaceAll("'", "''")}'`
-}
-
 interface State { drain: Drain; sql: string; owed: boolean; failures: number; retryAt: number | null; triggerTables: Set<string>; triggerTxids: Set<number> }
 
 export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
   const { db, serialize, log, telemetry, beforeCommit, onCommit } = cfg
   const time = cfg.time ?? hostTime
-  const states: State[] = cfg.drains.map((drain) => {
-    if (!IDENTIFIER.test(drain.call)) refuse(`drain ${drain.name} calls ${drain.call}, which is not a function's name`)
-    // A trigger reports its table unqualified, so a qualified name never wakes.
-    for (const t of drain.on) if (!IDENTIFIER.test(t)) refuse(`drain ${drain.name} names ${t}, which is not a table's name`)
-    const args = Object.entries(drain.body).map(([k, v]) => {
-      if (!IDENTIFIER.test(k)) refuse(`drain ${drain.name} passes ${k}, which is not an argument's name`)
-      return `${ident(k)} => ${literal(drain.name, v)}`
-    })
-    return {
-      drain,
-      sql: `SELECT ${ident(drain.call)}(${args.join(', ')})`,
-      owed: true,
-      failures: 0,
-      retryAt: null,
-      triggerTables: new Set(),
-      triggerTxids: new Set(),
-    }
-  })
+  const states: State[] = cfg.drains.map(drain => ({
+    drain, sql: drainSql(drain), owed: true, failures: 0, retryAt: null, triggerTables: new Set(), triggerTxids: new Set(),
+  }))
   const tables = [...new Set(states.flatMap((s) => s.drain.on))]
 
   // Empty transition tables must not wake a queue drain's own empty UPDATE.
@@ -136,7 +104,7 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
         CREATE TRIGGER drain_deleted AFTER DELETE ON ${ident(t)} REFERENCING OLD TABLE AS changed_rows FOR EACH STATEMENT EXECUTE FUNCTION drain_notify();
         CREATE TRIGGER drain_truncate AFTER TRUNCATE ON ${ident(t)} FOR EACH STATEMENT EXECUTE FUNCTION drain_notify();`).join('\n'))
   })
-  if (states.length === 0) return { retryAt: () => null, retryDue: () => Promise.resolve(), idle: () => Promise.resolve(), stop: () => Promise.resolve() }
+  if (states.length === 0) return { settled: () => Promise.resolve(), retryAt: () => null, retryDue: () => Promise.resolve(), idle: () => Promise.resolve(), stop: () => Promise.resolve() }
 
   let settling: (() => void) | null = null
   let retrying: (() => void) | null = null
@@ -300,6 +268,7 @@ export async function createDrains(cfg: DrainsConfig): Promise<Drains> {
   return {
     retryAt,
     retryDue,
+    settled: () => current,
     idle: () => quiet() ? Promise.resolve() : new Promise((resolve) => waiters.push(resolve)),
     stop: async () => {
       stopped = true

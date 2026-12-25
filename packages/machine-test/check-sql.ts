@@ -6,7 +6,7 @@ import { parseManifest } from "../../services/airlock/reentry.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
 import { appGuards } from "./app-guards.ts";
 import type { GuardEvidence, GuardDeclaration } from "./guard-battery.ts";
-import { attachNative } from "./native.ts";
+import { attachNative, startNative } from "./native.ts";
 import { hasInstalledImmvs, type TestDatabase } from "./database.ts";
 import { installCommandTracing, type CommandTracing } from "./composed-commands.ts";
 import { sqlReplayPlanner, verifySqlReplayCorpus } from "./sql-replay-planner.ts";
@@ -116,7 +116,16 @@ export async function checkSqlApp(
 	pronto: string,
 	omnishell: string,
 	roots: Record<string, RootWitness[]> = {},
-	options: { native?: boolean; replay?: SqlAppReport; reducerReport?: ReducerAppReport; seed?: string; generatedFuelBudget?: number; offline?: boolean } = {},
+	options: {
+		native?: boolean;
+		replay?: SqlAppReport;
+		reducerReport?: ReducerAppReport;
+		seed?: string;
+		generatedFuelBudget?: number;
+		offline?: boolean;
+		witness?: { machine: string; observeReplay: import("./cases.ts").ReplayObserver };
+		nativeNetwork?: string;
+	} = {},
 ): Promise<SqlAppReport> {
 	const storedBudget = options.replay?.integerBudget;
 	const integerBudget = options.replay && !storedBudget ? undefined :
@@ -184,13 +193,22 @@ export async function checkSqlApp(
 	let db: TestDatabase,
 		close: () => Promise<void>;
 	if (options.native) {
-		// The cluster's own server, where the check runs beside it: a container
-		// on its network, or the host's PostgreSQL.
-		const url = Deno.env.get("DATABASE_URL");
-		if (!url) throw new Error("--native needs DATABASE_URL, the cluster's PostgreSQL");
-		const host = await attachNative(url);
-		db = host.database;
-		close = host.close;
+		if (options.nativeNetwork) {
+			const cluster = JSON.parse(
+				await Deno.readTextFile(`${app}/.pronto/cluster.json`),
+			);
+			const host = await startNative(cluster.database, { network: options.nativeNetwork, logicalReplication: true });
+			db = host.database;
+			close = host.close;
+		} else {
+			// The cluster's own server, where the check runs beside it: a container
+			// on its network, or the host's PostgreSQL.
+			const url = Deno.env.get("DATABASE_URL");
+			if (!url) throw new Error("--native needs DATABASE_URL, the cluster's PostgreSQL");
+			const host = await attachNative(url);
+			db = host.database;
+			close = host.close;
+		}
 	} else {
 		const factory = await workerdFactory(
 			await mechaPglite(`${app}/.pronto/development`, options.offline),
@@ -318,15 +336,15 @@ export async function checkSqlApp(
 			options.replay ? options.replay.guardBoundaries ?? [] : undefined,
 		);
 		const corpus = battery.corpus;
-		if (options.native && options.replay) {
+		if (!options.witness && options.native && options.replay) {
 			verifySqlReplayCorpus(corpus, [...options.replay.reports, ...options.replay.rowReports]);
 		}
-		const planReplay = (name: string) => !options.native || options.replay
+		const planReplay = (name: string) => !options.witness && (!options.native || options.replay)
 			? sqlReplayPlanner(corpus.filter((entry) => entry.machine === name), reducers[name]?.cases)
 			: undefined;
 		const reports = [];
-		const ephemeralFork = Boolean(options.native) ||
-			!(await db.use((d) => hasInstalledImmvs(d)));
+		const ephemeralFork = !options.witness && (Boolean(options.native) ||
+			!(await db.use((d) => hasInstalledImmvs(d))));
 		const tables = Object.values(
 			inputs.entities as Record<
 				string,
@@ -334,6 +352,7 @@ export async function checkSqlApp(
 			>,
 		).filter((e) => e.durability === "server" && e.table).map((e) => e.table!);
 		for (const name of battery.machines.filter(name => names.includes(name))) {
+			if (options.witness && name !== options.witness.machine) continue;
 			const replay = options.replay?.reports.find((r) => r.machine === name);
 			if (options.replay && !replay) {
 				throw new Error(`replay report is missing reducer ${name}`);
@@ -361,6 +380,7 @@ export async function checkSqlApp(
 						preRequest: true,
 						timerRole: "service",
 						databaseCode,
+						observeReplay: options.witness?.observeReplay,
 						replay,
 						seedReport,
 						seed: options.seed,
@@ -389,6 +409,7 @@ export async function checkSqlApp(
 			: {};
 		const rowReports = [];
 		for (const name of battery.machines.filter(name => rows.includes(name))) {
+			if (options.witness && name !== options.witness.machine) continue;
 			const replay = options.replay?.rowReports.find((r) => r.machine === name);
 			if (options.replay && !replay) {
 				throw new Error(`replay report is missing row machine ${name}`);
@@ -412,10 +433,11 @@ export async function checkSqlApp(
 					!options.replay && full,
 					effects,
 					battery,
+					options.witness?.observeReplay,
 				),
 			);
 		}
-		if (options.replay) {
+		if (!options.witness && options.replay) {
 			for (const [sources, results] of [
 				[options.replay.reports, reports],
 				[options.replay.rowReports, rowReports],
@@ -429,7 +451,7 @@ export async function checkSqlApp(
 				}
 			}
 		}
-		if (!options.replay && corpus.length && [...reports, ...rowReports].every(report =>
+		if (!options.witness && !options.replay && corpus.length && [...reports, ...rowReports].every(report =>
 			!report.errors.length && report.roots.every(root => !root.coverage.failures.length)
 		)) verifySqlReplayCorpus(corpus, [...reports, ...rowReports]);
 		return {

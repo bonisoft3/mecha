@@ -26,6 +26,12 @@ export class NativeDatabase implements TestDatabase {
 		private readonly config: pg.ClientConfig,
 		private readonly name: string,
 	) {}
+	connectionUrl(host: string, port: number): URL {
+		const url = new URL(`postgresql://${host}:${port}/${this.name}`);
+		url.username = String(this.config.user);
+		url.password = String(this.config.password);
+		return url;
+	}
 	static async create(config: pg.ClientConfig): Promise<NativeDatabase> {
 		const name = "test_" + crypto.randomUUID().replaceAll("-", "");
 		await NativeDatabase.admin(config, `CREATE DATABASE "${name}"`);
@@ -142,7 +148,7 @@ export class NativeDatabase implements TestDatabase {
 
 export async function startNative(
 	image: string,
-	options: { logicalReplication?: boolean } = {},
+	options: { logicalReplication?: boolean; network?: string } = {},
 ): Promise<{ database: NativeDatabase; close(): Promise<void> }> {
 	if (!/^[a-zA-Z0-9][\w./:-]+@sha256:[a-f0-9]{64}$/.test(image)) {
 		throw new Error("native database image must be digest-pinned");
@@ -167,6 +173,7 @@ export async function startNative(
 		"--rm",
 		"--name",
 		name,
+		...(options.network ? ["--network", options.network, "--network-alias", "machine-db"] : []),
 		"-e",
 		`POSTGRES_PASSWORD=${password}`,
 		"-p",

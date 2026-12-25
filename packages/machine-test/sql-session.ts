@@ -43,7 +43,7 @@ export class SqlSession implements MachineSession {
 	private readonly schema: string;
 	readonly trialFork?: MachineSession["trialFork"];
 	constructor(
-		private readonly db: TestDatabase,
+		readonly db: TestDatabase,
 		private readonly spec: Reducer & { version: number },
 		private readonly instance: string,
 		private readonly actors: Record<string, string>,

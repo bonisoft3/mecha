@@ -152,7 +152,7 @@ export class CortexPhaseMismatch extends Error {}
 // self writes and composed charts need their own execution trace.
 export class RowSession implements MachineSession {
 	constructor(
-		private readonly db: TestDatabase,
+		readonly db: TestDatabase,
 		private readonly spec: Reducer,
 		private readonly table: string,
 		private readonly field: string,

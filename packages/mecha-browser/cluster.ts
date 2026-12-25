@@ -40,6 +40,8 @@ export interface ClusterConfig {
   drains?: Drain[]
   /** A frozen archive retains its schedules and runs none. */
   clock?: 'ticker' | 'disabled'
+  /** The guest to recreate when replaying a recorded session. */
+  guestId?: string
   /** The time the clock and the computations read and wait on: the host's
    * own unless a driver holds it, as omnishell's terminal does under
    * `?clock=manual`. Given, its instant is also the session's `mecha.clock`. */
@@ -151,7 +153,7 @@ export async function createCluster(cfg: ClusterConfig): Promise<Cluster> {
   const bootCtx = telemetry ? startTrace() : undefined
   const bootStartWall = telemetry?.wallNow()
   const bootStartClock = telemetry?.now()
-  const id = cfg.seed !== undefined ? await seededUuid(cfg.seed) : crypto.randomUUID()
+  const id = cfg.guestId ?? (cfg.seed !== undefined ? await seededUuid(cfg.seed) : crypto.randomUUID())
   const hex = id.replaceAll('-', '').toLowerCase()
   const initHandle = `${FRUITS[(parseInt(hex.slice(0, 2), 16) || 0) % FRUITS.length]}-${ANIMALS[(parseInt(hex.slice(2, 4), 16) || 0) % ANIMALS.length]}-${hex.slice(-4) || '0000'}`
   if (bootCtx) await db.query(`SELECT set_config('mecha.traceparent', $1, false)`, [bootCtx.traceparent])

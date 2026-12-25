@@ -69,6 +69,7 @@ export async function coverRow(
 	generateRoot = false,
 	effects: NonNullable<Parameters<typeof rowGraph>[1]> = {},
 	battery?: AppPlan,
+	observeReplay?: import("./cases.ts").ReplayObserver,
 ): Promise<SqlRowCoverage> {
 	const activeEffects = Object.fromEntries(Object.values(machine.states ?? {}).flatMap(state => {
 		const src = state.invoke?.src;
@@ -136,7 +137,7 @@ export async function coverRow(
 					return result;
 				}
 				const source = replay && { ...replay, generatedRoot: undefined };
-				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects, battery);
+				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects, battery, observeReplay);
 				report.generatedRoot = replay?.generatedRoot ?? seed ?? "root";
 				for (const root of report.roots) root.origin = "generated";
 				return report;
@@ -230,7 +231,7 @@ export async function coverRow(
 					root,
 					recorded.coverage.cases,
 					{ machine: machine.name, code },
-					{ plan: planReplay },
+					{ plan: planReplay, minimal: !observeReplay, observeReplay },
 				);
 				await recordRoot(recorded.key, root, coverage, recorded);
 			} finally {

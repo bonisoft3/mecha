@@ -184,3 +184,76 @@ export const ANON_PUBLIC_SHAPE_SQL = `
         AND pg_catalog.pg_get_expr(p.polqual, p.polrelid) = 'true'
     )
   ELSE false END AS admitted`;
+
+type ShapeQuery = (parts: TemplateStringsArray, ...args: string[]) => PromiseLike<readonly Record<string, unknown>[]>;
+
+/**
+ * Whether the floor reaches this table and proves every row public.
+ *
+ * A shape's predicate names `scope_id`, so a table without one cannot carry a
+ * scoped shape: Electric answers 400 and the app reads it as a sync fault. The
+ * refusal belongs here, where the reason is known — the table is exempt from
+ * the floor, and until its scope derivation exists it has no business on a sync
+ * path that is supposed to be scoped.
+ */
+async function tableScope(sql: ShapeQuery, table: string): Promise<{ floored: boolean; publicOnly: boolean }> {
+  // The floor's own precondition (has_scope in rls.sql); to_regclass is NULL
+  // for a table that does not exist, and NULL has no scope.
+  const rows = await sql`SELECT public.has_scope(to_regclass(${"public." + table})) AS floored,
+    EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
+      JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
+      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
+      WHERE a.attrelid = to_regclass(${"public." + table}) AND a.attname = 'scope_id'
+        AND a.attnotnull AND NOT a.attisdropped AND a.attgenerated = 's'
+        AND c.relkind = 'r'
+        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = a.attrelid)
+        AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = ${"'public:'::text"}) AS public_only`;
+  return { floored: rows[0].floored === true, publicOnly: rows[0].public_only === true };
+}
+
+async function subjectScopes(sql: ShapeQuery, uid: string): Promise<string[]> {
+  const rows = await sql`SELECT to_jsonb(public.subject_scopes(${uid})) AS scopes`;
+  return rows[0].scopes as string[];
+}
+
+/** A table name Electric will accept, and nothing that could be a predicate. */
+export function validTable(t: unknown): t is string {
+  return typeof t === "string" && /^[a-z_][a-z0-9_]{0,62}$/.test(t);
+}
+
+/** The predicate of the one shape over a table that states its reach
+ * (mecha.reach), or null where the table states none and the floor's scopes
+ * are its reach. A database whose program shares no row has no such catalog,
+ * and so no table that states one. */
+async function reachWhere(sql: ShapeQuery, uid: string, table: string): Promise<string | null> {
+  const [catalog] = await sql`SELECT to_regprocedure('mecha.reach_where(text, text)') IS NOT NULL AS stated`;
+  if (!catalog.stated) return null;
+  const rows = await sql`SELECT mecha.reach_where(${"public." + table}, ${uid}) AS predicate`;
+  return rows[0].predicate as string | null;
+}
+
+// A program with row permissions narrower than scope_id can name the one
+// equality its reader's stream may carry. Missing and denied are different:
+// only a schema without the hook uses the ordinary tenancy floor.
+export function rowWhere(column: string, value: string): string {
+  return `${column} = '${value.replaceAll("'", "''")}'`;
+}
+
+export async function restrictedShape(sql: ShapeQuery, table: string, claims: unknown): Promise<string | null | undefined> {
+  const [hook] = await sql`SELECT to_regprocedure('public.app_shape_key(text,jsonb)') IS NOT NULL AS installed`;
+  if (!hook.installed) return undefined;
+  const [result] = await sql`SELECT public.app_shape_key(${table}, ${JSON.stringify(claims ?? {})}::text::jsonb) AS key`;
+  const key = result.key as { column?: unknown; value?: unknown } | null;
+  return key && validTable(key.column) && typeof key.value === "string" ? rowWhere(key.column, key.value) : null;
+}
+
+/** Null denies the shape. Undefined means the table lacks a tenancy floor. */
+export async function shapePredicate(sql: ShapeQuery, table: string, sub: string, claims: unknown) {
+  const restricted = await restrictedShape(sql, table, claims);
+  if (restricted !== undefined) return { where: restricted, restricted: true };
+  const reach = await reachWhere(sql, sub, table);
+  if (reach !== null) return { where: reach, restricted: false };
+  const [scope, scopes] = await Promise.all([tableScope(sql, table), subjectScopes(sql, sub)]);
+  const where = scope.floored ? shapeWhere(scope.publicOnly ? scopes.filter((s) => s === "public:") : scopes) : undefined;
+  return { where, restricted: false };
+}

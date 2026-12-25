@@ -22,7 +22,6 @@ import {
   isSession,
   isStackService,
   nativeSchemesFrom,
-  STACK_ISSUER,
   signJwt as sign,
   verifyJwt as verify,
 } from "./jwt.ts";
@@ -31,7 +30,11 @@ import {
   isSubsetWhere,
   PUBLIC_WHERE,
   SHAPE_FIXED_PARAMS,
+  restrictedShape,
+  rowWhere,
+  shapePredicate,
   shapeWhere,
+  validTable,
   SUBSET_LIMIT,
   SUBSET_ORDER,
   SUBSET_PARAMS,
@@ -44,7 +47,7 @@ import { liveHandler } from "./live.ts";
 import { deploymentIdentity } from "./deployment.ts";
 import { type Exchange } from "./exchange.ts";
 import { AUTH_TABLES, EVOLVE_AUTH_TABLES, prepareAuthTables, LINK_PER_PROVIDER, sealAuthTables, ENSURE_EFFECT_TRIGGER, EFFECT_STAMP_FUNCTION } from "./schema.ts";
-export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, shapeWhere };
+export { androidOrigins, nativeSchemesFrom, REFRESH_TOKEN_TTL_S, rowWhere, shapeWhere };
 
 function required(name: string): string {
   const value = Deno.env.get(name);
@@ -228,57 +231,6 @@ export async function migrate(): Promise<void> {
 }
 
 // --- The sync path's gatekeeper ---
-//
-// Electric names four parameters the server must own. Deciding them means
-// asking Postgres which scopes a subject holds, so the caller's Caddyfile asks
-// here over `forward_auth` and this service decides; the predicate itself is
-// jwt.ts's shapeWhere.
-
-
-/**
- * Whether the floor reaches this table and proves every row public.
- *
- * A shape's predicate names `scope_id`, so a table without one cannot carry a
- * scoped shape: Electric answers 400 and the app reads it as a sync fault. The
- * refusal belongs here, where the reason is known — the table is exempt from
- * the floor, and until its scope derivation exists it has no business on a sync
- * path that is supposed to be scoped.
- */
-async function tableScope(table: string): Promise<{ floored: boolean; publicOnly: boolean }> {
-  // The floor's own precondition (has_scope in rls.sql); to_regclass is NULL
-  // for a table that does not exist, and NULL has no scope.
-  const rows = await sql`SELECT public.has_scope(to_regclass(${"public." + table})) AS floored,
-    EXISTS (SELECT 1 FROM pg_catalog.pg_attribute a
-      JOIN pg_catalog.pg_attrdef d ON d.adrelid = a.attrelid AND d.adnum = a.attnum
-      JOIN pg_catalog.pg_class c ON c.oid = a.attrelid
-      WHERE a.attrelid = to_regclass(${"public." + table}) AND a.attname = 'scope_id'
-        AND a.attnotnull AND NOT a.attisdropped AND a.attgenerated = 's'
-        AND c.relkind = 'r'
-        AND NOT EXISTS (SELECT 1 FROM pg_catalog.pg_inherits i WHERE i.inhparent = a.attrelid)
-        AND pg_catalog.pg_get_expr(d.adbin, d.adrelid) = ${"'public:'::text"}) AS public_only`;
-  return { floored: rows[0].floored, publicOnly: rows[0].public_only };
-}
-
-async function subjectScopes(uid: string | null): Promise<string[]> {
-  const rows = await sql`SELECT to_jsonb(public.subject_scopes(${uid})) AS scopes`;
-  return rows[0].scopes as string[];
-}
-
-/** A table name Electric will accept, and nothing that could be a predicate. */
-function validTable(t: unknown): t is string {
-  return typeof t === "string" && /^[a-z_][a-z0-9_]{0,62}$/.test(t);
-}
-
-/** The predicate of the one shape over a table that states its reach
- * (mecha.reach), or null where the table states none and the floor's scopes
- * are its reach. A database whose program shares no row has no such catalog,
- * and so no table that states one. */
-async function reachWhere(uid: string, table: string): Promise<string | null> {
-  const [catalog] = await sql`SELECT to_regprocedure('mecha.reach_where(text, text)') IS NOT NULL AS stated`;
-  if (!catalog.stated) return null;
-  const rows = await sql`SELECT mecha.reach_where(${"public." + table}, ${uid}) AS predicate`;
-  return rows[0].predicate as string | null;
-}
 
 async function bearerClaims(req: Request): Promise<Record<string, unknown> | null> {
   const auth = req.headers.get("authorization");
@@ -310,21 +262,6 @@ async function subjectOf(req: Request): Promise<Subject> {
   const claims = await bearerClaims(req);
   if (!claims || claims.role !== "app_user") return "refused";
   return { claims };
-}
-
-// A program with row permissions narrower than scope_id can name the one
-// equality its reader's stream may carry. Missing and denied are different:
-// only a schema without the hook uses the ordinary tenancy floor.
-export function rowWhere(column: string, value: string): string {
-  return `${column} = '${value.replaceAll("'", "''")}'`;
-}
-
-async function restrictedShape(table: string, claims: unknown): Promise<string | null | undefined> {
-  const [hook] = await sql`SELECT to_regprocedure('public.app_shape_key(text,jsonb)') IS NOT NULL AS installed`;
-  if (!hook.installed) return undefined;
-  const [result] = await sql`SELECT public.app_shape_key(${table}, ${JSON.stringify(claims ?? {})}::text::jsonb) AS key`;
-  const key = result.key;
-  return key && validTable(key.column) && typeof key.value === "string" ? rowWhere(key.column, key.value) : null;
 }
 
 type AccountGate = (claims: Row | null) => Promise<boolean>;
@@ -371,21 +308,14 @@ async function shapeToken(req: Request, account?: AccountGate): Promise<Response
   // A shape carries the floor and nothing above it, unless the table states
   // its reach. Both need a session: it is the permissive layer above the
   // floor that keeps anon out of a table on the CRUD path.
-  const restricted = await restrictedShape(body.table, subject.claims);
-  if (restricted === null) return jsonError(403, "table not authorized");
-  let where = restricted ?? await reachWhere(sub, body.table);
-  if (where === null) {
-    const [scope, scopes] = await Promise.all([tableScope(body.table), subjectScopes(sub)]);
-    if (!scope.floored) {
-      return jsonError(
-        409,
-        `${body.table} carries no scope_id: it is exempt from the tenancy floor, ` +
-          `so no shape over it can be scoped`,
-      );
-    }
-    // Descendants can store a different generated scope than their parent.
-    // Only a proven public leaf can omit the subject's irrelevant scopes.
-    where = shapeWhere(scope.publicOnly ? scopes.filter((scope) => scope === "public:") : scopes);
+  const { where, restricted } = await shapePredicate(sql, body.table, sub, subject.claims);
+  if (where === null) return jsonError(403, "table not authorized");
+  if (where === undefined) {
+    return jsonError(
+      409,
+      `${body.table} carries no scope_id: it is exempt from the tenancy floor, ` +
+        `so no shape over it can be scoped`,
+    );
   }
   const token = await signJwt({
     typ: "shape",
@@ -393,7 +323,7 @@ async function shapeToken(req: Request, account?: AccountGate): Promise<Response
     where,
     sub,
     ...(account ? { session: subject.claims } : {}),
-    ...(restricted !== undefined ? { authority: {
+    ...(restricted ? { authority: {
       iss: subject.claims.iss, sub, role: subject.claims.role, acr: subject.claims.acr, amr: subject.claims.amr,
     } } : {}),
     exp: Math.min(Number(subject.claims.exp), Math.floor(Date.now() / 1000) + SHAPE_TOKEN_TTL_S),
@@ -519,7 +449,7 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
   if (whole !== undefined) {
     if (!(await admitsWhole(sql, target, whole, claims!.sub as string))) return jsonError(403, "whole not admitted");
   } else {
-    const restricted = await restrictedShape(target, claims?.authority);
+    const restricted = await restrictedShape(sql, target, claims?.authority);
     if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
       return jsonError(403, "table not authorized");
     }

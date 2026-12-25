@@ -122,6 +122,64 @@ rows. It delivers supported effect outcomes through the local ledger. The SQL
 and screen reports in `.pronto/development` name uncovered transitions.
 A coverage gap fails the app's test run.
 
+### Read and live visibility parity
+
+At every fuel level the SQL battery compares primary keys on live and offline
+Drive tables in the shell and on tables registered in `mecha.reach`. No seed
+file or reader declaration is required. The battery adds two authenticated
+readers to a disposable database fork and also checks existing accounts.
+It generates private rows using the declared owner and exercises direct
+sharing and group membership before, during and after access changes.
+
+The sync gateway and battery select the same predicate from `app_shape_key`,
+`mecha.reach_where` or the subject’s scopes. The battery reads once through
+the authenticated request role, once with the predicate alone as the
+privileged host, and once with both as on the edge. A mismatch reports
+the reader, table, path and sample extra or missing keys.
+
+The SQL report’s `visibility` records reader and row counts and exercised
+permission changes. A zero row count only checks that the queries run.
+Seed application-specific states in `tests/mecha-seed.sql` for deeper coverage.
+Reducer commands, opens and leases require a running instance, so only
+existing rows are checked there. Transport delivery and rendered lists
+have separate tests.
+
+### Screen writes under different readers
+
+An app can expose test accounts from `tests/mecha-seed.sql` as a view
+`machine_test.screen_readers(id)`. Each ID must be an admitted subject with the
+membership rows the app requires. No credentials are needed. At maximum fuel the
+SQL check mounts screens over each subject’s visible rows, using the request
+role, pre-request hook, row policies and live reach predicate.
+
+For a synced create with a single supplied primary key, including a UUID
+minted by the screen for a defaulted column, the check submits the observed
+values as that reader, repeats the insert, then reuses the key as each other
+reader. Each request commits in its own transaction on a disposable database
+fork. This separates transaction-local permissions from later reads.
+The SQL report’s `screenKeys` records insert and visibility outcomes. When
+a conflicting key was invisible, the walker runs again with just that key
+occupied outside the reader’s projection. `screenIgnored` records whether
+the screen reached that conflict. These observations establish coverage.
+An application invariant must decide which outcomes are acceptable.
+
+### Complete lists after creation
+
+Declare `machine_test.screen_create_lists(screen, table_name, selector, label)`
+in the seed for a screen that promises to list every row its reader can read.
+The selector must match one label per row with the primary key in
+`data-record-id` and the label column as its text. A selector can span the
+current choice and other choices. Filtered or paginated lists need a different
+contract.
+
+This declaration runs the screen walk even at normal fuel. Every screen
+reader must reach a successful create for each listed table. The battery
+mounts the screen with the reader’s synchronized rows before creation and
+again after commit. It compares rendered keys and labels with independent
+SQL reads, requires earlier entries to remain and checks that the new key
+is visible. This tests the rendered DOM on remount. CSS visibility, live
+delivery timing and which entry should be selected need separate checks.
+
 ### Automatic integer boundaries
 
 App-local `./saytw test` gives SQL discovery and mounted screen discovery

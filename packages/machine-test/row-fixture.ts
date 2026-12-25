@@ -4,6 +4,28 @@ import type { Connection } from "./database.ts";
 import { deriveStream } from "./seed.ts";
 import { identifier } from "./sql.ts";
 
+type Bounds = {
+	kind?: string;
+	sizeMin?: number;
+	sizeMax?: number;
+	regex?: string;
+	intMin?: number;
+	intMax?: number;
+	enumValues?: string[];
+	fields?: Record<string, Bounds>;
+};
+
+function jsonWitness(bounds: Bounds): unknown {
+	switch (bounds.kind) {
+		case "boolean": return false;
+		case "integer": return bounds.intMin ?? Math.min(0, bounds.intMax ?? 0);
+		case "string": return bounds.enumValues?.[0] ?? "a".repeat(bounds.sizeMin ?? 0);
+		case "array": return [];
+		case "object": return Object.fromEntries(Object.entries(bounds.fields ?? {}).map(([key, value]) => [key, jsonWitness(value)]));
+		default: throw Error("unsupported JSON bound " + bounds.kind);
+	}
+}
+
 type Field = {
 	name: string;
 	pk?: boolean;
@@ -18,10 +40,7 @@ export type RowEntity = {
 	fields: Field[];
 	cel?: {
 		enums?: Record<string, string[]>;
-		bounds?: Record<
-			string,
-			{ sizeMin?: number; sizeMax?: number; regex?: string; intMin?: number; intMax?: number }
-		>;
+		bounds?: Record<string, Bounds>;
 	};
 };
 
@@ -41,6 +60,19 @@ export async function ensureRow(
 		`SELECT ${keys} FROM ${identifier(entity.table)} ORDER BY ${keys} LIMIT 1`,
 	);
 	if (existing.rows.length) return existing.rows[0];
+	return insertRow(db, entities, entity, seed, initial, ancestors);
+}
+
+export async function insertRow(
+	db: Connection,
+	entities: Record<string, RowEntity>,
+	entity: RowEntity,
+	seed: string,
+	initial: Record<string, unknown>,
+	ancestors: string[] = [],
+) {
+	const keys = entity.fields.filter(f => f.pk).map(f => identifier(f.name)).join(",");
+	if (!keys) throw Error(entity.table + " has no primary key");
 	if (ancestors.includes(entity.table)) {
 		throw Error(`required reference cycle: ${[...ancestors, entity.table].join(" -> ")}`);
 	}
@@ -81,6 +113,7 @@ export async function ensureRow(
 				case "bool":
 					value = false;
 					break;
+				case "bigint":
 				case "int32":
 				case "int64":
 				case "double":
@@ -89,7 +122,7 @@ export async function ensureRow(
 						: bounds?.intMin ?? Math.min(0, bounds?.intMax ?? 0);
 					break;
 				case "json":
-					value = "{}";
+					value = bounds?.kind ? JSON.stringify(jsonWitness(bounds)) : "{}";
 					break;
 				case "date":
 					value = "2020-01-01";

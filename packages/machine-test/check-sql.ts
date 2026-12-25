@@ -1,3 +1,5 @@
+import { checkVisibility, type Visibility } from "./visibility.ts";
+import { type KeyHistory, screenLists, screenWorlds } from "./screen-worlds.ts";
 import { machineInputs } from "./app-inputs.ts";
 import { appPlan, type AppPlan } from "./app-plan.ts";
 import { parseManifest } from "../../services/airlock/reentry.ts";
@@ -32,6 +34,8 @@ export type ReducerAppReport = {
 };
 
 export type SqlAppReport = {
+	screenKeys?: KeyHistory[];
+	visibility?: Visibility[];
 	version: number;
 	battery?: ReturnType<AppPlan["finish"]>;
 	guardBoundaries?: GuardEvidence[];
@@ -260,6 +264,17 @@ export async function checkSqlApp(
 			if (!(error instanceof Deno.errors.NotFound)) throw error;
 		}
 		if (fixture !== undefined) await db.use((d) => d.exec(fixture));
+		const visibility = await checkVisibility(db, inputs.entities, shell.tables);
+		const checkLists = fixture ? await screenLists(db, inputs.entities, shell.tables, async (screen, selector, tables) => {
+			const { renderList } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
+			return await renderList(pathToFileURL(resolve(app) + "/"), screen, selector, tables);
+		}) : undefined;
+		const screenKeys = (full || checkLists) && fixture ? await screenWorlds(db, inputs.entities, shell.tables, async world => {
+			const { checkApp, fails } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
+			const result = await checkApp(pathToFileURL(resolve(app) + "/"), world);
+			if (fails(result.findings)) throw Error(JSON.stringify(result.findings.filter((f: { severity: string }) => f.severity !== "advisory")));
+		}, checkLists) : [];
+		if (options.replay?.screenKeys && !canonicalEqual(options.replay.screenKeys, screenKeys)) throw Error("screen key histories differ");
 		const invariants: InvariantMap = inputs.invariants ?? {};
 		await db.use((d) => installInvariants(d, invariants));
 		const digest = await crypto.subtle.digest(
@@ -419,6 +434,8 @@ export async function checkSqlApp(
 		)) verifySqlReplayCorpus(corpus, [...reports, ...rowReports]);
 		return {
 			version: options.replay?.version ?? 2,
+			...(visibility.length ? { visibility } : {}),
+			...(screenKeys.length ? { screenKeys } : {}),
 			guardBoundaries: guards.finish(),
 			battery: battery.finish(),
 			...(integerBudget && { integerBudget }),
@@ -547,6 +564,14 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 	);
 	await Deno.mkdir(dirname(resolve(output)), { recursive: true });
 	await Deno.writeTextFile(output, reportJson(report));
+	if (report.visibility?.length) {
+		const populated = report.visibility.filter(v => v.rows > 0);
+		console.error(`${report.host}: visibility compared on ${report.visibility.length} tables, ${populated.length} with rows`);
+	}
+	if (report.screenKeys?.length) {
+		const hidden = report.screenKeys.flatMap(h => h.attempts).filter(a => a.screenIgnored !== undefined);
+		console.error(`${report.host}: ${report.screenKeys.length} screen key histories, ${hidden.filter(a => a.screenIgnored).length}/${hidden.length} hidden conflicts reproduced on screen`);
+	}
 	const machines = [...report.reports, ...report.rowReports];
 	if (report.guardBoundaries?.length) console.error(`${report.host}: ${2 * report.guardBoundaries.length} guard boundary histories passed`);
 	if (native && replay) {

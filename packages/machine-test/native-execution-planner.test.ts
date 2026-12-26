@@ -271,6 +271,11 @@ Deno.test("SQL replay retains authored histories, pinned observations and untrac
 	assert.deepEqual(receipt.indices, [1, 2, 3, 5, 6]);
 	assert.equal(receipt.solver, version);
 	assert.equal(receipt.fuel, 11);
+	const pair = [99, 100].map(at => ({
+		...generated,
+		steps: generated.steps.map(step => ({ ...step, stimulus: { ...step.stimulus, at } })),
+	}));
+	assert.deepEqual((await plan(['["a","go",0]'], pair)).indices, [0, 1]);
 	const sqlPin = {
 		...pinned,
 		initial: { ...observation, environment: { now: 42 } },

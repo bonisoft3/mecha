@@ -22,6 +22,7 @@
 * [State machines](machines.md) - concept: Trigger-driven statechart reducers inside PostgreSQL — deterministic transitions, relational effects, timeouts, and ticker sweeps.
 
 * [[machine-testing|Automated machine coverage]] - reference: chart-derived cases, committed database forks, execution hosts and replay evidence.
+* [[outcome-exploration|Generating inputs for machine outcomes]] — open research on isolated decisions, reachable worlds and input generation.
 
 # Decisions
 

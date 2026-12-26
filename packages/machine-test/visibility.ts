@@ -23,26 +23,35 @@ export async function predicateFor(tx: Connection, table: string, reader: string
 	return where ?? "FALSE";
 }
 
+type Row = Record<string, unknown>;
+export type Collection = (table: string, rows: Row[]) => Promise<Row[]>;
+
 // Host Electric evaluates reach without RLS. Intersecting first would mask leaks.
-async function compare(tx: Connection, entity: RowEntity, readers: string[]) {
+export async function compareVisibility(tx: Connection, entity: RowEntity, readers: string[], collection?: Collection) {
 	const tableName = "public." + entity.table;
-	const keys = entity.fields.filter(f => f.pk).map(f => identifier(f.name));
+	const pk = entity.fields.filter(f => f.pk).map(f => f.name);
+	const keys = pk.map(identifier);
 	if (!keys.length) throw Error("missing entity key for visibility check on " + tableName);
 	const target = "public." + identifier(entity.table);
-	const read = async (filter: string) => (await tx.query(
+	const key = (row: Row) => JSON.stringify(Object.fromEntries(pk.map(k => [k, row[k]])));
+	const read = async (filter: string) => (await tx.query<Row>(
 		`SELECT ${keys.join(",")} FROM ${target} WHERE ${filter} ORDER BY ${keys.join(",")}`,
-	)).rows.map(row => JSON.stringify(row));
+	)).rows.map(key);
 	for (const id of readers) {
 		const predicate = await predicateFor(tx, entity.table, id);
-		const host = await read(predicate);
+		const synced = collection && (await tx.query<Row>(`SELECT * FROM ${target} WHERE ${predicate}`)).rows;
+		const host = synced ? synced.map(key) : await read(predicate);
 		await asReader(tx, id);
 		const expected = await read("TRUE");
 		const edge = await read(predicate);
-		for (const [path, actual] of [["host", host], ["edge", edge]] as const) {
+		const paths: [string, string[]][] = [["host", host], ["edge", edge]];
+		if (collection && synced) paths.push(["client", (await collection(entity.table, synced)).map(key)]);
+		for (const [path, actual] of paths) {
 			const expectedKeys = new Set(expected);
 			const actualKeys = new Set(actual);
 			const missing = expectedKeys.difference(actualKeys);
 			const extra = actualKeys.difference(expectedKeys);
+			if (actualKeys.size !== actual.length) throw Error(`${path} duplicated keys for ${tableName} reader ${id}`);
 			if (missing.size || extra.size) throw Error(
 				`${path} visibility differs from RLS for ${tableName} reader ${id}: missing ${[...missing].slice(0, 3)} extra ${[...extra].slice(0, 3)}`,
 			);
@@ -63,7 +72,7 @@ type Entity = RowEntity & { access?: Access };
 export type Visibility = { table: string; readers: number; rows: number; changes: string[] };
 
 async function grants(
-	tx: Connection, entities: Record<string, Entity>, entity: Entity, readers: string[], key: Record<string, unknown>,
+	tx: Connection, entities: Record<string, Entity>, entity: Entity, readers: string[], key: Record<string, unknown>, collection?: Collection,
 ) {
 	const changes: string[] = [];
 	const { shared, groups } = entity.access!;
@@ -73,11 +82,11 @@ async function grants(
 	const recipient = readers[1];
 	const grant = async (relation: Entity, values: Record<string, unknown>, label: string) => {
 		const pk = await insertRow(tx, entities, relation, "visibility", values);
-		await compare(tx, entity, readers);
+		await compareVisibility(tx, entity, readers, collection);
 		const where = Object.keys(pk).map((name, i) => identifier(name) + " = $" + (i + 1)).join(" AND ");
 		const deleted = await tx.query(`DELETE FROM ${identifier(relation.table)} WHERE ${where} RETURNING 1`, Object.values(pk));
 		if (deleted.rows.length !== 1) throw Error("could not revoke " + label);
-		await compare(tx, entity, readers);
+		await compareVisibility(tx, entity, readers, collection);
 		changes.push(label);
 	};
 	const membership = async (group: string) => {
@@ -107,7 +116,7 @@ async function grants(
 	return changes;
 }
 
-export async function checkVisibility(db: TestDatabase, entities: Record<string, Entity>, tables: string[] = []) {
+export async function checkVisibility(db: TestDatabase, entities: Record<string, Entity>, tables: string[] = [], client?: Collection) {
 	const all = Object.values(entities);
 	const ready = await db.use(d => d.query<{ auth: boolean; users: boolean; reach: boolean }>(`
 		SELECT to_regprocedure('public.app_pre_request()') IS NOT NULL AS auth,
@@ -154,6 +163,7 @@ export async function checkVisibility(db: TestDatabase, entities: Record<string,
 				const entity = all.find(e => e.table === table);
 				if (!entity) throw Error("missing visibility entity " + table);
 				await tx.exec("SAVEPOINT witness");
+				const collection = tables.includes(table) && entity.durability !== "server" ? client : undefined;
 				const owner = entity.access?.owner;
 				let key;
 				if (owner && !ports.rows.some(p => p.name === table)) {
@@ -161,9 +171,9 @@ export async function checkVisibility(db: TestDatabase, entities: Record<string,
 					initial[owner] = readers[0];
 					key = await ensureRow(tx, entities, entity, "visibility", [], initial);
 				}
-				await compare(tx, entity, readers);
+				await compareVisibility(tx, entity, readers, collection);
 				const count = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${identifier(table)}`);
-				const changes = key ? await grants(tx, entities, entity, readers, key) : [];
+				const changes = key ? await grants(tx, entities, entity, readers, key, collection) : [];
 				coverage.push({ table, readers: readers.length, rows: count.rows[0].n, changes });
 				await tx.exec("ROLLBACK TO witness; RELEASE witness");
 			}

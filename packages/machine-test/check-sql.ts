@@ -1,4 +1,4 @@
-import { checkVisibility, type Visibility } from "./visibility.ts";
+import { checkVisibility, type Collection, type Visibility } from "./visibility.ts";
 import { type KeyHistory, screenLists, screenWorlds } from "./screen-worlds.ts";
 import { machineInputs } from "./app-inputs.ts";
 import { appPlan, type AppPlan } from "./app-plan.ts";
@@ -190,6 +190,7 @@ export async function checkSqlApp(
 		if (script.sql === null) script.sql = coverageSql(script.name, pgroll[script.name]);
 	}
 
+	const checkpoints = new Map<string, TestDatabase[]>();
 	let db: TestDatabase,
 		close: () => Promise<void>;
 	if (options.native) {
@@ -281,8 +282,30 @@ export async function checkSqlApp(
 		} catch (error) {
 			if (!(error instanceof Deno.errors.NotFound)) throw error;
 		}
+		// Fork each prefix from the migrated image. Normal seeding stays one SQL batch.
+		if (full && fixture) {
+			for (const marker of fixture.matchAll(/^-- mecha:checkpoint[ \t]+(\S+)[ \t]*\r?$/gm)) {
+				const name = marker[1];
+				if (!Object.hasOwn(inputs.machines, name)) throw Error("unknown fixture checkpoint machine " + name);
+				const forks = checkpoints.get(name) ?? [];
+				checkpoints.set(name, forks);
+				const checkpoint = await db.fork();
+				forks.push(checkpoint);
+				const prefix = fixture.slice(0, marker.index);
+				await checkpoint.use(d => d.exec(prefix));
+			}
+		}
 		if (fixture !== undefined) await db.use((d) => d.exec(fixture));
-		const visibility = await checkVisibility(db, inputs.entities, shell.tables);
+		const collection: Collection = async (table, rows) => {
+			const { productionStore } = await import(pathToFileURL(resolve(omnishell, "test/production-store.ts")).href);
+			const store = await productionStore({ carriers: shell.carriers, keys: shell.keys, types: shell.types }, { [table]: rows });
+			try {
+				return store.rows(table);
+			} finally {
+				await store.close();
+			}
+		};
+		const visibility = await checkVisibility(db, inputs.entities, shell.tables, collection);
 		const checkLists = fixture ? await screenLists(db, inputs.entities, shell.tables, async (screen, selector, tables) => {
 			const { renderList } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
 			return await renderList(pathToFileURL(resolve(app) + "/"), screen, selector, tables);
@@ -291,10 +314,11 @@ export async function checkSqlApp(
 			const { checkApp, fails } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
 			const result = await checkApp(pathToFileURL(resolve(app) + "/"), world);
 			if (fails(result.findings)) throw Error(JSON.stringify(result.findings.filter((f: { severity: string }) => f.severity !== "advisory")));
-		}, checkLists) : [];
+		}, checkLists, collection) : [];
 		if (options.replay?.screenKeys && !canonicalEqual(options.replay.screenKeys, screenKeys)) throw Error("screen key histories differ");
 		const invariants: InvariantMap = inputs.invariants ?? {};
-		await db.use((d) => installInvariants(d, invariants));
+		const seedDatabases = [db, ...[...checkpoints.values()].flat()];
+		for (const seed of seedDatabases) await seed.use(d => installInvariants(d, invariants));
 		const digest = await crypto.subtle.digest(
 			"SHA-256",
 			new TextEncoder().encode(
@@ -400,6 +424,12 @@ export async function checkSqlApp(
 			const { emitCortexCommandTracing } = await import(pathToFileURL(resolve(pronto, "cortex-coverage.ts")).href);
 			const emitted: CommandTracing = await emitCortexCommandTracing(app, pronto);
 			tracing = await db.use(d => installCommandTracing(d, emitted));
+			for (const [name, forks] of checkpoints) {
+				for (const fork of forks) {
+					const installed = await fork.use(d => installCommandTracing(d, emitted));
+					if (installed.get(name) !== tracing.get(name)) throw Error("checkpoint trace mismatch for " + name);
+				}
+			}
 		}
 		const hasInvokingState = Object.values(inputs.machines).some(machine =>
 			Object.values((machine as { states?: Record<string, { invoke?: unknown }> }).states ?? {}).some(state => Boolean(state.invoke))
@@ -407,6 +437,8 @@ export async function checkSqlApp(
 		const effects = hasInvokingState && Object.keys(inputs.effects ?? {}).length
 			? parseManifest(await Deno.readTextFile(resolve(app, ".pronto/airlock/effects.json")))
 			: {};
+		const checkedEffects = Object.fromEntries(Object.entries(effects).map(([name, effect]) =>
+			[name, { ...effect, input: inputs.effects[name]?.input }]));
 		const rowReports = [];
 		for (const name of battery.machines.filter(name => rows.includes(name))) {
 			if (options.witness && name !== options.witness.machine) continue;
@@ -431,9 +463,10 @@ export async function checkSqlApp(
 					guards.root,
 					options.replay?.version === 1 ? undefined : allowance,
 					!options.replay && full,
-					effects,
+					checkedEffects,
 					battery,
 					options.witness?.observeReplay,
+					checkpoints.get(name),
 				),
 			);
 		}
@@ -474,7 +507,11 @@ export async function checkSqlApp(
 			),
 		};
 	} finally {
-		await close();
+		try {
+			await Promise.all([...checkpoints.values()].flat().map(fork => fork.close()));
+		} finally {
+			await close();
+		}
 	}
 }
 

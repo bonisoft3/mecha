@@ -1,3 +1,4 @@
+import { raceKey, rowRaces } from "./row-races.ts";
 import { machineInputs } from "./app-inputs.ts";
 import { coverRow } from "./app-row.ts";
 import { RowSession, rowClockSql } from "./row-session.ts";
@@ -387,6 +388,32 @@ Deno.test("checkSqlApp tours invoke:done and invoke:error under default fuel whe
 		assertEquals(notice?.gaps, []);
 		assertEquals(notice?.covered, ['["pending","invoke:done",0]', '["pending","invoke:error",0]']);
 		assertEquals(notice ? uncoveredGaps(notice, false) : ["missing"], []);
+
+		const path = join(tmp, "tests/mecha-seed.sql");
+		await Deno.writeTextFile(path, (await Deno.readTextFile(path)) + `
+-- mecha:checkpoint NoticeMachine
+UPDATE airlock.external_effect_ledger SET outcome='{"kind":"done","target":"sent","data":{"ticket":"from-seed"}}'
+WHERE key='send-notice:n1';
+UPDATE notice SET status='sent' WHERE id='n1';
+INSERT INTO airlock.external_effect_ledger (key, effect, row, input, outcome)
+VALUES ('send-notice:n2', 'send-notice', '{"id":"n2"}','{}','{"kind":"done","target":"sent","data":{"ticket":"other"}}');
+`);
+		const check = (options: Parameters<typeof checkSqlApp>[4]) =>
+			checkSqlApp(tmp, join(root, "plugins/pronto"), join(root, "plugins/omnishell"), {}, { offline: true, seed: "fixture", ...options });
+		const normal = (await check({ generatedFuelBudget: 4096 })).rowReports[0];
+		assertEquals(normal.roots.length, 1);
+		assertEquals(normal.covered, []);
+		const full = await check({ generatedFuelBudget: Number.MAX_SAFE_INTEGER });
+		const earlier = full.rowReports[0].roots.find(r => r.checkpoint === 0)!;
+		assertEquals(earlier.coverage.failures, []);
+		assertEquals(earlier.coverage.cases.flatMap(c => c.steps.flatMap(({ stimulus: s }) =>
+			s.kind === "event" && s.event === "invoke:done" ? [s.payload] : [])), [{ ticket: "from-seed" }]);
+		assertEquals(full.rowReports[0].covered, notice!.covered);
+		const again = (await check({ replay: full })).rowReports[0];
+		assertEquals(again.errors, []);
+		assertEquals(again.roots.map(r => r.checkpoint), [undefined, 0]);
+		assertEquals(again.roots.flatMap(r => r.coverage.failures), []);
+		assertEquals(again.covered, notice!.covered);
 	} finally {
 		await Deno.remove(tmp, { recursive: true });
 	}
@@ -603,12 +630,13 @@ Deno.test("a later trigger cannot silently override the last Cortex target", asy
 		await db.use(d => d.exec(`
 			${rowClockSql(0)}
 			CREATE TABLE progress (id text PRIMARY KEY, status text NOT NULL);
-			INSERT INTO progress VALUES ('p1', 'drafting'), ('p2', 'drafting');
+			INSERT INTO progress VALUES ('p1', 'drafting'), ('p2', 'drafting'), ('p3', 'drafting');
 			CREATE TABLE machine_test.cortex_trace (
 				id serial, relation text, field text, row_key jsonb, state text, key text, index int, target text
 			);
 			CREATE FUNCTION advance() RETURNS trigger LANGUAGE plpgsql AS $$
 			BEGIN
+				IF NEW.id = 'p3' THEN RETURN NEW; END IF;
 				INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
 				VALUES ('progress', 'status', to_jsonb(NEW.id), OLD.status, 'finish', 0, NEW.status);
 				IF NEW.id = 'p2' THEN
@@ -626,7 +654,7 @@ Deno.test("a later trigger cannot silently override the last Cortex target", asy
 				RETURN NEW;
 			END $$;
 			CREATE TRIGGER zz_sync_progress BEFORE UPDATE ON progress
-				FOR EACH ROW EXECUTE FUNCTION sync_progress();
+				FOR EACH ROW WHEN (NEW.id <> 'p3') EXECUTE FUNCTION sync_progress();
 		`));
 		const spec: Reducer = {
 			name: "Progress", fuel: 1, initial: "drafting", events: {},
@@ -639,6 +667,7 @@ Deno.test("a later trigger cannot silently override the last Cortex target", asy
 		};
 		const finish = (id: string) => new RowSession(db, spec, "progress", "status", { id }, "postgres", [], false, true, true)
 			.step({ kind: "event", event: "finish", payload: { candidate: 0 } });
+		await assertRejects(() => finish("p3"), Error, 'Cortex expected drafting, stored progress.status is done for key "p3"');
 		const settled = await finish("p2");
 		assertEquals(settled.observation.phase, "partial");
 		assertEquals(settled.trace.map(t => t.key), ["finish"]);
@@ -647,6 +676,201 @@ Deno.test("a later trigger cannot silently override the last Cortex target", asy
 			Error,
 			"Progress.finish: Cortex expected done, stored progress.status is partial",
 		);
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("Cortex tours and replays ledger settlements through the last automatic hop", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`
+			CREATE FUNCTION machine_clock() RETURNS timestamptz LANGUAGE sql AS $$ SELECT now() $$;
+			CREATE SCHEMA airlock;
+			CREATE TABLE airlock.external_effect_ledger(key text PRIMARY KEY, outcome jsonb, settled_at timestamptz);
+			INSERT INTO airlock.external_effect_ledger(key) VALUES ('send:n1');
+			CREATE SCHEMA machine_test;
+			CREATE TABLE machine_test.cortex_trace (
+				id serial, relation text, field text, row_key jsonb, state text, key text, index int, target text
+			);
+			INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
+				VALUES ('notice', 'status', '"n1"', 'pending', 'invoke:error', 0, 'failed');
+			CREATE TABLE notice(id text PRIMARY KEY, status text);
+			INSERT INTO notice VALUES ('n1', 'pending');
+			CREATE FUNCTION settle() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN
+				INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
+				VALUES ('notice', 'status', to_jsonb(NEW.id), OLD.status,
+					CASE WHEN NEW.status = 'sent' THEN 'invoke:done' ELSE 'invoke:error' END, 0, NEW.status);
+				IF NEW.status = 'sent' THEN
+					INSERT INTO machine_test.cortex_trace (relation, field, row_key, state, key, index, target)
+					VALUES ('notice', 'status', to_jsonb(NEW.id), 'sent', 'facts.archive', 0, 'archived');
+					NEW.status := 'archived';
+				END IF;
+				RETURN NEW;
+			END $$;
+			CREATE TRIGGER trg_notice_status_machine BEFORE UPDATE ON notice FOR EACH ROW EXECUTE FUNCTION settle();
+		`));
+		const machine = {
+			name: "Notice", entity: "notice", field: "status", initial: "pending", cortex: {},
+			states: {
+				pending: { invoke: { src: "send", onDone: "sent", onError: "failed" } },
+				sent: { on: { "facts.archive": "archived" } },
+				archived: { type: "final" }, failed: { type: "final" },
+			},
+		};
+		const notice = { table: "notice", fields: [{ name: "id", pk: true }, { name: "status" }] };
+		const send = {
+			table: "notice", field: "status", state: "pending", onDone: "sent", onError: "failed",
+			row: ["id"], key: ["id"], idempotent: true, attempts: 3, handler: "send.js",
+		};
+		const run = (source?: Awaited<ReturnType<typeof coverRow>>) =>
+			coverRow(db, machine, { notice }, "fixture", source, "seed", true, [], undefined, null, undefined, undefined, false, { send });
+		const report = await run();
+		const coverage = report.roots[0].coverage;
+		assertEquals(coverage.failures, []);
+		assertEquals(report.covered, ['["pending","invoke:done",0]', '["pending","invoke:error",0]']);
+		const results = coverage.cases.flatMap(c => c.steps.map(s => s.outcome));
+		assertEquals(results.map(o => o.trace.length), [1, 1]);
+		assertEquals(results.map(o => o.observation.phase).sort(), ["archived", "failed"]);
+		const replay = await run(report);
+		assertEquals(replay.roots[0].coverage.failures, []);
+		assertEquals(replay.covered, report.covered);
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("newest-row probes require a matching partition and a deterministic tie break", () => {
+	const entity = { table: "notice", fields: [
+		{ name: "id", pk: true, type: "uuid" },
+		{ name: "topic", required: true }, { name: "sent_at", required: true, type: "timestamp" },
+	] };
+	const stale = "NOT (NEW.id = (SELECT id FROM notice WHERE topic = NEW.topic ORDER BY sent_at DESC, id DESC LIMIT 1))";
+	const plan = (guard: string) => rowRaces({
+		name: "Notice", entity: "notice", field: "status", initial: "pending",
+		states: { waiting: { after: { 50: [{ guard, target: "expired" }, "waiting"] } } },
+	}, entity);
+	assertEquals(plan(stale).get(raceKey("waiting", "xstate.after.50.waiting"))?.arrow, '["waiting","after:50",0]');
+	for (const other of ["NEW.other", "NEW.topic OR true", "NEW.topic AND active"]) {
+		assertEquals(plan(stale.replace("NEW.topic", other)).size, 0);
+	}
+	assertEquals(plan(stale.replace(", id DESC", "")).size, 0);
+	assertEquals(plan(stale.replace("FROM notice", "FROM archive")).size, 0);
+});
+
+Deno.test("guarded outcomes sharing a target require distinct SQL witnesses and replay", async () => {
+	const guard = "NOT (NEW.id = (SELECT id FROM notice WHERE topic = NEW.topic ORDER BY sent_at DESC, id DESC LIMIT 1))";
+	const id = "00000000-0000-4000-8000-000000000001";
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`
+			CREATE FUNCTION machine_clock() RETURNS timestamptz LANGUAGE sql AS $$ SELECT now() $$;
+			CREATE SCHEMA airlock;
+			CREATE TABLE airlock.external_effect_ledger(key text PRIMARY KEY, outcome jsonb, settled_at timestamptz);
+			INSERT INTO airlock.external_effect_ledger(key) VALUES ('send:${id}');
+			CREATE TABLE notice(id uuid PRIMARY KEY, status text, topic text NOT NULL, sent_at timestamptz NOT NULL);
+			INSERT INTO notice VALUES ('${id}', 'pending', 'updates', machine_clock());
+			CREATE FUNCTION settle() RETURNS trigger LANGUAGE plpgsql AS $$
+DECLARE outcome jsonb;
+BEGIN
+    IF OLD."status" = 'pending' THEN
+      SELECT l.outcome INTO STRICT outcome FROM airlock.external_effect_ledger l WHERE key='send:${id}';
+      IF NEW."status" = 'sent' AND outcome->>'kind' = 'done' AND (${guard}) IS TRUE THEN
+        RETURN NEW;
+      END IF;
+      IF NEW."status" = 'sent' AND outcome->>'kind' = 'done' AND (outcome->'data'->>'mode' = 'fast') IS TRUE THEN
+        RETURN NEW;
+      END IF;
+      IF NEW."status" = 'sent' AND outcome->>'kind' = 'done' THEN
+        RETURN NEW;
+      END IF;
+    END IF;
+    RETURN NEW;
+END $$;
+			CREATE TRIGGER trg_notice_status_machine BEFORE UPDATE ON notice FOR EACH ROW EXECUTE FUNCTION settle();
+		`));
+		const machine = {
+			name: "Notice", entity: "notice", field: "status", initial: "pending",
+			states: {
+				pending: { invoke: { src: "send", onDone: [
+					{ target: "sent", guard },
+					{ target: "sent", guard: "outcome->'data'->>'mode' = 'fast'" }, "sent",
+				], onError: "failed" } },
+				sent: { type: "final" }, failed: { type: "final" },
+			},
+		};
+		const notice = { table: "notice", fields: [
+			{ name: "id", pk: true, type: "uuid" }, { name: "status" },
+			{ name: "topic", required: true }, { name: "sent_at", required: true, type: "timestamp" },
+		] };
+		const send = {
+			table: "notice", field: "status", state: "pending", onDone: "sent", onError: "failed",
+			row: ["id"], key: ["id"], idempotent: true, attempts: 3, handler: "send.js",
+		};
+		const run = (source?: Awaited<ReturnType<typeof coverRow>>) =>
+			coverRow(db, machine, { notice }, "fixture", source, "seed", true, [], undefined, null, undefined, undefined, !source, { send });
+		const report = await run();
+		assertEquals(report.roots[0].coverage.failures, []);
+		assertEquals(report.covered, ['["pending","invoke:done",0]', '["pending","invoke:done",1]', '["pending","invoke:done",2]', '["pending","invoke:error",0]']);
+		const probes = report.roots[0].coverage.cases.flatMap(c => c.steps).filter(s => s.stimulus.newerSibling);
+		assertEquals(probes.map(s => s.outcome.trace[0].index), [0]);
+		assertEquals(await db.use(async d => (await d.query("SELECT * FROM notice")).rows.length), 1);
+		const replay = await run(report);
+		assertEquals(replay.roots[0].coverage.failures, []);
+		assertEquals(replay.covered, report.covered);
+	} finally {
+		await db.close();
+	}
+});
+
+Deno.test("a fact-only chart replays a generated root and credits only the branch dispatched", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		await db.use(d => d.exec(`
+			CREATE SCHEMA machine_test;
+			CREATE TABLE machine_test.cortex_trace (
+				id serial, relation text, field text, row_key jsonb, state text, key text, index int, target text
+			);
+			CREATE TABLE notice(id text PRIMARY KEY, status text);
+			CREATE FUNCTION machine_test.seed_notice() RETURNS void LANGUAGE sql AS $$
+				INSERT INTO notice VALUES ('n1','waiting')
+			$$;
+			CREATE FUNCTION check_notice() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RETURN NEW; END $$;
+			CREATE TRIGGER trg_notice_status_machine BEFORE UPDATE ON notice FOR EACH ROW EXECUTE FUNCTION check_notice();
+			CREATE SCHEMA cortex_runtime;
+			CREATE FUNCTION cortex_runtime.dispatch_notice(text,text,jsonb) RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN
+				IF $1 = 'n1' AND $2 = 'facts.sent' AND $3->>'mode' = 'fast' THEN
+					UPDATE notice SET status='sent' WHERE id=$1;
+					INSERT INTO machine_test.cortex_trace (relation,field,row_key,state,key,index,target)
+					VALUES ('notice','status',to_jsonb($1),'waiting',$2,0,'sent');
+				END IF;
+			END $$;
+		`));
+		const machine = {
+			name: "Notice", entity: "notice", field: "status", initial: "waiting",
+			cortex: { id: "notice", sourceEvents: ["facts.sent"] },
+			states: {
+				waiting: { on: { "facts.sent": [
+					{ target: "sent", guard: "cortex_payload->>'mode' = 'fast'" },
+					{ target: "sent", guard: "cortex_payload->>'mode' = 'slow'" },
+				] } },
+				sent: { type: "final" },
+			},
+		};
+		const notice = { table: "notice", fields: [{ name: "id", pk: true }, { name: "status" }] };
+		const run = (source?: Awaited<ReturnType<typeof coverRow>>) =>
+			coverRow(db, machine, { notice }, "fixture", source, "seed", true, [], undefined, null, undefined, undefined, !source);
+		const report = await run();
+		assertEquals(report.errors, []);
+		assertEquals(report.roots[0].coverage.failures, []);
+		assertEquals(report.covered, ['["waiting","facts.sent",0]']);
+		assertEquals(report.gaps, ['["waiting","facts.sent",1]']);
+		const replay = await run(report);
+		assertEquals(replay.roots[0].coverage.failures, []);
+		assertEquals(replay.covered, report.covered);
 	} finally {
 		await db.close();
 	}

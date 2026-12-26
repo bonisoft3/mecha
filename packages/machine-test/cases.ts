@@ -57,12 +57,13 @@ export type Trace = {
 };
 export const arrowId = (arrow: Arrow) =>
 	JSON.stringify([arrow.state, arrow.key, arrow.index]);
-export type Stimulus = {
+export type Stimulus = ({
 	kind: "event";
 	event: string;
 	payload: unknown;
 	actor?: string;
-} | { kind: "timer"; event: string };
+	at?: number;
+} | { kind: "timer"; event: string; at?: number }) & { newerSibling?: true };
 export type Scheduled = { event: string; at: number };
 export type Observation = {
 	environment?: unknown;

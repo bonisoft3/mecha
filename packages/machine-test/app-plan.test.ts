@@ -107,6 +107,31 @@ Deno.test("partial observations check business state and release failed forks", 
 		"screen",
 	);
 });
+Deno.test("SQL scenarios match partial rows and retain exact row text for replay", async () => {
+	const row = '{"plan":{"reply":"Olá","other":42},"paid":true}';
+	const sql = { ...test, host: "sql" as const, given: { state: { paid: true } } };
+	const session = {
+		...root().session,
+		async observe() { return { ...initial, state: row }; },
+		async step() {
+			const result = await root().session.step(test.steps[0].input);
+			return { ...result, observation: { ...result.observation, state: row } };
+		},
+	};
+	const run = (state: unknown) => exerciseScenario({
+		...sql, steps: [{ ...test.steps[0], expect: {
+			kind: "accepted", observation: { ...initial, phase: "closed", state },
+		} }],
+	}, session, "code");
+	const receipt = await run({ plan: { reply: "Olá" } });
+	assert.equal(receipt.initial.state, row);
+	assert.equal(receipt.steps[0].outcome.observation.state, row);
+	await run(row);
+	await assert.rejects(run({ plan: { reply: "wrong" } }), /close step 1/);
+	await assert.rejects(run({ missing: null }), /close step 1/);
+	await assert.rejects(exerciseScenario(test, session, "code"), /step 1/);
+});
+
 Deno.test("a mandatory scenario needs a matching real root and a unique id", async () => {
 	const app = await Deno.makeTempDir();
 	try {

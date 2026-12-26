@@ -1,4 +1,5 @@
 [
+  "row-consequences.test.ts",
   "prepared-image.test.ts",
   "cel-oracle.test.ts",
   "worker-pool.test.ts",
@@ -16,6 +17,9 @@
   "history.test.ts",
   "replay-coverage.test.ts",
   "check-sql.test.ts",
+  "clock-probes.test.ts",
+  "deliveries.test.ts",
+  "screen-worlds.test.ts",
   "event-cases.test.ts",
   "witnesses.test.ts",
   "composed-row.test.ts",

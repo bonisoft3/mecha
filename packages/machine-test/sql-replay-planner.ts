@@ -76,6 +76,8 @@ export function sqlReplayPlanner(
 			const covers = new Set<string>();
 			if (!test.steps.length) covers.add(`initial:${i}`);
 			for (const { stimulus, outcome } of test.steps) {
+				// Both sides of a clock boundary matter even when they take the same arrow.
+				if (stimulus.at !== undefined) covers.add(`clock:${i}`);
 				if (outcome.kind === "rejected" && outcome.trace.length) {
 					throw Error(
 						`SQL replay case ${i}: refused step reported committed arrows`,

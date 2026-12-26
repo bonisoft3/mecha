@@ -167,6 +167,14 @@ function matches(value: unknown, expected: unknown): boolean {
 		: canonicalEqual(value, expected);
 }
 
+// SQL row receipts keep PostgreSQL's JSON text for exact replay.
+function forMatch(t: Scenario, actual: Observation, expected?: Partial<Observation>): Observation {
+	if (t.host === "sql" && object(expected?.state) && typeof actual.state === "string") {
+		return { ...actual, state: JSON.parse(actual.state) };
+	}
+	return actual;
+}
+
 type Session = Pick<MachineSession, "observe" | "step" | "close"> & {
 	code?: string;
 };
@@ -177,7 +185,7 @@ export async function exerciseScenario(
 ): Promise<TestCase> {
 	try {
 		const initial = await session.observe();
-		if (!matches(initial, t.given)) {
+		if (!matches(forMatch(t, initial, t.given), t.given)) {
 			throw Error(t.id + ": initial observation differs");
 		}
 		const result: TestCase = {
@@ -190,7 +198,8 @@ export async function exerciseScenario(
 		};
 		for (const [i, { input, expect }] of t.steps.entries()) {
 			const outcome = await session.step(input);
-			if (!matches(outcome, expect)) {
+			const observation = forMatch(t, outcome.observation, expect.observation);
+			if (!matches({ ...outcome, observation }, expect)) {
 				throw Error(
 					`${t.id} step ${i + 1}: expected ${
 						JSON.stringify(expect)
@@ -273,7 +282,7 @@ export async function appPlan<G extends { id: string }>(
 			[...pending.values()].some((t) => t.machine === machine),
 		async root(machine: string, root: MachineSession, code: string) {
 			for (const t of pending.values()) {
-				if (t.machine !== machine || !matches(await root.observe(), t.given)) {
+				if (t.machine !== machine || !matches(forMatch(t, await root.observe(), t.given), t.given)) {
 					continue;
 				}
 				evidence[t.id] = await exerciseScenario(t, await root.fork(), code);

@@ -4,7 +4,7 @@
 // as one postman tour over one row, each visit one UPDATE, each case the
 // prefix up to the first visit of an arrow with the trace that visit must
 // leave in machine_test.cortex_trace (cortex-session.ts records it).
-import { arrowId, reducerGraph } from "./cases.ts";
+import { arrowId, type Reducer, reducerGraph } from "./cases.ts";
 import { postman } from "./postman.ts";
 import { rowGraph, type RowMachine } from "./row-session.ts";
 import { deriveStream } from "./seed.ts";
@@ -60,19 +60,19 @@ export function isCommandEvent(key: string) {
 	return key !== "always" && !key.startsWith("facts.") && !key.startsWith("invoke:") && !key.startsWith("after:");
 }
 
-export function composedRowCommands(machine: RowMachine): ComposedRowCommand[] {
+export function composedRowCommands(machine: RowMachine, spec?: Reducer): ComposedRowCommand[] {
 	if (!machine.cortex) {
 		throw new Error(`${machine.name} is not a composed row chart; the row strategy tours it`);
 	}
-	return reducerGraph(rowGraph(machine).spec).arrows
-		.filter(arrow => isCommandEvent(arrow.key))
+	return reducerGraph(spec ?? rowGraph(machine).spec).arrows
+		.filter(arrow => isCommandEvent(arrow.key) || (spec && arrow.key.startsWith("invoke:")))
 		.map(arrow => ({
 			id: arrowId(arrow), from: arrow.state, to: arrow.target ?? arrow.state, key: arrow.key, index: arrow.index,
 		}));
 }
 
-export function composedRowInventory(machine: RowMachine): ComposedRowInventory {
-	const declared = composedRowCommands(machine);
+export function composedRowInventory(machine: RowMachine, spec?: Reducer): ComposedRowInventory {
+	const declared = composedRowCommands(machine, spec);
 	return {
 		declared: declared.map((command) => command.id),
 		observable: declared.filter((command) => command.from !== command.to).map((command) => command.id),
@@ -80,8 +80,8 @@ export function composedRowInventory(machine: RowMachine): ComposedRowInventory 
 	};
 }
 
-export function composedCommandTour(machine: RowMachine, initial: string, seed?: string) {
-	const edges = composedRowCommands(machine).filter(command => command.from !== command.to)
+export function composedCommandTour(machine: RowMachine, initial: string, seed?: string, spec?: Reducer) {
+	const edges = composedRowCommands(machine, spec).filter(command => command.from !== command.to)
 		.map(command => ({ id: command.id, from: command.from, to: command.to, action: command }));
 	return postman(initial, edges, 10, seed === undefined ? undefined : deriveStream(seed, "tour", machine.name));
 }

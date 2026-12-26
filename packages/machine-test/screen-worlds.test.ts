@@ -85,7 +85,7 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 			CREATE ROLE app_user;
 			CREATE SCHEMA machine_test;
 			CREATE SCHEMA mecha;
-			CREATE VIEW machine_test.screen_readers AS SELECT 'a' AS id;
+			CREATE VIEW machine_test.screen_readers AS SELECT unnest(ARRAY['a','b']) AS id;
 			CREATE VIEW machine_test.screen_create_lists AS
 				SELECT 'docs' AS screen, 'doc' AS table_name, 'name' AS label, 'strong' AS selector;
 			CREATE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT 'true' $$;
@@ -100,7 +100,9 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 		const tables = ["doc"];
 		const id = "10000000-0000-4000-8000-000000000001";
 		let dropOld = true;
+		let afterCommit = 0;
 		const lists = await screenLists(db, entities, tables, async (_, __, rows) => {
+			if (rows.doc.length > 1) afterCommit++;
 			const docs = dropOld && rows.doc.length > 1 ? rows.doc.filter(r => r.id === id) : rows.doc;
 			return docs.map(r => [String(r.id), String(r.name)]);
 		});
@@ -110,9 +112,14 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 		await assertRejects(() => screenWorlds(db, entities, tables, async () => {}, lists), Error, "no successful screen create");
 		await assertRejects(run, Error, "differs from RLS");
 		dropOld = false;
+		afterCommit = 0;
 		const [history] = await run();
 		assertEquals(history.key, id);
-		assertEquals(history.attempts.map(a => a.inserted), [true, false]);
+		assertEquals(afterCommit, 4);
+		await assertRejects(() => screenWorlds(db, entities, tables, async ({ created }) => {
+			created("docs", "doc", { id, name: "New" }, false);
+		}, lists, async (_, rows) => rows.filter(r => r.id !== id)), Error, "client visibility differs from RLS");
+		assertEquals(history.attempts.map(a => a.inserted), [true, false, false]);
 		assertEquals(await db.use(async d => (await d.query("SELECT name FROM doc")).rows), [{ name: "Old" }]);
 	} finally {
 		await db.close();
@@ -141,6 +148,10 @@ Deno.test("scope visibility generates an owner and stranger on an empty database
 		`));
 		const check = () => checkVisibility(db, entities, ["note"]);
 		assertEquals(await check(), [{ table: "note", readers: 2, rows: 1, changes: [] }]);
+		await assertRejects(() => checkVisibility(db, entities, ["note"], async () => []),
+			Error, "client visibility differs from RLS");
+		await assertRejects(() => checkVisibility(db, entities, ["note"], async (_, rows) => rows.length ? rows : [{ id: "stale" }]),
+			Error, 'extra {"id":"stale"}');
 		assertEquals(await db.use(async d => (await d.query("SELECT * FROM note")).rows), []);
 		await db.use(d => d.exec(`
 			ALTER TABLE note DROP COLUMN scope_id;

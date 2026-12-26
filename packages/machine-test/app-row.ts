@@ -1,3 +1,6 @@
+import { rowConsequences, type CheckedEffect } from "./row-consequences.ts";
+import { rowRaces } from "./row-races.ts";
+import { instrumentEffects, probeDeliveries, sources } from "./deliveries.ts";
 import type { AppPlan } from "./app-plan.ts";
 import { rowBoundaries } from "./row-boundaries.ts";
 import type { BoundaryOptions, BoundaryResult } from "./boundary-pairs.ts";
@@ -31,6 +34,7 @@ import { dirtyTrackerSql, identifier as ident } from "./sql.ts";
 export type SqlRowCoverage = {
 	machine: string;
 	generatedRoot?: string;
+	extended?: boolean;
 	code: string;
 	declared: string[];
 	covered: string[];
@@ -40,6 +44,7 @@ export type SqlRowCoverage = {
 	roots: {
 		key: Record<string, unknown>;
 		origin: "seed" | "generated";
+		checkpoint?: number;
 		coverage: Coverage;
 		commandBoundaries?: BoundaryResult[];
 	}[];
@@ -67,15 +72,28 @@ export async function coverRow(
 	guardRoot?: GuardRoot,
 	budget?: BoundaryOptions,
 	generateRoot = false,
-	effects: NonNullable<Parameters<typeof rowGraph>[1]> = {},
+	effects: Record<string, CheckedEffect> = {},
 	battery?: AppPlan,
 	observeReplay?: import("./cases.ts").ReplayObserver,
+	checkpoints: TestDatabase[] = [],
 ): Promise<SqlRowCoverage> {
 	const activeEffects = Object.fromEntries(Object.values(machine.states ?? {}).flatMap(state => {
 		const src = state.invoke?.src;
 		return src && effects[src] ? [[src, effects[src]]] : [];
 	}));
-	const graph = rowGraph(machine, activeEffects);
+	const shared = new Map<string, unknown[]>();
+	if (generateRoot && Object.keys(activeEffects).length) await base.use(async db => {
+		const view = await db.query("SELECT 1 WHERE to_regclass('machine_test.effect_examples') IS NOT NULL");
+		if (!view.rows.length) return;
+		const examples = await db.query<{ effect: string; event: string; data: unknown }>("SELECT effect,event,data FROM machine_test.effect_examples ORDER BY effect,event,length(data::text),data::text");
+		for (const { effect, event, data } of examples.rows) {
+			if (!Object.hasOwn(activeEffects, effect)) continue;
+			const key = effect + "." + event;
+			shared.set(key, [...(shared.get(key) ?? []), data]);
+		}
+	});
+	const extended = replay ? replay.extended : generateRoot && Boolean(machine.cortex || Object.keys(activeEffects).length);
+	const graph = rowGraph(machine, activeEffects, extended);
 	const declared = machine.states
 		? [
 			...reducerGraph(graph.spec).arrows.map(arrowId),
@@ -96,6 +114,7 @@ export async function coverRow(
 	}
 	const result: SqlRowCoverage = {
 		machine: machine.name,
+		...(extended && { extended }),
 		code,
 		declared,
 		covered: [] as string[],
@@ -115,6 +134,8 @@ export async function coverRow(
 	const entity = entities[machine.entity] ??
 		Object.values(entities).find((entity) => entity.table === machine.entity);
 	if (!entity) throw new Error(`missing entity ${machine.entity}`);
+	const check = rowConsequences(machine, entity, activeEffects);
+	const races = extended ? rowRaces(machine, entity) : undefined;
 	const pk = entity.fields.filter((field) => field.pk).map((field) =>
 		field.name
 	);
@@ -123,21 +144,31 @@ export async function coverRow(
 		result.gaps = declared;
 		return result;
 	}
-	if (generateRoot || replay?.generatedRoot) {
+	if ((generateRoot && !checkpoints.length) || replay?.generatedRoot) {
 		const before = await base.use(db => db.query(`SELECT 1 FROM ${ident(entity.table)} LIMIT 1`));
 		if (!before.rows.length) {
 			const isolated = await base.fork();
 			try {
 				try {
 					await isolated.use(db => db.exec("CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$;" + rowMintSql()));
-					await isolated.use(db => ensureRow(db, entities, entity, replay?.generatedRoot ?? seed ?? "root", [], { [machine.field]: machine.initial }));
+					await isolated.use(async db => {
+						const setup = "machine_test." + ident("seed_" + entity.table);
+						const found = await db.query("SELECT 1 WHERE to_regprocedure($1) IS NOT NULL", [setup + "()"]);
+						if (!found.rows.length) {
+							await ensureRow(db, entities, entity, replay?.generatedRoot ?? seed ?? "root", [], { [machine.field]: machine.initial });
+							return;
+						}
+						await db.query(`SELECT ${setup}()`);
+						const seeded = await db.query(`SELECT 1 FROM ${ident(entity.table)} LIMIT 1`);
+						if (!seeded.rows.length) throw Error(setup + " did not create a root");
+					});
 				} catch (error) {
 					result.errors.push(`generating ${entity.table}: ${String(error)}`);
 					result.gaps = declared;
 					return result;
 				}
 				const source = replay && { ...replay, generatedRoot: undefined };
-				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects, battery, observeReplay);
+				const report = await coverRow(isolated, machine, entities, code, source, seed, ephemeralFork, corpus, planReplay, traceUnavailable, guardRoot, budget, generateRoot, effects, battery, observeReplay, checkpoints);
 				report.generatedRoot = replay?.generatedRoot ?? seed ?? "root";
 				for (const root of report.roots) root.origin = "generated";
 				return report;
@@ -149,9 +180,11 @@ export async function coverRow(
 	let coverable = declared.length;
 	const traced = Boolean(machine.cortex);
 	if (traced) {
-		const inventory = composedRowInventory(machine);
+		const inventory = composedRowInventory(machine, graph.spec);
 		const commands = new Set(inventory.declared);
-		coverable = inventory.observable.length;
+		coverable = extended
+			? reducerGraph(graph.spec).arrows.filter(a => !isCommandEvent(a.key) || a.state !== (a.target ?? a.state)).length
+			: inventory.observable.length;
 		result.unsupported = [...graph.unsupported];
 		const reason = pk.length > 1
 			? "Cortex command traces require a single-column primary key"
@@ -162,13 +195,13 @@ export async function coverRow(
 			if (replay?.roots.some(root => root.coverage.cases.length)) result.errors.push(reason);
 			return result;
 		}
-		for (const node of Object.values(graph.spec.states)) {
+		if (!extended) for (const node of Object.values(graph.spec.states)) {
 			delete node.after;
-			node.on = Object.fromEntries(Object.entries(node.on).filter(([key]) => isCommandEvent(key)));
+			node.on = Object.fromEntries(Object.entries(node.on).filter(([key]) => isCommandEvent(key) || key.startsWith("invoke:")));
 		}
-		if (declared.some(id => !commands.has(id))) result.unsupported.push("automatic arrows require separate delivery");
+		if (!extended && declared.some(id => !commands.has(id))) result.unsupported.push("automatic arrows require separate delivery");
 		if (inventory.unwitnessable.length) result.unsupported.push("same-state command writes leave no trace");
-		if (!inventory.observable.length) {
+		if (!extended && !inventory.observable.length) {
 			result.gaps = declared;
 			return result;
 		}
@@ -176,10 +209,23 @@ export async function coverRow(
 	const tables = Object.values(entities).filter((e) => e.durability === "server")
 		.map((e) => e.table);
 	const covered = new Set<string>();
-	async function recordRoot(key: Record<string, unknown>, root: RowSession, coverage: Coverage, recorded?: SqlRowCoverage["roots"][number]) {
-		await battery?.root(machine.name, root, code);
-		const guards = await guardRoot?.(machine.name, key, code, root, coverage);
-		if (guards?.length) countGuardArrows(coverage, guards);
+	async function openRoot(branch: TestDatabase, key: Record<string, unknown>, now?: number) {
+		await branch.use(async db => {
+			await db.exec(rowClockSql(now));
+			if (tables.length) await db.exec(dirtyTrackerSql(tables));
+			if (extended) await instrumentEffects(db, entity.table, machine, graph.spec);
+		});
+		return new RowSession(
+			branch, graph.spec, entity.table, machine.field, key, "service",
+			tables, Boolean(tables.length), ephemeralFork, traced, activeEffects,
+			undefined, extended ? sources(machine) : undefined, races, check,
+		);
+	}
+	async function recordRoot(key: Record<string, unknown>, root: RowSession, coverage: Coverage, recorded?: SqlRowCoverage["roots"][number], checkpoint = recorded?.checkpoint) {
+		// Authored scenarios and guard declarations identify the completed fixture by key.
+		if (checkpoint === undefined) await battery?.root(machine.name, root, code);
+		const guards = checkpoint === undefined && await guardRoot?.(machine.name, key, code, root, coverage);
+		if (guards && guards.length) countGuardArrows(coverage, guards);
 		if (budget && recorded && !recorded.commandBoundaries) throw Error(`${machine.name}: missing command boundary inventory`);
 		let commandBoundaries: BoundaryResult[] | undefined;
 		if (budget) {
@@ -192,13 +238,15 @@ export async function coverRow(
 			}
 		}
 		if (commandBoundaries) countEvidenceArrows(coverage, commandBoundaries);
-		result.roots.push({ key, origin: "seed", coverage, ...(commandBoundaries && { commandBoundaries }) });
+		result.roots.push({ key, origin: "seed", ...(checkpoint !== undefined && { checkpoint }), coverage, ...(commandBoundaries && { commandBoundaries }) });
 		for (const arrow of coverage.covered) covered.add(arrow);
 	}
 	if (replay) {
 		result.errors.push(...replay.errors);
 		for (const recorded of replay.roots) {
-			const branch = await base.fork();
+			const source = recorded.checkpoint === undefined ? base : checkpoints[recorded.checkpoint];
+			if (!source) throw Error("missing fixture checkpoint for " + machine.name);
+			const branch = await source.fork();
 			try {
 				const recordedNows = new Set(
 					[...recorded.coverage.cases, ...(recorded.commandBoundaries ?? []).flatMap(pair => pair.cases ?? [])].map(rowCaseClock),
@@ -208,24 +256,7 @@ export async function coverRow(
 						`replay row cases disagree on initial environment.now for ${machine.name}`,
 					);
 				}
-				const recordedNow = recordedNows.values().next().value;
-				await branch.use((db) => db.exec(rowClockSql(recordedNow)));
-				if (tables.length) {
-					await branch.use((db) => db.exec(dirtyTrackerSql(tables)));
-				}
-				const root = new RowSession(
-					branch,
-					graph.spec,
-					entity.table,
-					machine.field,
-					recorded.key,
-					"service",
-					tables,
-					Boolean(tables.length),
-					ephemeralFork,
-					traced,
-					activeEffects,
-				);
+				const root = await openRoot(branch, recorded.key, recordedNows.values().next().value);
 				const coverage = await replayCoverage(
 					graph.spec,
 					root,
@@ -242,13 +273,14 @@ export async function coverRow(
 		result.gaps = declared.filter((id) => !covered.has(id));
 		return result;
 	}
-	const rows = await base.use((db) =>
+	const rootRows = (source: TestDatabase) => source.use((db) =>
 		db.query<Record<string, unknown>>(
 			`SELECT ${pk.map(ident).join(",")} FROM ${ident(entity.table)} ORDER BY ${
 				pk.map(ident).join(",")
 			}`,
 		)
 	);
+	const rows = await rootRows(base);
 	const pendingCorpus = [...(corpus ?? [])];
 	const rootLimit = generateRoot || pendingCorpus.length || battery?.pending(machine.name) ? rows.rows.length : 16;
 	// Each pin owns its held clock. Restoring it keeps the full initial
@@ -256,33 +288,38 @@ export async function coverRow(
 	const clocks: (number | undefined)[] = [...new Set(pendingCorpus.map(rowCaseClock))];
 	if (!clocks.length) clocks.push(undefined);
 	const candidates = rows.rows.slice(0, rootLimit).flatMap(key =>
-		clocks.map(now => ({ key, now }))
+		clocks.map(now => ({ key, now, checkpoint: undefined as number | undefined }))
 	);
-	for (const { key, now } of candidates) {
-		const branch = await base.fork();
-		try {
-			await branch.use((db) => db.exec(rowClockSql(now)));
-			if (tables.length) {
-				await branch.use((db) => db.exec(dirtyTrackerSql(tables)));
+	for (const [checkpoint, source] of checkpoints.entries()) {
+		const earlier = await rootRows(source);
+		if (!earlier.rows.length) throw Error(`${machine.name} checkpoint ${checkpoint} has no roots`);
+		for (const key of earlier.rows) candidates.push({ key, now: undefined, checkpoint });
+	}
+	for (const { key, now, checkpoint } of candidates) {
+		const samples = new Map(shared);
+		if (checkpoint !== undefined && Object.keys(activeEffects).length) {
+			const harvested = await base.use(db => db.query<{ effect: string; kind: string; data: unknown }>(
+				`SELECT effect,outcome->>'kind' AS kind,outcome->'data' AS data
+				 FROM airlock.external_effect_ledger
+				 WHERE "row"=$1::jsonb AND outcome->>'kind' IN ('done','failed')
+				 AND effect = ANY($2::text[]) ORDER BY key`,
+				[JSON.stringify(key), Object.keys(activeEffects)],
+			));
+			for (const { effect, kind, data } of harvested.rows) {
+				const name = effect + (kind === "done" ? ".invoke:done" : ".invoke:error");
+				samples.set(name, [data, ...(samples.get(name) ?? [])]);
 			}
-			const root = new RowSession(
-				branch,
-				graph.spec,
-				entity.table,
-				machine.field,
-				key,
-				"service",
-				tables,
-				Boolean(tables.length),
-				ephemeralFork,
-				traced,
-				activeEffects,
-			);
+		}
+		const branch = await (checkpoint === undefined ? base : checkpoints[checkpoint]).fork();
+		try {
+			const root = await openRoot(branch, key, now);
+			const tour = extended ? rowGraph(machine, traced || samples.size ? {} : activeEffects).spec : graph.spec;
 			const coverage = traced
-				? await coverComposedCommands(root, machine, code, seed)
-				: await coverReducer(graph.spec, root, { code, seed, budget: generateRoot ? Number.MAX_SAFE_INTEGER : undefined });
+				? await coverComposedCommands(root, machine, tour, code, seed, extended ? reducerGraph(graph.spec).arrows.map(arrowId) : undefined)
+				: await coverReducer(tour, root, { code, seed, budget: generateRoot ? Number.MAX_SAFE_INTEGER : undefined });
+			if (extended) await probeDeliveries(root, machine, graph.spec, code, coverage, samples, races);
 			if (battery) await minimizeFailures(root, coverage);
-			await runMatchingCorpusCases(
+			if (checkpoint === undefined) await runMatchingCorpusCases(
 				graph.spec,
 				root,
 				pendingCorpus,
@@ -290,18 +327,18 @@ export async function coverRow(
 				coverage,
 				code,
 			);
-			await recordRoot(key, root, coverage);
+			await recordRoot(key, root, coverage, undefined, checkpoint);
 		} finally {
 			await branch.close();
 		}
-		if (covered.size === coverable && !pendingCorpus.length && !battery?.pending(machine.name)) break;
+		if (!checkpoints.length && covered.size === coverable && !pendingCorpus.length && !battery?.pending(machine.name)) break;
 	}
 	for (const _unmatched of pendingCorpus) {
 		result.errors.push(
 			`pinned corpus case for ${machine.name} did not match any root initial observation`,
 		);
 	}
-	if (!rows.rows.length) result.unsupported.push("no seeded row to execute");
+	if (!candidates.length) result.unsupported.push("no seeded row to execute");
 	if (rows.rows.length > rootLimit && covered.size < coverable) {
 		result.unsupported.push("seed row exploration limited to 16 roots");
 	}

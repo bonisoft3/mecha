@@ -1,3 +1,5 @@
+import type { rowConsequences } from "./row-consequences.ts";
+import { raceKey, type RowRaces } from "./row-races.ts";
 import { type Effect, ledgerKeySql, outcome as settleOutcome } from "../../services/airlock/reentry.ts";
 import type {
 	MachineSession,
@@ -7,9 +9,9 @@ import type {
 	Stimulus,
 	Transition,
 } from "./cases.ts";
-import type { TestDatabase } from "./database.ts";
+import type { Connection, TestDatabase } from "./database.ts";
 
-type Choice = string | { target?: string; guard?: unknown };
+type Choice = string | { target?: string; guard?: string | string[]; actions?: unknown };
 export type RowMachine = {
 	name: string;
 	entity: string;
@@ -20,6 +22,8 @@ export type RowMachine = {
 		string,
 		{
 			type?: string;
+			entry?: unknown;
+			exit?: unknown;
 			on?: Record<string, Choice | Choice[]>;
 			after?: Record<string, Choice | Choice[]>;
 			always?: Choice | Choice[];
@@ -38,9 +42,28 @@ import {
 	readTimers,
 } from "./sql.ts";
 
+type Choices = Choice | Choice[];
+export function* rowDecisions(machine: RowMachine) {
+	for (const [phase, state] of Object.entries(machine.states ?? {})) {
+		const entries: [string, Choices | undefined][] = [
+			...Object.entries(state.on ?? {}),
+			...Object.entries(state.after ?? {}).map(([key, value]): [string, Choices] => ["after:" + key, value]),
+			["always", state.always],
+			["invoke:done", state.invoke?.onDone],
+			["invoke:error", state.invoke?.onError],
+		];
+		for (const [event, value] of entries) {
+			if (value === undefined) continue;
+			const choices = (Array.isArray(value) ? value : [value]).map((c) => typeof c === "string" ? { target: c } : c);
+			yield { phase, event, choices };
+		}
+	}
+}
+
 export function rowGraph(
 	machine: RowMachine,
 	effects: Record<string, Effect> = {},
+	extended = false,
 ): { spec: Reducer; unsupported: string[] } {
 	const spec: Reducer = {
 		name: machine.name,
@@ -101,7 +124,7 @@ export function rowGraph(
 				const branches = choices(value);
 				const effect = effects[state.invoke.src ?? ""];
 				const target = kind === "invoke:done" ? effect?.onDone : effect?.onError;
-				if (effect?.state === name && effect.field === machine.field && branches.length === 1 && branches[0].target === target) {
+				if (effect?.state === name && effect.field === machine.field && (extended || branches.length === 1) && branches.at(-1)?.target === target) {
 					if (spec.states[name].on[kind]) throw Error(`${machine.name}: reserved event ${kind}`);
 					spec.states[name].on[kind] = branches;
 					spec.events[kind] = { tier: "mecha", payload: { type: "object", fields: {} } };
@@ -145,6 +168,12 @@ export function rowMintSql(): string {
     REVOKE ALL ON FUNCTION public.machine_uuid() FROM PUBLIC;`;
 }
 
+async function advanceClock(tx: Connection, at: number) {
+	if (!Number.isSafeInteger(at) || at < 0) throw Error("invalid row delivery time");
+	const { rows } = await tx.query("UPDATE machine_test.clock SET now=$1 WHERE now <= $1 RETURNING now", [at]);
+	if (rows.length !== 1) throw Error("row delivery time precedes the held clock");
+}
+
 export class CortexPhaseMismatch extends Error {}
 
 // Legacy row charts accept a target column write. An observed target can
@@ -164,41 +193,24 @@ export class RowSession implements MachineSession {
 		private readonly traceCommands = false,
 		private readonly effects: Record<string, Effect> = {},
 		private lastReturnedPhase?: string,
+		private readonly cortex?: { id: string; sourceEvents: string[] },
+		private readonly races?: RowRaces,
+		private readonly check?: ReturnType<typeof rowConsequences>,
 	) {}
-	async fork() {
+	private branch(db: TestDatabase) {
 		return new RowSession(
-			await this.db.fork(),
-			this.spec,
-			this.table,
-			this.field,
-			this.key,
-			this.role,
-			this.tables,
-			this.dirtyTables,
-			this.ephemeralFork,
-			this.traceCommands,
-			this.effects,
-			this.lastReturnedPhase,
+			db, this.spec, this.table, this.field, this.key, this.role, this.tables,
+			this.dirtyTables, this.ephemeralFork, this.traceCommands, this.effects,
+			this.lastReturnedPhase, this.cortex, this.races, this.check,
 		);
 	}
-	/** Lightweight session branch backed by a rolled-back DB transaction when supported. */
+	async fork() {
+		return this.branch(await this.db.fork());
+	}
 	async forkEphemeral() {
-		return new RowSession(
-			this.ephemeralFork && this.db.rollbackFork
-				? await this.db.rollbackFork()
-				: await this.db.fork(),
-			this.spec,
-			this.table,
-			this.field,
-			this.key,
-			this.role,
-			this.tables,
-			this.dirtyTables,
-			this.ephemeralFork,
-			this.traceCommands,
-			this.effects,
-			this.lastReturnedPhase,
-		);
+		return this.ephemeralFork && this.db.rollbackFork
+			? this.branch(await this.db.rollbackFork())
+			: this.fork();
 	}
 	async close() {
 		await this.db.close();
@@ -249,6 +261,22 @@ export class RowSession implements MachineSession {
 			...(this.tables.length ? { rows } : {}),
 		};
 	}
+	private async tracedOutcome(stimulus: Stimulus, beforePhase: string, key: string, observation: Observation): Promise<Outcome> {
+		const { rows } = await this.db.use(db => db.query<{ state: string; key: string; index: number; target: string }>(
+			`SELECT state,key,index,target FROM machine_test.cortex_trace
+			 WHERE relation::regclass=$1::regclass AND field=$2 AND row_key=$3::jsonb ORDER BY id`,
+			[ident(this.table), this.field, key],
+		));
+		// Automatic hops can settle the row after the last command eligible for coverage.
+		const expected = rows.at(-1)?.target ?? beforePhase;
+		if (observation.phase !== expected) {
+			throw new CortexPhaseMismatch(`${this.spec.name}.${stimulus.event}: Cortex expected ${expected}, stored ${this.table}.${this.field} is ${observation.phase} for key ${key}`);
+		}
+		const trace = rows.filter(r => this.spec.states[r.state]?.on[r.key]).map(r => ({
+			state: r.state, key: r.key, index: r.index, from: r.state, to: r.target,
+		}));
+		return { kind: "accepted", trace, observation };
+	}
 	async step(stimulus: Stimulus): Promise<Outcome> {
 		if (!Object.keys(this.key).length) {
 			throw new Error("row witness has no primary key");
@@ -263,8 +291,8 @@ export class RowSession implements MachineSession {
 			throw new Error("generated machine trigger is not enabled");
 		}
 		const current = await this.db.use((db) =>
-			db.query<{ phase: string }>(
-				`SELECT ${ident(this.field)} AS phase FROM ${ident(this.table)} WHERE ${this.where()}`,
+			db.query<{ phase: string; row_key: string; prior: string }>(
+				`SELECT ${ident(this.field)} AS phase, to_jsonb(${ident(Object.keys(this.key)[0])})::text AS row_key${this.check ? ", to_jsonb(t)::text AS prior" : ""} FROM ${ident(this.table)} t WHERE ${this.where()}`,
 				Object.values(this.key),
 			)
 		);
@@ -274,6 +302,20 @@ export class RowSession implements MachineSession {
 		const beforePhase = current.rows[0].phase;
 		if (typeof beforePhase !== "string") {
 			throw new Error("machine phase is not a string");
+		}
+		const outcome = await this.deliver(stimulus, beforePhase, current.rows[0].row_key);
+		if (this.check) await this.check(this.db, this.where(), Object.values(this.key), current.rows[0].prior, outcome);
+		return outcome;
+	}
+	private async deliver(stimulus: Stimulus, beforePhase: string, rowKey: string): Promise<Outcome> {
+		if (stimulus.newerSibling) {
+			const race = this.races?.get(raceKey(beforePhase, stimulus.event));
+			if (!race || stimulus.at !== undefined) throw Error("undeclared newer sibling probe");
+			await this.db.use(db => db.transaction(async tx => {
+				await tx.exec("UPDATE machine_test.clock SET now=now+1");
+				const inserted = await tx.query(race.insert, [...Object.values(this.key), this.spec.initial]);
+				if (inserted.rows.length !== 1) throw Error("newer sibling was not inserted");
+			}));
 		}
 		if (stimulus.kind === "timer") {
 			const fire = await this.db.use((db) =>
@@ -289,15 +331,22 @@ export class RowSession implements MachineSession {
 				readTimers(db, { machine: this.spec.name, row: this.key })
 			);
 			const tick = await this.db.use((db) =>
-				db.transaction((tx) =>
-					deliverTimer(
+				db.transaction(async (tx) => {
+					const at = stimulus.at;
+					if (at !== undefined) {
+						if (pending.some(t => t.event === stimulus.event && t.at > at)) {
+							throw Error("row delivery time precedes the timer");
+						}
+						await advanceClock(tx, at);
+					}
+					return await deliverTimer(
 						tx,
 						{ machine: this.spec.name, row: this.key },
 						stimulus.event,
 						pending,
 						this.role,
-					)
-				)
+					);
+				})
 			);
 			const observation = await this.observe();
 			if (tick.branch === null) {
@@ -326,31 +375,52 @@ export class RowSession implements MachineSession {
 				observation,
 			};
 		}
+		if (this.cortex?.sourceEvents.includes(stimulus.event) && this.spec.states[beforePhase]?.on[stimulus.event]) {
+			await this.db.use(db => db.transaction(async tx => {
+				if (stimulus.at !== undefined) await advanceClock(tx, stimulus.at);
+				await tx.exec("DELETE FROM machine_test.cortex_trace");
+				await tx.query(`SELECT cortex_runtime.${ident("dispatch_" + this.cortex!.id)}($1::text,$2::text,$3::jsonb)`,
+					[String(Object.values(this.key)[0]), stimulus.event, JSON.stringify(stimulus.payload)]);
+			}));
+			return await this.tracedOutcome(stimulus, beforePhase, rowKey, await this.observe());
+		}
 		const invocation = Object.entries(this.effects).find(([, effect]) =>
 			effect.table === this.table && effect.field === this.field && effect.state === beforePhase
 		);
 		if (invocation && (stimulus.event === "invoke:done" || stimulus.event === "invoke:error") && this.spec.states[beforePhase]?.on[stimulus.event]) {
 			const [name, effect] = invocation;
-			const settled = settleOutcome(effect, stimulus.event === "invoke:done" ? { done: {} } : { failed: {} }, false);
+			const settled = settleOutcome(effect, stimulus.event === "invoke:done" ? { done: stimulus.payload } : { failed: stimulus.payload }, false);
 			const table = ident(this.table), field = ident(this.field);
 			const key = ledgerKeySql(name, effect);
+			const branches = this.spec.states[beforePhase].on[stimulus.event];
+			const multi = !this.traceCommands && Array.isArray(branches) && branches.length > 1;
+			let index = 0;
 			const delivered = await this.db.use(db => db.transaction(async tx => {
+				if (stimulus.at !== undefined) await advanceClock(tx, stimulus.at);
+				if (this.traceCommands) await tx.exec("DELETE FROM machine_test.cortex_trace");
 				const result = await tx.query(
 					`UPDATE airlock.external_effect_ledger SET outcome=$1::jsonb, settled_at=public.machine_clock()
 					 WHERE outcome IS NULL AND key=(SELECT ${key} FROM ${table} WHERE ${this.where(1)}) RETURNING key`,
 					[JSON.stringify(settled), ...Object.values(this.key)],
 				);
 				if (!result.rows.length) return false;
+				if (multi) await tx.exec("SET LOCAL machine_test.branch = ''");
 				const moved = await tx.query<Record<string, string>>(`UPDATE ${table} SET ${field}=$1 WHERE ${field}=$2 AND ${this.where(2)} RETURNING ${field}`,
 					[settled.target, beforePhase, ...Object.values(this.key)]);
 				if (moved.rows.length !== 1) throw Error(`${name}: settled outcome did not move its row`);
+				if (multi) {
+					const marker = (await tx.query<{ branch: string }>("SELECT current_setting('machine_test.branch') AS branch")).rows[0].branch;
+					index = Number(marker);
+					if (!marker || branches[index]?.target !== moved.rows[0][this.field]) throw Error(`${name}: missing or inconsistent effect trace`);
+				}
 				return moved.rows[0][this.field];
 			}));
 			if (delivered) this.lastReturnedPhase = delivered;
 			const observation = await this.observe();
 			if (!delivered) return { kind: "rejected", reason: "no pending effect for this row", trace: [], observation };
-			if (observation.phase !== settled.target) throw Error(`${name}: settled outcome diverged from ${settled.target}`);
-			return { kind: "accepted", trace: [{ state: beforePhase, key: stimulus.event, index: 0, from: beforePhase, to: observation.phase }], observation };
+			if (this.traceCommands) return await this.tracedOutcome(stimulus, beforePhase, rowKey, observation);
+			if (observation.phase !== delivered || (!multi && delivered !== settled.target)) throw Error(`${name}: settled outcome diverged from ${settled.target}`);
+			return { kind: "accepted", trace: [{ state: beforePhase, key: stimulus.event, index, from: beforePhase, to: observation.phase }], observation };
 		}
 		const value = this.spec.states[beforePhase]?.on[stimulus.event];
 		const candidates = value === undefined
@@ -395,6 +465,7 @@ export class RowSession implements MachineSession {
 		try {
 			await this.db.use((db) =>
 				db.transaction(async (tx) => {
+					if (stimulus.at !== undefined) await advanceClock(tx, stimulus.at);
 					if (this.traceCommands) await tx.exec("DELETE FROM machine_test.cortex_trace");
 					await tx.exec(`SET LOCAL ROLE ${ident(this.role)}`);
 					const assignments = [`${ident(this.field)}=$1`, ...writes.map(([col], i) => `${ident(col)}=$${i + 2}`)];
@@ -422,24 +493,7 @@ export class RowSession implements MachineSession {
 			};
 		}
 		const observation = await this.observe();
-		if (this.traceCommands) {
-			const { rows } = await this.db.use(db => db.query<{ state: string; key: string; index: number; target: string }>(
-				`SELECT state,key,index,target FROM machine_test.cortex_trace
-				 WHERE relation::regclass=$1::regclass AND field=$2 AND row_key=(
-				   SELECT to_jsonb(t)->$3::text FROM ${ident(this.table)} t WHERE ${this.where(3)}
-				 ) ORDER BY id`,
-				[ident(this.table), this.field, Object.keys(this.key)[0], ...Object.values(this.key)],
-			));
-			// Automatic hops can settle the row after the last command eligible for coverage.
-			const expected = rows.at(-1)?.target ?? beforePhase;
-			if (observation.phase !== expected) {
-				throw new CortexPhaseMismatch(`${this.spec.name}.${stimulus.event}: Cortex expected ${expected}, stored ${this.table}.${this.field} is ${observation.phase}`);
-			}
-			const trace = rows.filter(r => this.spec.states[r.state]?.on[r.key]).map(r => ({
-				state: r.state, key: r.key, index: r.index, from: r.state, to: r.target,
-			}));
-			return { kind: "accepted", trace, observation };
-		}
+		if (this.traceCommands) return await this.tracedOutcome(stimulus, beforePhase, rowKey, observation);
 		if (observation.phase !== target) {
 			throw new Error("row transition needs an automatic-transition observer");
 		}

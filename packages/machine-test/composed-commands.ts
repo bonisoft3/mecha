@@ -3,6 +3,7 @@ import {
 	type Coverage,
 	type MachineSession,
 	type Recorded,
+	type Reducer,
 	type Stimulus,
 } from "./cases.ts";
 import { composedCommandTour, composedRowInventory } from "./composed-row.ts";
@@ -53,14 +54,16 @@ export async function installCommandTracing(
 export async function coverComposedCommands(
 	root: MachineSession,
 	machine: RowMachine,
+	spec: Reducer,
 	code: string,
 	seed?: string,
+	declared = composedRowInventory(machine, spec).declared,
 ): Promise<Coverage> {
 	const initial = await root.observe();
-	const { tour } = composedCommandTour(machine, initial.phase, seed);
+	const { tour } = composedCommandTour(machine, initial.phase, seed, spec);
 	const covered = new Set<string>();
 	const report: Coverage = {
-		declared: composedRowInventory(machine).declared,
+		declared,
 		covered: [],
 		gaps: [],
 		failures: [],
@@ -97,7 +100,7 @@ export async function coverComposedCommands(
 			const stimulus: Stimulus = {
 				kind: "event",
 				event: command.key,
-				payload: { candidate: command.index },
+				payload: command.key.startsWith("invoke:") ? {} : { candidate: command.index },
 			};
 			session ??= root.forkEphemeral ? await root.forkEphemeral() : await root.fork();
 			report.attempts++;

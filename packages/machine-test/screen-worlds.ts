@@ -1,4 +1,4 @@
-import { asReader, predicateFor } from "./visibility.ts";
+import { asReader, type Collection, compareVisibility, predicateFor } from "./visibility.ts";
 import type { Connection, TestDatabase } from "./database.ts";
 import type { RowEntity } from "./row-fixture.ts";
 import { identifier } from "./sql.ts";
@@ -56,7 +56,7 @@ export async function screenLists(
 	});
 	if (!lists.length) return;
 	const before = new Map<string, string[]>();
-	const check = async (world: TestDatabase, reader: string, create?: Create) => {
+	const check = async (world: TestDatabase, reader: string, create?: Create, creator?: string) => {
 		for (const list of lists) {
 			if (create && list.table_name !== create.table) continue;
 			const keys = Object.values(entities).find(e => e.table === list.table_name)?.fields.filter(f => f.pk);
@@ -72,11 +72,11 @@ export async function screenLists(
 			const site = `${list.screen} list of ${list.table_name} for ${reader}`;
 			const binding = JSON.stringify([reader, list]);
 			if (!create) before.set(binding, expected);
-			else {
+			else if (reader === creator) {
 				const previous = before.get(binding);
 				if (!previous || previous.some(pair => !expected.includes(pair))) throw Error(`${site} lost a previous entry after create`);
 			}
-			if (create && !rows[create.table].some(row => row[key] === create.row[key])) {
+			if (create && reader === creator && !rows[create.table].some(row => row[key] === create.row[key])) {
 				throw Error(`${site} lost created key ${create.row[key]}`);
 			}
 			if (JSON.stringify(expected) !== JSON.stringify(actual)) {
@@ -93,6 +93,7 @@ export async function screenLists(
 export async function screenWorlds(
 	db: TestDatabase, entities: Record<string, RowEntity>, tables: string[], walk: Walk,
 	lists?: Awaited<ReturnType<typeof screenLists>>,
+	collection?: Collection,
 ): Promise<KeyHistory[]> {
 	const readers = await db.use(async d => {
 		const exists = await d.query<{ present: boolean }>("SELECT to_regclass('machine_test.screen_readers') IS NOT NULL AS present");
@@ -123,8 +124,17 @@ export async function screenWorlds(
 				for (const id of [reader, reader, ...readers.filter(id => id !== reader)]) {
 					const result = await world.use(d => d.transaction(tx => attempt(tx, create, id)));
 					attempts.push(result);
-					if (result.inserted && lists?.required.has(create.table)) {
-						await lists.check(world, id, create);
+					if (!result.inserted) continue;
+					if (collection) {
+						await world.use(d => d.transaction(async tx => {
+							for (const entity of Object.values(entities)) {
+								if (!tables.includes(entity.table) || !["live", "offline"].includes(entity.durability ?? "")) continue;
+								await compareVisibility(tx, entity, readers, collection);
+							}
+						}));
+					}
+					if (lists?.required.has(create.table)) {
+						for (const subject of readers) await lists.check(world, subject, create, id);
 						missing.delete(create.table);
 					}
 				}

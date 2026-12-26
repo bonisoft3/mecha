@@ -44,7 +44,10 @@ uses this format.
 `given` matches observation fields. Each `expect` requires `kind` (accepted or
 rejected) and can check any outcome fields. Objects match recursively by
 the supplied keys. Arrays and scalar values match exactly. SQL row state
-is JSON text. `host` is `reducer`, `sql` (including Cortex commands), or
+stays JSON text in reports and replay. In `given.state` and
+`expect.observation.state`, supply an object to check selected fields,
+as in `{"phase":"closing","state":{"online":false}}`, or a string to
+match the serialized row exactly. `host` is `reducer`, `sql` (including Cortex commands), or
 `screen`. A screen target specifies a route name, region selector, and field.
 Set `control` to true to select the enclosing machine from a control. Screens
 take DOM event inputs. Reducer and SQL sessions also accept timer inputs.
@@ -134,8 +137,11 @@ sharing and group membership before, during and after access changes.
 The sync gateway and battery select the same predicate from `app_shape_key`,
 `mecha.reach_where` or the subject’s scopes. The battery reads once through
 the authenticated request role, once with the predicate alone as the
-privileged host, and once with both as on the edge. A mismatch reports
-the reader, table, path and sample extra or missing keys.
+privileged host, and once with both as on the edge. For shell collections the
+battery seeds a fresh Omnishell production store with the host result and
+reads its keys back using the app’s configured collection keys. A mismatch
+reports the reader, table, path and sample extra or missing keys. This checks
+a snapshot. It does not simulate network delivery or a stale browser cache.
 
 The SQL report’s `visibility` records reader and row counts and exercised
 permission changes. A zero row count only checks that the queries run.
@@ -156,7 +162,9 @@ For a synced create with a single supplied primary key, including a UUID
 minted by the screen for a defaulted column, the check submits the observed
 values as that reader, repeats the insert, then reuses the key as each other
 reader. Each request commits in its own transaction on a disposable database
-fork. This separates transaction-local permissions from later reads.
+fork. After each successful insert the battery rechecks live and offline
+collections for every screen reader, including tables changed by triggers.
+This separates transaction-local permissions from later reads.
 The SQL report’s `screenKeys` records insert and visibility outcomes. When
 a conflicting key was invisible, the walker runs again with just that key
 occupied outside the reader’s projection. `screenIgnored` records whether
@@ -174,10 +182,9 @@ contract.
 
 This declaration runs the screen walk even at normal fuel. Every screen
 reader must reach a successful create for each listed table. The battery
-mounts the screen with the reader’s synchronized rows before creation and
-again after commit. It compares rendered keys and labels with independent
-SQL reads, requires earlier entries to remain and checks that the new key
-is visible. This tests the rendered DOM on remount. CSS visibility, live
+mounts the screen for every reader before creation and after commit.
+Each reader’s rendered keys and labels must agree with their own SQL reads.
+The creator must retain earlier entries and see the new key. This tests the rendered DOM on remount. CSS visibility, live
 delivery timing and which entry should be selected need separate checks.
 
 ### Automatic integer boundaries
@@ -308,18 +315,85 @@ after migration. Both are replay identity inputs. Generated witnesses are
 bounded and opaque guards can leave a reported gap. A gap is not proof that an
 arrow is unreachable.
 
-Ordinary row machines start from seeded rows. At maximum fuel, the SQL
-tour can settle an invoked effect through its ledger when a single branch
-matches the manifest target. A SQL scenario with an `invoke:done` or
-`invoke:error` event also enables this tour at normal fuel for that machine.
-Guarded outcomes with multiple branches still need authored cases. A target
-update can identify a branch when exactly one declared arrow owns the target. For a composed
+Ordinary row machines start from seeded rows. When maximum fuel finds an
+empty table, it constructs a root in a disposable fork. Define a SQL function
+`machine_test.seed_<table>()` in `tests/mecha-seed.sql` when an application
+requires related rows that the declared foreign keys cannot express.
+The function must create at least one root. Replay repeats the setup.
+
+For accepted transitions with a single observed change of phase,
+[[../packages/machine-test/row-consequences.ts]] checks the stored row
+against the last declared assignment in exit, transition and entry order.
+It checks Boolean, string and int32 literals, null, raw Boolean and empty
+string constants, and simple int32 increments or decrements from `OLD`.
+A later unsupported assignment supersedes an earlier expectation.
+Cortex assignments and deleted rows are outside this check.
+
+On entry to an invoking state with direct `NEW.field` bindings, the same
+check looks up the pending effect by its ledger key and compares those
+inputs with the stored row in PostgreSQL. This distinguishes a missing
+input from an explicit JSON null. Raw input expressions are outside the
+comparison. Failures identify fields without printing payloads. Both
+checks use the declarations in the existing verification inputs during
+exploration and replay.
+
+The SQL tour settles single-branch outcomes through pending ledger entries.
+At maximum fuel it also tries guarded outcomes in independent forks from
+reached phases. It matches the installed trigger's branch headers in order
+and records the selected branch, since several guards can share a target.
+An optional view `machine_test.effect_examples(effect, event, data)` supplies
+JSONB examples per effect and event (`invoke:done` or `invoke:error`).
+The runner delivers each distinct example as supplied. For guarded alternatives
+it also tries separate payloads derived from guard literals. Supply complete
+examples when the guard needs several fields or specific JSON types.
+No provider is contacted.
+
+When the first effect or timer guard tests whether the current row has
+been superseded, [[../packages/machine-test/row-races.ts]] recognizes a
+bounded SQL pattern. A same-table subquery matches one required group
+column and selects the latest row by descending timestamp and UUID primary
+key. If the arm remains uncovered, the runner replays the path in a fork,
+advances the held clock by one millisecond and inserts a sibling in the
+initial phase before delivery. It copies the group, references, required
+timestamps and required fields without defaults. Constraints and triggers
+run on the insert. The recorded `newerSibling` flag repeats that operation
+during replay. This checks how the consumer handles competing rows. It
+does not prove the application exposes a command that creates them.
+
+To explore an intermediate fixture at maximum fuel, put a line such as
+`-- mecha:checkpoint BrowserJobMachine` between complete SQL statements in
+`tests/mecha-seed.sql`. Each prefix runs independently from the migrated
+database and must seed the named machine. Its roots can reuse settled ledger
+responses from the completed fixture for the same row key and effect. Use
+the view for examples shared across effects. Replay identifies each prefix
+by its zero-based position among markers for that machine. Authored cases
+and ordinary fuel use the completed fixture.
+
+Maximum fuel retains shortest paths by phase, first armed timer event and
+row fields compared with string literals in guards. Each field distinguishes
+the named literals, null and all other values. Within a phase, simple guard
+references also distinguish true, false and null for Boolean fields and
+presence for other fields. This lets two visits to the same phase test
+different branches without tracking every timestamp or identifier.
+
+For simple comparisons of
+`machine_clock()` with a timestamp field, optionally shifted by a fixed
+integer interval in milliseconds through hours, the runner tries adjacent
+milliseconds on either side of the comparison change. Both times must be
+reachable without backdating or firing a timer early. Replay keeps both
+probes even when their traces agree. Only observed transitions count.
+
+For a composed
 Cortex chart with a single-column primary key, the SQL gate instruments the installed
 trigger after matching its body against the compiler output. The actual trigger
-trace identifies the branch and row for each status command. The stored phase
-must match the last traced target, including automatic transitions. Without a
-trace the phase must remain unchanged. The same
-command tour drives PGlite discovery and supplies histories for native replay.
+trace identifies the branch and row for each status command. The SQL tour
+also delivers supported invoke outcomes through the ledger. Both paths
+clear the prior trace before delivery and compare the stored phase with
+the last traced target, including automatic transitions. Without a trace
+the phase must remain unchanged. At maximum fuel the runner also sends
+synthetic source events through the Cortex dispatcher and fires armed timers
+through the schedule queue. Fact probes exercise the consumer independently
+of the upstream query. PGlite records these histories for native replay.
 
 A same-state write, a missing seed row, a changed trigger body or a command
 requiring a different delivery mechanism can leave a gap. An app can supply

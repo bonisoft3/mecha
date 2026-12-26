@@ -1,5 +1,5 @@
 import type { rowConsequences } from "./row-consequences.ts";
-import { raceKey, type RowRaces } from "./row-races.ts";
+import type { RowRaces } from "./row-races.ts";
 import { type Effect, ledgerKeySql, outcome as settleOutcome } from "../../services/airlock/reentry.ts";
 import type {
 	MachineSession,
@@ -41,6 +41,8 @@ import {
 	observeTables,
 	readTimers,
 } from "./sql.ts";
+
+export const raceKey = (phase: string, event: string) => JSON.stringify([phase, event]);
 
 type Choices = Choice | Choice[];
 export function* rowDecisions(machine: RowMachine) {

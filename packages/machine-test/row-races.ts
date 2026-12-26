@@ -1,11 +1,9 @@
 import { arrowId } from "./cases.ts";
 import type { RowEntity } from "./row-fixture.ts";
-import type { RowMachine } from "./row-session.ts";
+import { raceKey, type RowMachine } from "./row-session.ts";
 import { identifier as ident } from "./sql.ts";
 
 export type RowRaces = ReadonlyMap<string, { arrow: string; insert: string }>;
-
-export const raceKey = (phase: string, event: string) => JSON.stringify([phase, event]);
 
 // Only the first arm is eligible. A later arm may need an unrelated
 // predicate to fail before a newer sibling can affect dispatch.

@@ -1,4 +1,4 @@
-import { raceKey, type RowRaces } from "./row-races.ts";
+import type { RowRaces } from "./row-races.ts";
 import {
 	arrowId,
 	canonicalEqual,
@@ -13,7 +13,7 @@ import {
 } from "./cases.ts";
 import type { Connection } from "./database.ts";
 import { clockProbes } from "./clock-probes.ts";
-import { rowDecisions, type RowMachine } from "./row-session.ts";
+import { raceKey, rowDecisions, type RowMachine } from "./row-session.ts";
 import { identifier as ident } from "./sql.ts";
 import { isCommandEvent } from "./composed-row.ts";
 

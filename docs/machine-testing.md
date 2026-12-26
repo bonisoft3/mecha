@@ -145,6 +145,10 @@ a snapshot. It does not simulate network delivery or a stale browser cache.
 
 The SQL report’s `visibility` records reader and row counts and exercised
 permission changes. A zero row count only checks that the queries run.
+Generated references need not agree with each other, so an application rule can
+refuse a generated row or grant. The check prints that refusal, lists it under
+`refused` and compares the rows that exist. Rules stay on for these inserts
+because triggers also maintain reach. Any other insert error fails the check.
 Seed application-specific states in `tests/mecha-seed.sql` for deeper coverage.
 Reducer commands, opens and leases require a running instance, so only
 existing rows are checked there. Transport delivery and rendered lists

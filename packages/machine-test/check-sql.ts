@@ -626,6 +626,9 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 	if (report.visibility?.length) {
 		const populated = report.visibility.filter(v => v.rows > 0);
 		console.error(`${report.host}: visibility compared on ${report.visibility.length} tables, ${populated.length} with rows`);
+		for (const { table, refused } of report.visibility) {
+			if (refused) console.error(`${report.host}: visibility not fully exercised on ${table}, the app refused a generated ${refused.join("; ")}`);
+		}
 	}
 	if (report.screenKeys?.length) {
 		const hidden = report.screenKeys.flatMap(h => h.attempts).filter(a => a.screenIgnored !== undefined);

@@ -198,6 +198,20 @@ Deno.test("direct grants and group membership exercise grant and revoke through 
 		`));
 		const check = () => checkVisibility(db, entities, ["note"]);
 		assertEquals((await check())[0].changes, ["share", "membership"]);
+		// A refused membership must not hide a group share that leaks to nonmembers.
+		await db.use(d => d.exec(`
+			CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION USING ERRCODE = 'check_violation', MESSAGE = 'validation members.applies'; END $$;
+			CREATE TRIGGER rules BEFORE INSERT ON members FOR EACH ROW EXECUTE FUNCTION refuse();
+		`));
+		assertEquals((await check())[0].refused, ["membership: validation members.applies"]);
+		await db.use(d => d.exec(`
+			CREATE OR REPLACE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$
+				SELECT format('owner=%L OR id IN (SELECT note_id FROM sharing WHERE recipient=%L OR team IS NOT NULL)', $2, $2)
+			$$;
+		`));
+		await assertRejects(check, Error, "host visibility differs from RLS");
+		await db.use(d => d.exec("DROP TRIGGER rules ON members"));
 		await db.use(d => d.exec(`
 			CREATE OR REPLACE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$
 				SELECT format('owner=%L OR id IN (SELECT note_id FROM sharing WHERE recipient=%L)', $2, $2)
@@ -214,6 +228,59 @@ Deno.test("direct grants and group membership exercise grant and revoke through 
 			CREATE TRIGGER stale AFTER DELETE ON members FOR EACH ROW EXECUTE FUNCTION stale();
 		`));
 		await assertRejects(check, Error, "missing  extra");
+	} finally {
+		await db.close();
+	}
+});
+
+// Generated references need not agree with each other, so a rule across them can refuse the witness.
+Deno.test("a rule refusing the generated row leaves the table compared and names the refusal", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		const id = { name: "id", pk: true, type: "uuid" };
+		const note = (table: string) => ({ table, access: { scope: "private", owner: "owner" }, fields: [id, { name: "owner" }] });
+		const entities = {
+			Command: note("command"),
+			Note: { ...note("note"), access: { scope: "private", owner: "owner", shared: { via: "sharing", on: "note_id", user: "recipient" } } },
+			Sharing: { table: "sharing", fields: [id, { name: "note_id" }, { name: "recipient" }] },
+		};
+		await db.use(d => d.exec(`
+			CREATE ROLE app_user;
+			CREATE SCHEMA mecha;
+			CREATE FUNCTION app_pre_request() RETURNS void LANGUAGE sql AS $$
+				SELECT set_config('app.reader', current_setting('request.jwt.claims')::jsonb->>'sub', true)
+			$$;
+			CREATE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT format('owner=%L', $2) $$;
+			CREATE TABLE command(id uuid PRIMARY KEY, owner text NOT NULL);
+			CREATE TABLE note(id uuid PRIMARY KEY, owner text NOT NULL);
+			CREATE TABLE sharing(id uuid PRIMARY KEY, note_id uuid REFERENCES note, recipient text);
+			ALTER TABLE command ENABLE ROW LEVEL SECURITY;
+			ALTER TABLE note ENABLE ROW LEVEL SECURITY;
+			CREATE POLICY own ON command USING (owner=current_setting('app.reader'));
+			CREATE POLICY own ON note USING (owner=current_setting('app.reader'));
+			GRANT SELECT ON command, note TO app_user;
+			CREATE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION USING ERRCODE = 'check_violation', MESSAGE = 'validation ' || TG_TABLE_NAME || '.applies'; END $$;
+			CREATE TRIGGER rules BEFORE INSERT ON command FOR EACH ROW EXECUTE FUNCTION refuse();
+			CREATE TRIGGER rules BEFORE INSERT ON sharing FOR EACH ROW EXECUTE FUNCTION refuse();
+		`));
+		const check = () => checkVisibility(db, entities, ["command", "note"]);
+		assertEquals(await check(), [
+			{ table: "command", readers: 2, rows: 0, changes: [], refused: ["row: validation command.applies"] },
+			{ table: "note", readers: 2, rows: 1, changes: [], refused: ["share: validation sharing.applies"] },
+		]);
+		await db.use(d => d.exec(`
+			ALTER TABLE command DISABLE TRIGGER rules;
+			INSERT INTO command VALUES ('10000000-0000-4000-8000-000000000001', 'someone');
+			ALTER TABLE command ENABLE TRIGGER rules;
+			CREATE OR REPLACE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT 'TRUE'::text $$;
+		`));
+		await assertRejects(check, Error, "host visibility differs from RLS for public.command");
+		await db.use(d => d.exec(`
+			DELETE FROM command;
+			CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken trigger'; END $$;
+		`));
+		await assertRejects(check, Error, "broken trigger");
 	} finally {
 		await db.close();
 	}

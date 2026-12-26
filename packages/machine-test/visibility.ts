@@ -69,10 +69,26 @@ type Access = {
 	groups?: { of?: string; group: string }[];
 };
 type Entity = RowEntity & { access?: Access };
-export type Visibility = { table: string; readers: number; rows: number; changes: string[] };
+export type Visibility = { table: string; readers: number; rows: number; changes: string[]; refused?: string[] };
+
+/** Insert a witness, or record the application rule that refused it. Triggers stay
+ * on because they also maintain reach. Any other error aborts the check. */
+async function admitted<T>(tx: Connection, refused: string[], label: string, insert: () => Promise<T>): Promise<T | undefined> {
+	await tx.exec("SAVEPOINT admission");
+	try {
+		const row = await insert();
+		await tx.exec("RELEASE admission");
+		return row;
+	} catch (error) {
+		const { code } = error as { code?: string };
+		if (code !== "23514" && !/^PT4\d\d$/.test(code ?? "")) throw error;
+		await tx.exec("ROLLBACK TO admission; RELEASE admission");
+		refused.push(label + ": " + (error as Error).message);
+	}
+}
 
 async function grants(
-	tx: Connection, entities: Record<string, Entity>, entity: Entity, readers: string[], key: Record<string, unknown>, collection?: Collection,
+	tx: Connection, entities: Record<string, Entity>, entity: Entity, readers: string[], key: Record<string, unknown>, refused: string[], collection?: Collection,
 ) {
 	const changes: string[] = [];
 	const { shared, groups } = entity.access!;
@@ -81,7 +97,8 @@ async function grants(
 	const member = all.find(e => e.access?.scope === "group");
 	const recipient = readers[1];
 	const grant = async (relation: Entity, values: Record<string, unknown>, label: string) => {
-		const pk = await insertRow(tx, entities, relation, "visibility", values);
+		const pk = await admitted(tx, refused, label, () => insertRow(tx, entities, relation, "visibility", values));
+		if (!pk) return;
 		await compareVisibility(tx, entity, readers, collection);
 		const where = Object.keys(pk).map((name, i) => identifier(name) + " = $" + (i + 1)).join(" AND ");
 		const deleted = await tx.query(`DELETE FROM ${identifier(relation.table)} WHERE ${where} RETURNING 1`, Object.values(pk));
@@ -102,8 +119,12 @@ async function grants(
 		await grant(via, { ...base, [shared.user]: recipient }, "share");
 		if (shared.group) {
 			const group = id + ":visibility";
-			await insertRow(tx, entities, via, "visibility", { ...base, [shared.group]: group, [shared.user]: null });
-			await membership(group);
+			const share = await admitted(tx, refused, "group share", () =>
+				insertRow(tx, entities, via, "visibility", { ...base, [shared.group!]: group, [shared.user]: null }));
+			if (share) {
+				await compareVisibility(tx, entity, readers, collection);
+				await membership(group);
+			}
 		}
 	}
 	for (const group of groups ?? []) {
@@ -165,16 +186,17 @@ export async function checkVisibility(db: TestDatabase, entities: Record<string,
 				await tx.exec("SAVEPOINT witness");
 				const collection = tables.includes(table) && entity.durability !== "server" ? client : undefined;
 				const owner = entity.access?.owner;
-				let key;
+				const refused: string[] = [];
+				let key: Record<string, unknown> | undefined;
 				if (owner && !ports.rows.some(p => p.name === table)) {
 					const initial = Object.fromEntries(entity.fields.filter(f => f.ref === "app_user").map(f => [f.name, readers[1]]));
 					initial[owner] = readers[0];
-					key = await ensureRow(tx, entities, entity, "visibility", [], initial);
+					key = await admitted(tx, refused, "row", () => ensureRow(tx, entities, entity, "visibility", [], initial));
 				}
 				await compareVisibility(tx, entity, readers, collection);
 				const count = await tx.query<{ n: number }>(`SELECT count(*)::int AS n FROM ${identifier(table)}`);
-				const changes = key ? await grants(tx, entities, entity, readers, key, collection) : [];
-				coverage.push({ table, readers: readers.length, rows: count.rows[0].n, changes });
+				const changes = key ? await grants(tx, entities, entity, readers, key, refused, collection) : [];
+				coverage.push({ table, readers: readers.length, rows: count.rows[0].n, changes, ...(refused.length ? { refused } : {}) });
 				await tx.exec("ROLLBACK TO witness; RELEASE witness");
 			}
 			return coverage;

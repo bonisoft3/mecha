@@ -278,9 +278,68 @@ Deno.test("a rule refusing the generated row leaves the table compared and names
 		await assertRejects(check, Error, "host visibility differs from RLS for public.command");
 		await db.use(d => d.exec(`
 			DELETE FROM command;
-			CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'broken trigger'; END $$;
+			CREATE OR REPLACE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT format('owner=%L', $2) $$;
 		`));
-		await assertRejects(check, Error, "broken trigger");
+		const rule = (body: string) => db.use(d => d.exec(`
+			CREATE OR REPLACE FUNCTION refuse() RETURNS trigger LANGUAGE plpgsql AS $$ BEGIN ${body}; RETURN NEW; END $$;
+		`));
+		// Handwritten rules raise without a SQLSTATE, or under one Postgres shares.
+		for (const [raise, message] of [
+			["RAISE EXCEPTION 'payment_not_found'", "payment_not_found"],
+			["RAISE insufficient_privilege USING MESSAGE = 'admin only'", "admin only"],
+			["RAISE unique_violation USING MESSAGE = 'already requested'", "already requested"],
+		]) {
+			await rule(raise);
+			assertEquals((await check()).map(v => v.refused), [["row: " + message], ["share: " + message]]);
+		}
+		// An app may keep its rules in a schema of its own.
+		await db.use(d => d.exec(`
+			CREATE SCHEMA billing;
+			CREATE FUNCTION billing.guard() RETURNS void LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'plan expired'; END $$;
+		`));
+		await rule("PERFORM billing.guard()");
+		assertEquals((await check())[0].refused, ["row: plan expired"]);
+		// What Postgres or the platform's own functions report is a fault, whatever code it shares with a rule.
+		await db.use(d => d.exec(`
+			CREATE FUNCTION mecha.fault() RETURNS void LANGUAGE plpgsql AS $$ BEGIN RAISE EXCEPTION 'reach is unbalanced'; END $$;
+			CREATE FUNCTION mecha.orphan() RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN RAISE foreign_key_violation USING MESSAGE = 'parent is missing'; END $$;
+			CREATE SCHEMA durex;
+			CREATE FUNCTION durex.enqueue_work() RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'invalid internal work declaration'; END $$;
+			CREATE SCHEMA graphile_worker;
+			CREATE FUNCTION graphile_worker.add_job() RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'Invalid job_key_mode' USING ERRCODE = 'GWBKM'; END $$;
+			CREATE SCHEMA pronto_flags;
+			CREATE FUNCTION pronto_flags.resolved() RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION 'FLAG_NOT_FOUND: beta'; END $$;
+			CREATE SCHEMA hybrid_job;
+			CREATE FUNCTION hybrid_job.step() RETURNS void LANGUAGE plpgsql SET search_path = hybrid_job, public AS $$
+			BEGIN RAISE EXCEPTION 'invalid mecha result'; END $$;
+			CREATE FUNCTION portable_reject(message text) RETURNS void LANGUAGE plpgsql AS $$
+			BEGIN RAISE EXCEPTION USING ERRCODE = '22023', MESSAGE = message; END $$;
+			CREATE TABLE once(n int PRIMARY KEY);
+			INSERT INTO once VALUES (1);
+		`));
+		for (const [body, message] of [
+			["PERFORM missing_column FROM note", "missing_column"],
+			["INSERT INTO once VALUES (1)", "once_pkey"],
+			["PERFORM mecha.fault()", "reach is unbalanced"],
+			["PERFORM mecha.orphan()", "parent is missing"],
+			["PERFORM durex.enqueue_work()", "invalid internal work declaration"],
+			["PERFORM graphile_worker.add_job()", "Invalid job_key_mode"],
+			["PERFORM pronto_flags.resolved()", "FLAG_NOT_FOUND"],
+			["PERFORM hybrid_job.step()", "invalid mecha result"],
+			["PERFORM portable_reject('not a decimal')", "not a decimal"],
+			["RAISE EXCEPTION 'Cortex composition wake did not settle in 100 passes'", "did not settle"],
+			["RAISE EXCEPTION 'predicate note.applies answered nothing'", "answered nothing"],
+			["RAISE EXCEPTION 'machine Order Review state waiting waits after grace, whose duration grace_ms is null'", "is null"],
+			["RAISE EXCEPTION 'timer owner note was recreated by an earlier AFTER trigger'", "was recreated"],
+			["RAISE serialization_failure USING MESSAGE = 'gate is busy'", "gate is busy"],
+		]) {
+			await rule(body);
+			await assertRejects(check, Error, message);
+		}
 	} finally {
 		await db.close();
 	}

@@ -71,6 +71,37 @@ type Access = {
 type Entity = RowEntity & { access?: Access };
 export type Visibility = { table: string; readers: number; rows: number; changes: string[]; refused?: string[] };
 
+/** Faults that functions generated into public beside the app's rules raise without a SQLSTATE:
+ * Cortex sources, a validation answering no boolean, and timers. */
+const GENERATED_FAULT = /^(?:Cortex |predicate \S+\.\S+ |machine .+ state .+ waits after |timer owner .+ (?:was recreated|changed again) )/s;
+
+/** Schemas whose functions the platform installs. */
+const PLATFORM_SCHEMA = "^(mecha|mecha_auth|cortex_runtime|airlock|durex|pronto_flags|pronto_recording|_pronto_initdb|blob_plane|" +
+	"compute(_snapshot_private)?|pgroll|machine_test|graphile_worker|(hybrid|duckpipe|duckstream)_.*)$";
+
+/** Whether an application rule refused the write. Handwritten rules raise under any
+ * SQLSTATE, so the routine tells them from errors Postgres reports itself. A raise
+ * from platform SQL, or from a function the context does not name, is a fault, and
+ * class 40 asks for a retry. */
+async function refusal(tx: Connection, error: unknown): Promise<boolean> {
+	const { code = "", routine, where = "", message } = error as {
+		code?: string; routine?: string; where?: string; message: string;
+	};
+	if (code === "23514" || /^PT4\d\d$/.test(code)) return true;
+	if (routine !== "exec_stmt_raise" || code.startsWith("40")) return false;
+	if (code === "P0001" && GENERATED_FAULT.test(message)) return false;
+	const raiser = /^PL\/pgSQL function (?:("[^"]+"|[\w$]+)\.)?("[^"]+"|[\w$]+)\(/.exec(where);
+	if (!raiser) return false;
+	const [schema, name] = raiser.slice(1).map(part => part?.replaceAll('"', "") ?? null);
+	// Postgres leaves out the schema of a function its search_path finds, so any platform function of that name counts.
+	const owned = await tx.query<{ platform: boolean }>(`
+		SELECT EXISTS (SELECT FROM pg_proc p JOIN pg_namespace n ON n.oid = p.pronamespace
+			WHERE p.proname = $1 AND n.nspname = coalesce($2, n.nspname)
+			AND (n.nspname ~ $3 OR n.nspname = 'public' AND starts_with(p.proname, 'portable_'))) AS platform`,
+		[name, schema, PLATFORM_SCHEMA]);
+	return !owned.rows[0].platform;
+}
+
 /** Insert a witness, or record the application rule that refused it. Triggers stay
  * on because they also maintain reach. Any other error aborts the check. */
 async function admitted<T>(tx: Connection, refused: string[], label: string, insert: () => Promise<T>): Promise<T | undefined> {
@@ -80,9 +111,8 @@ async function admitted<T>(tx: Connection, refused: string[], label: string, ins
 		await tx.exec("RELEASE admission");
 		return row;
 	} catch (error) {
-		const { code } = error as { code?: string };
-		if (code !== "23514" && !/^PT4\d\d$/.test(code ?? "")) throw error;
 		await tx.exec("ROLLBACK TO admission; RELEASE admission");
+		if (!await refusal(tx, error)) throw error;
 		refused.push(label + ": " + (error as Error).message);
 	}
 }

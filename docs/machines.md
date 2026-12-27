@@ -66,6 +66,11 @@ state transition:
 | `notify` | Signaling | `PERFORM pg_notify('<channel>', <payload>)` | Waking a daemon inside the cluster; nothing is recorded. |
 | `stream` | DuckStream Signal | `PERFORM pg_notify('duckstream_<name>', ...)` | Signaling incremental streaming views or refreshing computations. |
 
+On the ops that insert, `rawWhere` decides whether the row is proposed at all
+(`INSERT ... SELECT ... WHERE <rawWhere> ON CONFLICT ...`): where it does not hold, an
+`upsert` or `accumulate` leaves an existing row alone too. An option the op does not read is
+refused when the program is checked.
+
 ## Invoking an external effect
 
 None of the effects above leaves the cluster. A state reaches outside by *invoking* a

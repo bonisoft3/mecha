@@ -2,7 +2,7 @@ import { rowRaces } from "./row-races.ts";
 import { machineInputs } from "./app-inputs.ts";
 import { coverRow } from "./app-row.ts";
 import { raceKey, RowSession, rowClockSql } from "./row-session.ts";
-import { ensureRow } from "./row-fixture.ts";
+import { ensureRow, seedRows } from "./row-fixture.ts";
 import { ForkableDatabase } from "./snapshot.ts";
 import { boundaryBudget } from "./boundary-pairs.ts";
 import { assertEquals, assertRejects, assertThrows } from "jsr:@std/assert@1.0.11";
@@ -15,6 +15,42 @@ import { pin as pglitePin } from "../mecha-pglite/fetch.ts";
 import { join } from "node:path";
 import { cp } from "node:fs/promises";
 import { fileURLToPath } from "node:url";
+
+Deno.test("partial fixtures leave generated fields to SQL and reject unknown overrides", async () => {
+	const db = await ForkableDatabase.create();
+	try {
+		const entities = { Cup: { table: "cup", fields: [
+			{ name: "id", pk: true, type: "uuid" },
+			{ name: "year", required: true, type: "int32" },
+			{ name: "title", required: true, type: "string" },
+			{ name: "season", required: true, type: "int32", generated: "year + 1" },
+			{ name: "legacy", required: true, retired: true, type: "string" },
+		] } };
+		await db.use(async d => {
+			await d.exec(`
+				CREATE SCHEMA machine_test;
+				CREATE FUNCTION machine_clock() RETURNS timestamptz LANGUAGE sql AS 'SELECT clock_timestamp()';
+				CREATE TABLE cup(id uuid PRIMARY KEY, year int, title text NOT NULL, created_at timestamptz DEFAULT machine_clock(),
+					season int GENERATED ALWAYS AS (year + 1) STORED);
+				CREATE VIEW machine_test.fixture_cup(year) AS VALUES (2025), (2024);
+			`);
+			const fill = async () => {
+				await d.transaction(tx => seedRows(tx, entities));
+				return (await d.query("SELECT * FROM cup ORDER BY year")).rows;
+			};
+			const rows = await fill();
+			assertEquals((await d.query("SELECT season FROM cup ORDER BY year")).rows, [{ season: 2025 }, { season: 2026 }]);
+			await d.exec(`TRUNCATE cup; CREATE OR REPLACE VIEW machine_test.fixture_cup AS SELECT n AS year FROM generate_series(2024,2025) n`);
+			assertEquals(await fill(), rows);
+			await d.exec("CREATE OR REPLACE VIEW machine_test.fixture_cup AS SELECT 2024 AS year, 5 AS typo");
+			await assertRejects(fill, Error, "Unknown fixture field cup.typo");
+			await d.exec("ALTER VIEW machine_test.fixture_cup RENAME COLUMN typo TO season");
+			await assertRejects(fill, Error, "Unwritable fixture field cup.season");
+		});
+	} finally {
+		await db.close();
+	}
+});
 
 Deno.test("coverage builds pgroll columns with their defaults, nullability and checks", async () => {
 	const db = await ForkableDatabase.create();

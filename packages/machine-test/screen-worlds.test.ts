@@ -1,3 +1,4 @@
+import { createHash } from "node:crypto";
 import { assertEquals, assertRejects } from "jsr:@std/assert@1.0.11";
 import { ForkableDatabase } from "./snapshot.ts";
 import { checkVisibility } from "./visibility.ts";
@@ -104,7 +105,7 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 		const lists = await screenLists(db, entities, tables, async (_, __, rows) => {
 			if (rows.doc.length > 1) afterCommit++;
 			const docs = dropOld && rows.doc.length > 1 ? rows.doc.filter(r => r.id === id) : rows.doc;
-			return docs.map(r => [String(r.id), String(r.name)]);
+			return [docs.map(r => [String(r.id), String(r.name)])];
 		});
 		const run = () => screenWorlds(db, entities, tables, async ({ created }) => {
 			created("docs", "doc", { id, name: "New" }, false);
@@ -342,5 +343,69 @@ Deno.test("a rule refusing the generated row leaves the table compared and names
 		}
 	} finally {
 		await db.close();
+	}
+});
+
+Deno.test("membership supplies independent facts when both SQL and the screen omit a row", async () => {
+	const app = await Deno.makeTempDir();
+	const db = await ForkableDatabase.create();
+	try {
+		await Deno.mkdir(app + "/tests");
+		const path = app + "/tests/folders";
+		const source = "fixture";
+		const cases = [{ name: "folders", input: [1], expected: [1, 0] }];
+		const sha256 = createHash("sha256").update(source).update(JSON.stringify(cases)).digest("hex");
+		await Deno.writeTextFile(path + ".mzn", source);
+		await Deno.writeTextFile(path + ".json", JSON.stringify({ sha256, cases }));
+		await db.use(d => d.exec(`
+			CREATE ROLE app_user;
+			CREATE SCHEMA machine_test;
+			CREATE SCHEMA mecha;
+			CREATE VIEW machine_test.screen_readers AS SELECT 'a' AS id;
+			CREATE VIEW machine_test.screen_create_lists AS
+				SELECT 'home' AS screen, 'folder' AS table_name, 'name' AS label, 'strong' AS selector,
+				       'folders' AS oracle, ARRAY['current','others'] AS regions;
+			CREATE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT 'true' $$;
+			CREATE FUNCTION app_pre_request() RETURNS void LANGUAGE sql AS $$ SELECT 1 $$;
+			CREATE TABLE folder(id text PRIMARY KEY, name text);
+			INSERT INTO folder VALUES ('x','Work');
+			GRANT SELECT ON folder TO app_user;
+			ALTER TABLE folder ENABLE ROW LEVEL SECURITY;
+			CREATE VIEW machine_test.folders AS SELECT 'a' AS reader, 'x' AS id, ARRAY[1] AS input;
+		`));
+		const entities = { Folder: { table: "folder", fields: [{ name: "id", pk: true }] } };
+		const check = (swap = false) => screenLists(db, entities, ["folder"], async (_, selectors, rows) => {
+			assertEquals(selectors, ["strong", "current", "others"]);
+			const all: [string, string][] = rows.folder.map(row => [String(row.id), String(row.name)]);
+			return swap ? [all, [], all] : [all, all, []];
+		}, app);
+		await assertRejects(() => check(), Error, "expected [1,0] rendered [0,0]");
+		await db.use(d => d.exec("CREATE POLICY read_all ON folder FOR SELECT TO app_user USING (true)"));
+		await assertRejects(() => check(true), Error, "expected [1,0] rendered [0,1]");
+		const lists = await check();
+		assertEquals(lists?.evidence, [{ name: "folders", before: 1, after: 0, inputs: { "[1]": 1 } }]);
+		await db.use(d => d.exec(`
+			CREATE VIEW machine_test.screen_snapshots AS SELECT screen, table_name, oracle, regions, 'a' AS reader
+			FROM machine_test.screen_create_lists;
+			ALTER VIEW machine_test.screen_create_lists RENAME TO folders_list;
+			DROP VIEW machine_test.screen_readers;
+			DROP FUNCTION mecha.reach_where(text,text);
+		`));
+		const snapshot = () => screenLists(db, { Folder: { ...entities.Folder, durability: "server" } }, ["folder", "unrelated"], async (_, selectors, rows) => {
+			assertEquals(selectors, ["current", "others"]);
+			return [rows.folder.map(r => [String(r.id), String(r.name)] as [string, string]), []];
+		}, app, (_screen, table) => Promise.resolve({ reads: [table], regions: ["current", "others"] }));
+		const initial = await snapshot();
+		assertEquals(initial?.evidence, lists?.evidence);
+		assertEquals(initial?.required.size, 0);
+		await db.use(d => d.exec("DROP POLICY read_all ON folder"));
+		await assertRejects(snapshot, Error, "expected [1,0] rendered [0,0]");
+		await db.use(d => d.exec("CREATE OR REPLACE VIEW machine_test.folders AS SELECT 'b' AS reader, 'x' AS id, ARRAY[1] AS input"));
+		await assertRejects(snapshot, Error, "missing folders oracle input");
+		await Deno.writeTextFile(path + ".mzn", "changed");
+		await assertRejects(snapshot, Error, "Recompile folders.mzn");
+	} finally {
+		await db.close();
+		await Deno.remove(app, { recursive: true });
 	}
 });

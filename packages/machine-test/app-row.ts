@@ -22,7 +22,7 @@ import type { TestDatabase } from "./database.ts";
 import {
 	CortexPhaseMismatch,
 	rowClockSql,
-	rowMintSql,
+	rowSeedSql,
 	rowGraph,
 	type RowMachine,
 	RowSession,
@@ -150,7 +150,7 @@ export async function coverRow(
 			const isolated = await base.fork();
 			try {
 				try {
-					await isolated.use(db => db.exec("CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$;" + rowMintSql()));
+					await isolated.use(db => db.exec(rowSeedSql()));
 					await isolated.use(async db => {
 						const setup = "machine_test." + ident("seed_" + entity.table);
 						const found = await db.query("SELECT 1 WHERE to_regprocedure($1) IS NOT NULL", [setup + "()"]);

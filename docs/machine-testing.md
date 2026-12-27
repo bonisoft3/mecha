@@ -6,6 +6,26 @@ obligations, host, isolation, planning cost, and evidence. Generated transition
 coverage and an authored business oracle are separate obligations: traversing an
 arrow never proves the oracle.
 
+## Domain contracts
+
+CUE declares the application structure and the domains available to verification.
+MiniZinc is the specification language for bounded domain relationships.
+Use it when an independent expectation can be stated more simply than the implementation.
+A contract can also describe the inputs that exercise it. Bind observations from
+execution when checking an outcome. Missing observations must never be solved
+for or credited as passing evidence.
+
+Mecha owns execution, coverage accounting, replay and evidence. Z3 plans
+budgeted histories and generates guard witnesses. Bayt owns persistent reuse
+and invalidation. MiniZinc stays outside the production runtime and does not
+replace these roles. A generated case checked against an authored domain rule
+still depends on the author's understanding of the requirement.
+
+The [[../../../experiments/pronto-contracts/README|cross-app battery]] exercises
+this division using emitted handlers, SQL, mounted screens and a native CLI.
+Its edit mode prioritizes contracts belonging to apps with changed files.
+The regular app gates and their mandatory obligations are unchanged.
+
 ## Pronto app tests
 
 Run `./saytw setup` once, then `BATTERY_SEED=42 ./saytw test`. The emitted
@@ -157,6 +177,27 @@ Reducer commands, opens and leases require a running instance, so only
 existing rows are checked there. Transport delivery and rendered lists
 have separate tests.
 
+### Partial SQL fixtures
+
+A view named `machine_test.fixture_<table>` in `tests/mecha-seed.sql` supplies
+one row per desired insert. Select only the columns the scenario depends on.
+Mecha fills remaining required fields using Pronto's entity declarations and
+the SQL row generator. Supply distinct keys for text IDs. Mecha generates
+UUIDs deterministically. Retired and database-generated columns cannot be set.
+Partial fixtures use the same initial clock (2020-01-01 UTC) and ID sequence
+as generated roots so triggers using `machine_clock()` and `machine_uuid()`
+can replay. Direct SQL in the seed runs before that clock is installed.
+
+```sql
+CREATE VIEW machine_test.fixture_championship AS
+SELECT make_date(1980+n,1,1) AS begins, make_date(1980+n,12,31) AS ends
+FROM generate_series(1,42) AS n;
+```
+
+Mecha processes these views in name order after executing each seed or
+checkpoint prefix. Empty views and unknown columns fail the run. Use direct
+SQL for rows needed by later statements in the same seed.
+
 ### Screen writes under different readers
 
 An app can expose test accounts from `tests/mecha-seed.sql` as a view
@@ -193,6 +234,54 @@ mounts the screen for every reader before creation and after commit.
 Each reader’s rendered keys and labels must agree with their own SQL reads.
 The creator must retain earlier entries and see the new key. This tests the rendered DOM on remount. CSS visibility, live
 delivery timing and which entry should be selected need separate checks.
+
+### Independent list expectations
+
+When a screen and its permission rules can agree on the same wrong answer,
+add `oracle` and `regions` to `machine_test.screen_create_lists`. The first
+names a compiled MiniZinc relation, the second is an ordered SQL text array
+of CSS selectors for the regions of that list. Mecha reads all selectors in
+the same mount. The existing comparison of keys and labels to SQL still runs.
+
+Define `machine_test.<oracle>(reader text, id text, input integer[])` in the
+test fixture. It must provide exactly one fact vector for each reader and
+physical row, including rows that the reader should never see. Mecha reads
+these facts as the fixture owner before applying reader permissions. Keep
+them independent of the policy being checked. A missing vector or an input
+outside the relation fails the run.
+
+Kandor's `switcher` uses membership and active status to predict the number
+of occurrences of each organization in the current and alternative sections.
+Mecha observes the same readers and committed creations that the screen walk
+already visits. MiniZinc specifies only the mapping. Each `screenOracles`
+entry in the SQL report counts row observations before and after creation
+and records which input vectors occurred. Unvisited vectors earn no coverage.
+This does not exercise asynchronous Electric delivery or browser layout.
+
+### Filtered and read-only screens
+
+Declare `machine_test.screen_snapshots(screen, table_name, oracle, reader)`
+in the SQL seed. Each row mounts one screen at its default address for that
+reader. Use the same fact view and compiled relation as above. A snapshot
+checks the seeded state once. An empty source table fails the check.
+
+Omnishell derives the database reads from the screen markup, including nested
+and named reads. Server tables use the reader's SQL permissions. Replicated
+tables also apply the sync predicate. Local collections use the app seed.
+
+By default each `data-live` region for the observed table contributes one
+count in markup order. Omnishell matches direct item roots by `data-id`.
+If two regions have the same tag, or the screen renders a transformed
+collection, supply explicit CSS selectors in a `regions text[]` column.
+Selectors can target elements with `data-record-id` or item roots.
+A null entry retains the derived selector for that position. Golaberto uses
+`ARRAY[NULL, '[data-next-page]']` because the presence of a second row alone
+cannot tell whether the Next button's CSS marker survived.
+
+Snapcards checks each deck's presence and ownership marker. Golaberto checks
+the first page and the overflow marker independently. Its catalog fixture
+groups ranks beyond 41 into one case because none should appear in either
+region. Neither check exercises CSS or a click on the rendered controls.
 
 ### Automatic integer boundaries
 

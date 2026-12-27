@@ -1,3 +1,4 @@
+import { rowSeedSql } from "./row-session.ts";
 import fc from "fast-check";
 import { shapeArbitrary } from "./arbitrary.ts";
 import type { Connection } from "./database.ts";
@@ -32,6 +33,8 @@ type Field = {
 	type?: string;
 	required?: boolean;
 	default?: string;
+	generated?: string;
+	retired?: boolean;
 	ref?: string;
 };
 export type RowEntity = {
@@ -79,6 +82,10 @@ export async function insertRow(
 	const values: unknown[] = [];
 	const columns: string[] = [];
 	for (const f of entity.fields) {
+		if (f.generated !== undefined || f.retired) {
+			if (Object.hasOwn(initial, f.name)) throw Error("Unwritable fixture field " + entity.table + "." + f.name);
+			continue;
+		}
 		if (!f.required && !f.pk && !Object.hasOwn(initial, f.name)) continue;
 		const rng = deriveStream(seed, "sql-root", entity.table, f.name);
 		const draw = <T>(arb: fc.Arbitrary<T>) => fc.sample(arb, { seed: rng.seed32(), numRuns: 1 })[0];
@@ -143,4 +150,25 @@ export async function insertRow(
 	);
 	if (!inserted.rows.length) throw Error(`${entity.table}: insert produced no row`);
 	return inserted.rows[0];
+}
+
+export async function seedRows(tx: Connection, entities: Record<string, RowEntity>) {
+	const views = await tx.query<{ name: string }>(
+		"SELECT viewname AS name FROM pg_views WHERE schemaname='machine_test' AND starts_with(viewname,'fixture_') ORDER BY viewname",
+	);
+	// Triggers can record the clock and mint IDs before the first session opens.
+	if (views.rows.length) await tx.exec(rowSeedSql());
+	for (const { name } of views.rows) {
+		const table = name.slice("fixture_".length);
+		const entity = Object.values(entities).find(e => e.table === table);
+		if (!entity) throw Error("Unknown fixture table " + table);
+		const { rows } = await tx.query<Record<string, unknown>>(
+			`SELECT f.* FROM machine_test.${identifier(name)} f ORDER BY to_jsonb(f)::text`,
+		);
+		if (!rows.length) throw Error("Empty fixture " + name);
+		for (const key of Object.keys(rows[0])) {
+			if (!entity.fields.some(f => f.name === key)) throw Error("Unknown fixture field " + table + "." + key);
+		}
+		for (const [i, row] of rows.entries()) await insertRow(tx, entities, entity, name + "/" + i, row);
+	}
 }

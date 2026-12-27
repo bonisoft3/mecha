@@ -1,3 +1,5 @@
+import { seedRows } from "./row-fixture.ts";
+import type { OracleEvidence } from "./screen-oracle.ts";
 import { checkVisibility, type Collection, type Visibility } from "./visibility.ts";
 import { type KeyHistory, screenLists, screenWorlds } from "./screen-worlds.ts";
 import { machineInputs } from "./app-inputs.ts";
@@ -35,6 +37,7 @@ export type ReducerAppReport = {
 
 export type SqlAppReport = {
 	screenKeys?: KeyHistory[];
+	screenOracles?: OracleEvidence[];
 	visibility?: Visibility[];
 	version: number;
 	battery?: ReturnType<AppPlan["finish"]>;
@@ -282,7 +285,10 @@ export async function checkSqlApp(
 		} catch (error) {
 			if (!(error instanceof Deno.errors.NotFound)) throw error;
 		}
-		// Fork each prefix from the migrated image. Normal seeding stays one SQL batch.
+		const seedFixture = async (world: TestDatabase, sql: string) => {
+			await world.use(d => d.exec(sql));
+			await world.use(d => d.transaction(tx => seedRows(tx, inputs.entities)));
+		};
 		if (full && fixture) {
 			for (const marker of fixture.matchAll(/^-- mecha:checkpoint[ \t]+(\S+)[ \t]*\r?$/gm)) {
 				const name = marker[1];
@@ -292,10 +298,10 @@ export async function checkSqlApp(
 				const checkpoint = await db.fork();
 				forks.push(checkpoint);
 				const prefix = fixture.slice(0, marker.index);
-				await checkpoint.use(d => d.exec(prefix));
+				await seedFixture(checkpoint, prefix);
 			}
 		}
-		if (fixture !== undefined) await db.use((d) => d.exec(fixture));
+		if (fixture !== undefined) await seedFixture(db, fixture);
 		const collection: Collection = async (table, rows) => {
 			const { productionStore } = await import(pathToFileURL(resolve(omnishell, "test/production-store.ts")).href);
 			const store = await productionStore({ carriers: shell.carriers, keys: shell.keys, types: shell.types }, { [table]: rows });
@@ -306,15 +312,21 @@ export async function checkSqlApp(
 			}
 		};
 		const visibility = await checkVisibility(db, inputs.entities, shell.tables, collection);
-		const checkLists = fixture ? await screenLists(db, inputs.entities, shell.tables, async (screen, selector, tables) => {
-			const { renderList } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
-			return await renderList(pathToFileURL(resolve(app) + "/"), screen, selector, tables);
+		const screenHost = () => import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
+		const appUrl = pathToFileURL(resolve(app) + "/");
+		const checkLists = fixture ? await screenLists(db, inputs.entities, shell.tables, async (screen, selectors, tables) => {
+			return await (await screenHost()).renderLists(appUrl, screen, selectors, tables, true);
+		}, app, async (screen, table, regions) => {
+			return await (await screenHost()).snapshotBindings(appUrl, screen, table, regions);
 		}) : undefined;
 		const screenKeys = (full || checkLists) && fixture ? await screenWorlds(db, inputs.entities, shell.tables, async world => {
-			const { checkApp, fails } = await import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
-			const result = await checkApp(pathToFileURL(resolve(app) + "/"), world);
+			const { checkApp, fails } = await screenHost();
+			const result = await checkApp(appUrl, world);
 			if (fails(result.findings)) throw Error(JSON.stringify(result.findings.filter((f: { severity: string }) => f.severity !== "advisory")));
 		}, checkLists, collection) : [];
+		if (options.replay?.screenOracles && !canonicalEqual(options.replay.screenOracles, checkLists?.evidence)) {
+			throw Error("screen oracle observations differ");
+		}
 		if (options.replay?.screenKeys && !canonicalEqual(options.replay.screenKeys, screenKeys)) throw Error("screen key histories differ");
 		const invariants: InvariantMap = inputs.invariants ?? {};
 		const seedDatabases = [db, ...[...checkpoints.values()].flat()];
@@ -491,6 +503,7 @@ export async function checkSqlApp(
 			version: options.replay?.version ?? 2,
 			...(visibility.length ? { visibility } : {}),
 			...(screenKeys.length ? { screenKeys } : {}),
+			...(checkLists?.evidence.length ? { screenOracles: checkLists.evidence } : {}),
 			guardBoundaries: guards.finish(),
 			battery: battery.finish(),
 			...(integerBudget && { integerBudget }),
@@ -629,6 +642,9 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 		for (const { table, refused } of report.visibility) {
 			if (refused) console.error(`${report.host}: visibility not fully exercised on ${table}, the app refused a generated ${refused.join("; ")}`);
 		}
+	}
+	for (const oracle of report.screenOracles ?? []) {
+		console.error(`${report.host}: ${oracle.name} checked ${oracle.before} initial and ${oracle.after} post-create rows`);
 	}
 	if (report.screenKeys?.length) {
 		const hidden = report.screenKeys.flatMap(h => h.attempts).filter(a => a.screenIgnored !== undefined);

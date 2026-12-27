@@ -1,6 +1,6 @@
 # Generating inputs for machine outcomes
 
-**Open research.** No authoring restriction, new language or coverage policy has been adopted.
+**Open research.** See [[machine-testing#domain-contracts|domain contracts]] for the adopted division of responsibilities.
 The live battery contract is in [[machine-testing]]. Keep observations, alternatives
 and small experiments here until a choice warrants a decision record.
 

@@ -141,6 +141,10 @@ export function rowGraph(
 	return { spec, unsupported };
 }
 
+export function rowSeedSql(): string {
+	return "CREATE OR REPLACE FUNCTION public.machine_clock() RETURNS timestamptz LANGUAGE sql STABLE AS $$ SELECT timestamptz '2020-01-01 00:00:00+00' $$;" + rowMintSql();
+}
+
 export function rowClockSql(now?: number): string {
 	if (now !== undefined && (!Number.isSafeInteger(now) || now < 0)) {
 		throw new Error("invalid held clock");

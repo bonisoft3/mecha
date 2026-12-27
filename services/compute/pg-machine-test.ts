@@ -1,4 +1,4 @@
-const DATABASE = "bonitao/mecha-database:0.82.0@sha256:1ee6d026b4b9cd8976e9dbbf8df51b9313fdbd52d8d0668f4e8fa06e3425cfcc";
+const DATABASE = "bonitao/mecha-database:0.82.2@sha256:efcd8d3fc013f30b196f7ad4d0afa1a6130cc049b4accb8b9dc38420119484c6";
 
 async function docker(args: string[]) {
   const result = await new Deno.Command("docker", { args, stdout: "piped", stderr: "piped" }).output();

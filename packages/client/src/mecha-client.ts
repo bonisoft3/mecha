@@ -616,6 +616,34 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     const status = e?.status
     return status === undefined || status === 408 || status === 429 || status >= 500
   }
+  // One stream's requests, watched for the server's return: the first answer
+  // after a failure. Told apart by stream and by live read or other, which
+  // the server answers elsewhere, so one that always fails beside one that
+  // never does is no return. The streams of an outage return one by one, and
+  // the first speaks for all until a request made since then fails: a failure
+  // is of the return its request came after, and only the latest one's counts.
+  let returns = 0
+  const watchReturn = () => {
+    const down = { live: -1, other: -1 }
+    return (response: Promise<Response>, input: RequestInfo | URL, init: RequestInit | undefined, lifetime: AbortSignal) => {
+      const url = new URL(input instanceof Request ? input.url : String(input), "https://mecha.invalid")
+      const kind = url.searchParams.get("live") === "true" ? "live" : "other"
+      const asked = returns
+      const turn = (failed: boolean) => {
+        const back = !failed && down[kind] === returns
+        down[kind] = failed ? asked : -1
+        if (!back) return
+        returns++
+        void resend()
+      }
+      response.then((res) => turn(isTransientError(res)), () => {
+        // Electric aborts a live request the server leaves hanging, by this reason.
+        const signal = init?.signal
+        if (!lifetime.aborted && (!signal?.aborted || signal.reason === "live-request-timeout")) turn(true)
+      })
+      return response
+    }
+  }
   type FeedState = {
     settled: boolean
     error: Error | undefined
@@ -653,8 +681,9 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     const onDemand = t.sync === "on-demand"
     const scheduleShape = subsetScheduler(1)
     let currentFeed: FeedState | undefined
+    const watched = watchReturn()
     const fetchShape = (input: RequestInfo | URL, init: RequestInit | undefined, signal: AbortSignal) => {
-      const response = subsetFetch(input, init, signal)
+      const response = watched(subsetFetch(input, init, signal), input, init, signal)
       if (!config.onShapeConnection) return response
       return response.then(res => {
         config.onShapeConnection!(t.table, res.ok)
@@ -1492,6 +1521,24 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     },
   })
 
+  // The outbox doubles its wait at every failure, to 78 s, and the browser's
+  // `online` alone would end it, which says nothing of a server. Its count of
+  // failures goes too: a write refused by a server still starting is tried
+  // again in a second, not after the outage's last wait. Writes go in order,
+  // so the first is the only one that waits.
+  async function resend(): Promise<void> {
+    const { scheduler, executor: runner } = executor as any
+    if (!runner) return
+    const first = () => scheduler.getAllPendingTransactions()[0]
+    const waiting = first()?.id
+    // One sent before the return may yet fail into the old wait.
+    if (scheduler.getRunningCount() > 0) await runner.executeAll()
+    const still = first()
+    if (disposed || still === undefined || still.id !== waiting) return
+    scheduler.updateTransaction({ ...still, retryCount: 0, nextAttemptAt: Date.now() })
+    await runner.executeAll()
+  }
+
   // A remote batch is one offline transaction over the whole set: one commit,
   // one retry, all of it or none. What it does NOT do is pace itself — a fold
   // that states ten thousand rows against a synced table sends them as one
@@ -1730,6 +1777,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           inScope()
           return result
         }
+        const watched = watchReturn()
         const stream = new ShapeStream({
           url: `${electricUrl}/v1/shape`,
           log: "changes_only",
@@ -1739,7 +1787,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           // delete only the key.
           params: { table: t.table, where: scoped(shapes.where(t.table)) as any, replica: "full" },
           headers: { Authorization: scoped(shapes.authorization(t.table)) },
-          fetchClient: (input, init) => subsetFetch(input, init, controller.signal),
+          fetchClient: (input, init) => watched(subsetFetch(input, init, controller.signal), input, init, controller.signal),
           parser: parserOf(t),
           signal: controller.signal,
           onError: (error: any) => {

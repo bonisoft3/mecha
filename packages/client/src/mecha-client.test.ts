@@ -1047,6 +1047,276 @@ describe("createMechaClient", () => {
     }
   }, 10_000)
 
+  // Regression: the outbox doubles its wait at every failure and only the
+  // browser's own `online` woke it, so a server gone for minutes got its
+  // queued writes up to 78 s after it was back.
+  describe("a server back after an outage", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "setInterval", "clearInterval", "Date"] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+    const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+    /** The clock runs until `done`, for `within` at most. */
+    const until = async (done: () => boolean, within = 60_000) => {
+      for (const end = Date.now() + within; !done(); await pass(10)) {
+        if (Date.now() >= end) throw new Error(`not within ${within} ms`)
+      }
+    }
+    const settled = async (work: Promise<unknown>) => {
+      let over = false
+      const seen = work.finally(() => { over = true })
+      // The clock may give up on it first, and then nobody awaits it.
+      seen.catch(() => {})
+      await until(() => over)
+      await seen
+    }
+
+    /** A client whose tables' first live reads failed and whose next are held,
+     * unless they stay down, and whose writes `answer` decides, by their
+     * number from 1. The `slow` table's first read fails only at `timeout`. */
+    const outage = async (answer: (n: number) => Promise<boolean> | boolean, tables = ["task"], liveStaysDown = false, slow?: string, hangs = false) => {
+      let timeout!: () => void
+      const timedOut = new Promise<void>((resolve) => { timeout = resolve })
+      const columns = { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } }
+      const electric = fakeElectric({ schema: Object.fromEntries(tables.map((t) => [t, columns])) })
+      let limit = 0
+      const kept = new Map<string, string>()
+      const posts: number[] = []
+      const failed = new Set<string>()
+      const remote = createMechaClient({
+        tables: tables.map((t) => ({ id: t, table: t, sync: "on-demand" as const })),
+        electricUrl: "http://fake/electric",
+        crudUrl: "http://fake/crud",
+        authUrl: "http://fake/auth",
+        shapeIdleMs: 60_000,
+        // Without storage the client sends its writes directly, with no outbox.
+        storage: {
+          get: (key) => Promise.resolve(kept.get(key) ?? null),
+          set: (key, value) => Promise.resolve(void kept.set(key, value)),
+          delete: (key) => Promise.resolve(void kept.delete(key)),
+          keys: () => Promise.resolve([...kept.keys()]),
+          clear: () => Promise.resolve(kept.clear()),
+        },
+        // A client with a snapshot store sends its own: the others here hold the lock.
+        snapshots: { load: async () => ({ ready: false, rows: [] }), applyBatch: async () => {}, truncate: async () => {} },
+        fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+          const url = new URL(String(input instanceof Request ? input.url : input))
+          if (url.pathname.endsWith("/auth/shape")) {
+            return Response.json({ token: "t", where: "true", expires_in: 900 })
+          }
+          if (url.pathname.startsWith("/crud/")) {
+            const n = posts.push(Date.now())
+            if (!await answer(n)) throw new TypeError("Failed to fetch")
+            const body = JSON.parse(String(init?.body))
+            const row = { id: body.id, title: body.title, txid: "100" }
+            electric.push("task", { operation: "insert", value: row, txid: 100 })
+            return Response.json([row], { status: 201, headers: { "x-txid": "100" } })
+          }
+          const table = url.searchParams.get("table")!
+          if (url.searchParams.get("live") === "true" && !failed.has(table) || (liveStaysDown && url.searchParams.get("live") === "true" && posts.length < 4)) {
+            failed.add(table)
+            if (table === slow) await timedOut
+            if (hangs) await new Promise((_, reject) => init!.signal!.addEventListener("abort", () => reject(new DOMException("Aborted", "AbortError"))))
+            throw new TypeError("Failed to fetch")
+          }
+          return electric.fetcher(input, init)
+        }) as typeof fetch,
+      })
+      const subs = tables.map((t) => remote.collections[t].subscribeChanges(() => {}, { includeInitialState: false }))
+      await until(() => failed.size === tables.length)
+      return {
+        posts,
+        insert: (id = "queued") => remote.insert("task", [{ id, title: id }]),
+        timeout,
+        /** The table's next live read fails. */
+        drop: (table: string) => failed.delete(table),
+        /** Another read of the table, which is answered. */
+        read: () => (remote.collections.task as any)._sync.loadSubset({ limit: ++limit }),
+        /** The table's held read answers: the server is heard from again. */
+        back: (table = "task") => electric.push(table, { operation: "insert", value: { id: "other", title: "other", txid: "1" }, txid: 1 }),
+        close: async () => {
+          for (const sub of subs) sub.unsubscribe()
+          await Promise.all(tables.map((t) => remote.collections[t].cleanup()))
+          remote.dispose()
+        },
+      }
+    }
+
+    it("is sent the queued writes at once, and soon again if it was not ready", async () => {
+      const t = await outage((n) => n > 4)
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        const heard = Date.now()
+        t.back()
+        await settled(written)
+        expect(t.posts.length).toBe(5)
+        expect(t.posts[3] - heard).toBeLessThan(1000)
+        expect(t.posts[4] - t.posts[3]).toBeLessThan(2000)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: each table's return sent the queue again, so a page of many
+    // met a write service still starting with a burst.
+    it("is sent the queue once, however many tables hear from it", async () => {
+      const tables = ["task", "note", "list", "member"]
+      const t = await outage((n) => n > 5, tables)
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        for (const table of tables.slice(0, 3)) {
+          t.back(table)
+          await pass(100)
+        }
+        expect(t.posts.length).toBe(4)
+        // The last is heard from after the first retry failed as well.
+        await until(() => t.posts.length === 5, 3000)
+        t.back("member")
+        await settled(written)
+        expect(t.posts[4] - t.posts[3]).toBeGreaterThan(900)
+        expect(t.posts[5] - t.posts[4]).toBeGreaterThan(1900)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: a return heard late in a long wait left the count of failures
+    // as it was, so one more failure waited longer still.
+    it("is tried again soon when it was heard from just before a try that failed", async () => {
+      const t = await outage((n) => n > 4)
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        await pass(3300)
+        t.back()
+        await settled(written)
+        expect(t.posts.length).toBe(5)
+        expect(t.posts[4] - t.posts[3]).toBeLessThan(2000)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: a server that takes requests and answers none fails no read;
+    // Electric gives up on a live one itself, which looked like our cancelling.
+    it("is back from an outage in which its live reads were only given up on", async () => {
+      let up = false
+      const t = await outage(() => up, ["task"], false, undefined, true)
+      try {
+        const written = t.insert()
+        await pass(46_000)
+        up = true
+        const heard = Date.now()
+        t.back()
+        await settled(written)
+        expect(t.posts.at(-1)! - heard).toBeLessThan(1000)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: a read asked during the outage and failing after its end
+    // began another, whose end sent the queue again.
+    it("is not gone again when a read from before its return fails late", async () => {
+      const t = await outage((n) => n > 5, ["task", "note"], false, "note")
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        t.back()
+        await until(() => t.posts.length === 4, 1000)
+        t.timeout()
+        await until(() => t.posts.length === 5, 3000)
+        t.back("note")
+        await settled(written)
+        expect(t.posts[5] - t.posts[4]).toBeGreaterThan(1900)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: that late failure still counted as an outage of its stream,
+    // whose end sent the queue once any other stream had failed anew.
+    it("is not back by a stream that failed before its return, while another is down", async () => {
+      const t = await outage((n) => n > 5, ["task", "note"], false, "note")
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        t.back()
+        await until(() => t.posts.length === 4, 1000)
+        t.timeout()
+        t.drop("task")
+        t.back()
+        await until(() => t.posts.length === 5, 3000)
+        t.back("note")
+        await settled(written)
+        expect(t.posts[5] - t.posts[4]).toBeGreaterThan(1900)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: the wait for the write in flight took in the ones after it,
+    // and one of those failing on its own account was sent again at once.
+    it("hurries the write in flight at its return, not the one after it", async () => {
+      let land!: () => void
+      const landed = new Promise<boolean>((resolve) => { land = () => resolve(true) })
+      const t = await outage((n) => n === 3 ? landed : n > 4)
+      try {
+        const written = Promise.all([t.insert(), t.insert("second")])
+        await until(() => t.posts.length === 3, 8000)
+        t.back()
+        await pass(200)
+        land()
+        await settled(written)
+        expect(t.posts.length).toBe(5)
+        expect(t.posts[4] - t.posts[3]).toBeGreaterThan(900)
+      } finally {
+        await t.close()
+      }
+    })
+
+    // Regression: a page's other reads answering between the failures of its
+    // live ones looked like a return each time.
+    it("is not taken for back while live reads still fail beside others that answer", async () => {
+      const t = await outage((n) => n > 3, ["task"], true)
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        const failedAt = Date.now()
+        const reads = setInterval(() => void t.read(), 250)
+        await settled(written)
+        clearInterval(reads)
+        expect(t.posts.length).toBe(4)
+        expect(t.posts[3] - failedAt).toBeGreaterThan(3500)
+      } finally {
+        await t.close()
+      }
+    })
+
+    it("is sent again the write that was still failing as it came back", async () => {
+      let fail!: () => void
+      const hung = new Promise<boolean>((resolve) => { fail = () => resolve(false) })
+      const t = await outage((n) => n === 3 ? hung : n > 3)
+      try {
+        const written = t.insert()
+        await until(() => t.posts.length === 3, 8000)
+        t.back()
+        await pass(200)
+        const failedAt = Date.now()
+        fail()
+        await settled(written)
+        expect(t.posts.length).toBe(4)
+        expect(t.posts[3] - failedAt).toBeLessThan(1000)
+      } finally {
+        await t.close()
+      }
+    })
+  })
+
   it("routes replay-suppressed eager recovery readiness through snapshotStore hydration", async () => {
     const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
     const replayHeaders = {

@@ -221,9 +221,8 @@ An application invariant must decide which outcomes are acceptable.
 
 ### Complete lists after creation
 
-Declare `machine_test.screen_create_lists(screen, table_name, selector, label)`
-in the seed for a screen that promises to list every row its reader can read.
-The selector must match one label per row with the primary key in
+Declare a `list` model in `code.state.oracles` with the screen, entity,
+label field and ordered CSS regions. The union of those regions must match one label per row with the primary key in
 `data-record-id` and the label column as its text. A selector can span the
 current choice and other choices. Filtered or paginated lists need a different
 contract.
@@ -237,11 +236,9 @@ delivery timing and which entry should be selected need separate checks.
 
 ### Independent list expectations
 
-When a screen and its permission rules can agree on the same wrong answer,
-add `oracle` and `regions` to `machine_test.screen_create_lists`. The first
-names a compiled MiniZinc relation, the second is an ordered SQL text array
-of CSS selectors for the regions of that list. Mecha reads all selectors in
-the same mount. The existing comparison of keys and labels to SQL still runs.
+The compiled MiniZinc model predicts how often each row should appear
+in each region. Mecha reads all selectors in the same mount and also
+compares keys and labels with SQL.
 
 Define `machine_test.<oracle>(reader text, id text, input integer[])` in the
 test fixture. It must provide exactly one fact vector for each reader and
@@ -260,9 +257,8 @@ This does not exercise asynchronous Electric delivery or browser layout.
 
 ### Filtered and read-only screens
 
-Declare `machine_test.screen_snapshots(screen, table_name, oracle, reader)`
-in the SQL seed. Each row mounts one screen at its default address for that
-reader. Use the same fact view and compiled relation as above. A snapshot
+A `snapshot` binding names a screen, entity, reader and ordered regions.
+Mecha mounts the default address for that reader. Use the same fact view and compiled relation as above. A snapshot
 checks the seeded state once. An empty source table fails the check.
 
 Omnishell derives the database reads from the screen markup, including nested
@@ -272,10 +268,10 @@ tables also apply the sync predicate. Local collections use the app seed.
 By default each `data-live` region for the observed table contributes one
 count in markup order. Omnishell matches direct item roots by `data-id`.
 If two regions have the same tag, or the screen renders a transformed
-collection, supply explicit CSS selectors in a `regions text[]` column.
+collection, supply explicit CSS selectors in the CUE `regions` list.
 Selectors can target elements with `data-record-id` or item roots.
 A null entry retains the derived selector for that position. Golaberto uses
-`ARRAY[NULL, '[data-next-page]']` because the presence of a second row alone
+`[null, "[data-next-page]"]` because the presence of a second row alone
 cannot tell whether the Next button's CSS marker survived.
 
 Snapcards checks each deck's presence and ownership marker. Golaberto checks

@@ -79,7 +79,20 @@ Deno.test("screen keys collide across SQL readers without copying another reader
 	}
 });
 
+async function fixtureModel(app: string, name: string, expected: number[]) {
+	const source = "fixture";
+	const cases = [{ name, input: [1], expected }];
+	const sha256 = createHash("sha256").update(source).update(JSON.stringify(cases)).digest("hex");
+	await Deno.mkdir(app + "/tests");
+	const path = app + "/tests/" + name;
+	await Deno.writeTextFile(path + ".mzn", source);
+	await Deno.writeTextFile(path + ".json", JSON.stringify({ sha256, cases }));
+	return path;
+}
+
 Deno.test("a complete list must show both the old and the screen-minted row after commit", async () => {
+	const app = await Deno.makeTempDir();
+	await fixtureModel(app, "docs", [1]);
 	const db = await ForkableDatabase.create();
 	try {
 		await db.use(d => d.exec(`
@@ -87,13 +100,13 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 			CREATE SCHEMA machine_test;
 			CREATE SCHEMA mecha;
 			CREATE VIEW machine_test.screen_readers AS SELECT unnest(ARRAY['a','b']) AS id;
-			CREATE VIEW machine_test.screen_create_lists AS
-				SELECT 'docs' AS screen, 'doc' AS table_name, 'name' AS label, 'strong' AS selector;
 			CREATE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT 'true' $$;
 			CREATE FUNCTION app_pre_request() RETURNS void LANGUAGE sql AS $$ SELECT 1 $$;
 			CREATE TABLE doc(id uuid PRIMARY KEY DEFAULT gen_random_uuid(), name text);
 			INSERT INTO doc(name) VALUES ('Old');
 			GRANT SELECT, INSERT ON doc TO app_user;
+			CREATE VIEW machine_test.docs AS SELECT r.id AS reader, d.id::text, ARRAY[1] AS input
+			FROM machine_test.screen_readers r CROSS JOIN doc d;
 		`));
 		const entities = { Doc: { table: "doc", durability: "live", fields: [
 			{ name: "id", type: "uuid", pk: true, default: "gen_random_uuid()" }, { name: "name", type: "string" },
@@ -105,8 +118,8 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 		const lists = await screenLists(db, entities, tables, async (_, __, rows) => {
 			if (rows.doc.length > 1) afterCommit++;
 			const docs = dropOld && rows.doc.length > 1 ? rows.doc.filter(r => r.id === id) : rows.doc;
-			return [docs.map(r => [String(r.id), String(r.name)])];
-		});
+			return [docs, rows.doc].map(list => list.map(r => [String(r.id), String(r.name)] as [string, string]));
+		}, app, undefined, { list: { docs: { screen: "docs", entity: "Doc", label: "name", regions: ["strong"] } } });
 		const run = () => screenWorlds(db, entities, tables, async ({ created }) => {
 			created("docs", "doc", { id, name: "New" }, false);
 		}, lists);
@@ -124,6 +137,7 @@ Deno.test("a complete list must show both the old and the screen-minted row afte
 		assertEquals(await db.use(async d => (await d.query("SELECT name FROM doc")).rows), [{ name: "Old" }]);
 	} finally {
 		await db.close();
+		await Deno.remove(app, { recursive: true });
 	}
 });
 
@@ -350,21 +364,12 @@ Deno.test("membership supplies independent facts when both SQL and the screen om
 	const app = await Deno.makeTempDir();
 	const db = await ForkableDatabase.create();
 	try {
-		await Deno.mkdir(app + "/tests");
-		const path = app + "/tests/folders";
-		const source = "fixture";
-		const cases = [{ name: "folders", input: [1], expected: [1, 0] }];
-		const sha256 = createHash("sha256").update(source).update(JSON.stringify(cases)).digest("hex");
-		await Deno.writeTextFile(path + ".mzn", source);
-		await Deno.writeTextFile(path + ".json", JSON.stringify({ sha256, cases }));
+		const path = await fixtureModel(app, "folders", [1, 0]);
 		await db.use(d => d.exec(`
 			CREATE ROLE app_user;
 			CREATE SCHEMA machine_test;
 			CREATE SCHEMA mecha;
 			CREATE VIEW machine_test.screen_readers AS SELECT 'a' AS id;
-			CREATE VIEW machine_test.screen_create_lists AS
-				SELECT 'home' AS screen, 'folder' AS table_name, 'name' AS label, 'strong' AS selector,
-				       'folders' AS oracle, ARRAY['current','others'] AS regions;
 			CREATE FUNCTION mecha.reach_where(text,text) RETURNS text LANGUAGE sql AS $$ SELECT 'true' $$;
 			CREATE FUNCTION app_pre_request() RETURNS void LANGUAGE sql AS $$ SELECT 1 $$;
 			CREATE TABLE folder(id text PRIMARY KEY, name text);
@@ -375,26 +380,24 @@ Deno.test("membership supplies independent facts when both SQL and the screen om
 		`));
 		const entities = { Folder: { table: "folder", fields: [{ name: "id", pk: true }] } };
 		const check = (swap = false) => screenLists(db, entities, ["folder"], async (_, selectors, rows) => {
-			assertEquals(selectors, ["strong", "current", "others"]);
+			assertEquals(selectors, ["current, others", "current", "others"]);
 			const all: [string, string][] = rows.folder.map(row => [String(row.id), String(row.name)]);
 			return swap ? [all, [], all] : [all, all, []];
-		}, app);
+		}, app, undefined, { list: { folders: { screen: "home", entity: "Folder", label: "name", regions: ["current", "others"] } } });
 		await assertRejects(() => check(), Error, "expected [1,0] rendered [0,0]");
 		await db.use(d => d.exec("CREATE POLICY read_all ON folder FOR SELECT TO app_user USING (true)"));
 		await assertRejects(() => check(true), Error, "expected [1,0] rendered [0,1]");
 		const lists = await check();
 		assertEquals(lists?.evidence, [{ name: "folders", before: 1, after: 0, inputs: { "[1]": 1 } }]);
 		await db.use(d => d.exec(`
-			CREATE VIEW machine_test.screen_snapshots AS SELECT screen, table_name, oracle, regions, 'a' AS reader
-			FROM machine_test.screen_create_lists;
-			ALTER VIEW machine_test.screen_create_lists RENAME TO folders_list;
 			DROP VIEW machine_test.screen_readers;
 			DROP FUNCTION mecha.reach_where(text,text);
 		`));
 		const snapshot = () => screenLists(db, { Folder: { ...entities.Folder, durability: "server" } }, ["folder", "unrelated"], async (_, selectors, rows) => {
 			assertEquals(selectors, ["current", "others"]);
 			return [rows.folder.map(r => [String(r.id), String(r.name)] as [string, string]), []];
-		}, app, (_screen, table) => Promise.resolve({ reads: [table], regions: ["current", "others"] }));
+		}, app, (_screen, table) => Promise.resolve({ reads: [table], regions: ["current", "others"] }),
+		{ snapshot: { folders: { screen: "home", entity: "Folder", regions: ["current", "others"], reader: "a" } } });
 		const initial = await snapshot();
 		assertEquals(initial?.evidence, lists?.evidence);
 		assertEquals(initial?.required.size, 0);

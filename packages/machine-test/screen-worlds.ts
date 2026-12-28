@@ -32,8 +32,10 @@ async function attempt(tx: Connection, create: Create, reader: string): Promise<
 	return { reader, before, inserted: result.rows.length > 0, after: await read(), live: await read(predicate) };
 }
 
-type List = { screen: string; table_name: string; selector: string; label: string; oracle?: string; regions?: string[] };
-type Snapshot = { screen: string; table_name: string; oracle: string; regions?: (string | null)[]; reader: string };
+type ScreenBindings = {
+	snapshot?: Record<string, { screen: string; entity: string; reader: string; regions: (string | null)[] }>;
+	list?: Record<string, { screen: string; entity: string; label: string; regions: string[] }>;
+};
 type Bind = (screen: string, table: string, regions?: (string | null)[]) => Promise<{ reads: string[]; regions: string[] }>;
 type Render = (screen: string, selectors: string[], tables: Record<string, Row[]>) => Promise<[string, string][][]>;
 
@@ -51,27 +53,21 @@ async function project(tx: Connection, tables: string[], reader: string, entitie
 // A list contract covers all rows readable by the subject, even if a broken
 // live filter or a missing join leaves both the projection and the DOM empty.
 export async function screenLists(
-	db: TestDatabase, entities: Record<string, RowEntity>, tables: string[], render: Render, app?: string, bind?: Bind,
+	db: TestDatabase, entities: Record<string, RowEntity>, tables: string[], render: Render, app: string, bind?: Bind, bindings: ScreenBindings = {},
 ) {
 	function primaryKey(table: string) {
 		const keys = Object.values(entities).find(e => e.table === table)?.fields.filter(f => f.pk);
 		if (keys?.length !== 1) throw Error("screen list requires a single key on " + table);
 		return keys[0].name;
 	}
-	const snapshots = await db.use(async d => {
-		const exists = await d.query<{ present: boolean }>("SELECT to_regclass('machine_test.screen_snapshots') IS NOT NULL AS present");
-		if (!exists.rows[0].present) return [];
-		const { rows } = await d.query<Snapshot>("SELECT * FROM machine_test.screen_snapshots ORDER BY screen, oracle, reader");
-		if (!rows.length) throw Error("screen snapshots require readers");
-		return rows;
-	});
 	const evidence = [];
-	for (const snapshot of snapshots) {
-		const { screen, reader, table_name: table } = snapshot;
-		if (!app || !bind || !reader || !snapshot.oracle) throw Error("Incomplete screen snapshot on " + screen);
+	for (const [oracleName, snapshot] of Object.entries(bindings.snapshot ?? {})) {
+		const { screen, reader } = snapshot;
+		const table = entities[snapshot.entity].table;
+		if (!bind || !reader) throw Error("Incomplete screen snapshot on " + screen);
 		const { reads, regions } = await bind(screen, table, snapshot.regions);
 		if (!reads.includes(table) || reads.some(t => !tables.includes(t))) throw Error("Invalid screen reads on " + screen);
-		const oracle = await listOracle(app, snapshot.oracle, regions);
+		const oracle = await listOracle(app, oracleName, regions);
 		const { facts, rows } = await db.use(d => d.transaction(async tx => {
 			const facts = await oracle.observe(tx, table, primaryKey(table), reader);
 			if (!facts.length) throw Error("No rows for screen snapshot on " + table);
@@ -80,36 +76,29 @@ export async function screenLists(
 		oracle.check(`${screen} snapshot of ${table} for ${reader}`, facts, await render(screen, regions, rows), false);
 		evidence.push(oracle.evidence);
 	}
-	const lists = await db.use(async d => {
-		const exists = await d.query<{ present: boolean }>("SELECT to_regclass('machine_test.screen_create_lists') IS NOT NULL AS present");
-		if (!exists.rows[0].present) return [];
-		return (await d.query<List>("SELECT * FROM machine_test.screen_create_lists")).rows;
-	});
-	if (!lists.length && !snapshots.length) return;
-	const oracles = new Map<List, Awaited<ReturnType<typeof listOracle>>>();
-	for (const list of lists) {
-		if (list.oracle == null && list.regions == null) continue;
-		if (!app || !list.oracle || !list.regions) throw Error("Incomplete list oracle on " + list.screen);
-		oracles.set(list, await listOracle(app, list.oracle, list.regions));
-	}
+	const lists = await Promise.all(Object.entries(bindings.list ?? {}).map(async ([name, binding]) => ({
+		...binding, table: entities[binding.entity].table, name, oracle: await listOracle(app, name, binding.regions),
+	})));
+	evidence.push(...lists.map(list => list.oracle.evidence));
+	if (!evidence.length) return;
 	const before = new Map<string, string[]>();
 	const check = async (world: TestDatabase, reader: string, create?: Create, creator?: string) => {
 		for (const list of lists) {
-			if (create && list.table_name !== create.table) continue;
-			const key = primaryKey(list.table_name);
-			const oracle = oracles.get(list);
+			if (create && list.table !== create.table) continue;
+			const key = primaryKey(list.table);
+			const { oracle } = list;
 			const { rows, expected, facts } = await world.use(d => d.transaction(async tx => {
-				const facts = await oracle?.observe(tx, list.table_name, key, reader);
+				const facts = await oracle.observe(tx, list.table, key, reader);
 				await asReader(tx, reader);
-				const result = await tx.query<Row>(`SELECT ${identifier(key)}, ${identifier(list.label)} FROM public.${identifier(list.table_name)}`);
+				const result = await tx.query<Row>(`SELECT ${identifier(key)}, ${identifier(list.label)} FROM public.${identifier(list.table)}`);
 				const expected = result.rows.map(r => JSON.stringify([String(r[key]), String(r[list.label])])).sort();
 				return { rows: await project(tx, tables, reader, entities), expected, facts };
 			}));
-			const [entries, ...regions] = await render(list.screen, [list.selector, ...(list.regions ?? [])], rows);
+			const [entries, ...regions] = await render(list.screen, [list.regions.join(", "), ...list.regions], rows);
 			const actual = entries.map(pair => JSON.stringify(pair)).sort();
-			const site = `${list.screen} list of ${list.table_name} for ${reader}`;
-			if (oracle && facts) oracle.check(site, facts, regions, !!create);
-			const binding = JSON.stringify([reader, list]);
+			const site = `${list.screen} list of ${list.table} for ${reader}`;
+			oracle.check(site, facts, regions, !!create);
+			const binding = JSON.stringify([reader, list.name]);
 			if (!create) before.set(binding, expected);
 			else if (reader === creator) {
 				const previous = before.get(binding);
@@ -128,7 +117,7 @@ export async function screenLists(
 		if (!readers.rows.length) throw Error("screen lists require readers");
 		for (const reader of readers.rows) await check(db, reader.id);
 	}
-	return { check, evidence: evidence.concat([...oracles.values()].map(o => o.evidence)), required: new Set(lists.map(l => l.table_name)) };
+	return { check, evidence, required: new Set(lists.map(l => l.table)) };
 }
 
 export async function screenWorlds(

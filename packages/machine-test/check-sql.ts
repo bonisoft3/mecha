@@ -1,3 +1,5 @@
+import { type ScenarioEvidence, scenarioOracles } from "./scenario-oracle.ts";
+import { type InsertEvidence, insertOracles } from "./insert-oracle.ts";
 import { seedRows } from "./row-fixture.ts";
 import type { OracleEvidence } from "./screen-oracle.ts";
 import { checkVisibility, type Collection, type Visibility } from "./visibility.ts";
@@ -36,6 +38,8 @@ export type ReducerAppReport = {
 };
 
 export type SqlAppReport = {
+	scenarioOracles?: ScenarioEvidence[];
+	insertOracles?: InsertEvidence[];
 	screenKeys?: KeyHistory[];
 	screenOracles?: OracleEvidence[];
 	visibility?: Visibility[];
@@ -302,6 +306,14 @@ export async function checkSqlApp(
 			}
 		}
 		if (fixture !== undefined) await seedFixture(db, fixture);
+		const inserts = await insertOracles(db, app, inputs.entities, inputs.oracles?.insert);
+		if (options.replay?.insertOracles && !canonicalEqual(options.replay.insertOracles, inserts)) {
+			throw Error("insert oracle observations differ");
+		}
+		const scenarios = await scenarioOracles(db, app, inputs.oracles?.scenario);
+		if (options.replay?.scenarioOracles && !canonicalEqual(options.replay.scenarioOracles, scenarios)) {
+			throw Error("scenario oracle observations differ");
+		}
 		const collection: Collection = async (table, rows) => {
 			const { productionStore } = await import(pathToFileURL(resolve(omnishell, "test/production-store.ts")).href);
 			const store = await productionStore({ carriers: shell.carriers, keys: shell.keys, types: shell.types }, { [table]: rows });
@@ -314,11 +326,11 @@ export async function checkSqlApp(
 		const visibility = await checkVisibility(db, inputs.entities, shell.tables, collection);
 		const screenHost = () => import(pathToFileURL(resolve(omnishell, "check-machines.ts")).href);
 		const appUrl = pathToFileURL(resolve(app) + "/");
-		const checkLists = fixture ? await screenLists(db, inputs.entities, shell.tables, async (screen, selectors, tables) => {
+		const checkLists = await screenLists(db, inputs.entities, shell.tables, async (screen, selectors, tables) => {
 			return await (await screenHost()).renderLists(appUrl, screen, selectors, tables, true);
 		}, app, async (screen, table, regions) => {
 			return await (await screenHost()).snapshotBindings(appUrl, screen, table, regions);
-		}) : undefined;
+		}, inputs.oracles);
 		const screenKeys = (full || checkLists) && fixture ? await screenWorlds(db, inputs.entities, shell.tables, async world => {
 			const { checkApp, fails } = await screenHost();
 			const result = await checkApp(appUrl, world);
@@ -501,6 +513,8 @@ export async function checkSqlApp(
 		)) verifySqlReplayCorpus(corpus, [...reports, ...rowReports]);
 		return {
 			version: options.replay?.version ?? 2,
+			...(scenarios.length ? { scenarioOracles: scenarios } : {}),
+			...(inserts.length ? { insertOracles: inserts } : {}),
 			...(visibility.length ? { visibility } : {}),
 			...(screenKeys.length ? { screenKeys } : {}),
 			...(checkLists?.evidence.length ? { screenOracles: checkLists.evidence } : {}),
@@ -642,6 +656,12 @@ export async function runCheckSqlCli(args: string[]): Promise<void> {
 		for (const { table, refused } of report.visibility) {
 			if (refused) console.error(`${report.host}: visibility not fully exercised on ${table}, the app refused a generated ${refused.join("; ")}`);
 		}
+	}
+	for (const oracle of report.scenarioOracles ?? []) {
+		console.error(report.host + ": " + oracle.name + " checked " + Object.keys(oracle.observations).length + " scenarios");
+	}
+	for (const oracle of report.insertOracles ?? []) {
+		console.error(report.host + ": " + oracle.name + " checked " + Object.keys(oracle.inserted).length + " insert pairs");
 	}
 	for (const oracle of report.screenOracles ?? []) {
 		console.error(`${report.host}: ${oracle.name} checked ${oracle.before} initial and ${oracle.after} post-create rows`);

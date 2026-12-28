@@ -33,6 +33,7 @@ import (
 )
 
 _electricPatch: _ @embed(file="services/electric/patch.exs", type=text)
+_electricOpenFiles: _ @embed(file="services/electric/open-files.sh", type=text)
 _tenancySql:    _ @embed(file="services/database/rls/rls.sql", type=text)
 
 // The tenancy floor's text, written to be restated: a caller whose database
@@ -1597,9 +1598,11 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						from:    name: "docker.io/electricsql/electric:1.8.1@sha256:efb6fa43859d67cb8c73439e0c8bc0f7a3daa467500fb06f2a924bcb2070c139"
 						workdir: "/app"
 						// Initialization must retain requests already waiting for the snapshot.
-						preamble: ["COPY <<'ELIXIR' /tmp/electric-patch.exs\n\(_electricPatch)\nELIXIR"]
+						preamble: ["COPY <<'ELIXIR' /tmp/electric-patch.exs\n\(_electricPatch)\nELIXIR", "COPY <<'SH' /tmp/open-files.sh\n\(_electricOpenFiles)\nSH"]
 						epilogue: [
 							"RUN DATABASE_URL=postgresql://compile:compile@localhost/compile ELECTRIC_SECRET=compile-only /app/bin/entrypoint eval 'Code.eval_file(\"/tmp/electric-patch.exs\")' && rm /tmp/electric-patch.exs",
+							// The release reads env.sh at every start, wherever its /app is copied.
+							"RUN cat /tmp/open-files.sh >> /app/releases/1.8.1/env.sh && rm /tmp/open-files.sh",
 							"RUN mkdir -p /app/tmp /app/persistent && chown -R 65534:65534 /app",
 						]
 						user: bayt.#users.nobody

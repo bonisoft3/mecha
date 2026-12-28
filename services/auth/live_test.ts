@@ -27,10 +27,10 @@ function electric() {
 const admits = () => Promise.resolve(new Response("{}", { status: 200 }));
 const ask = (polls: unknown) =>
   new Request("http://auth:9999/auth/shape/live", { method: "POST", body: JSON.stringify({ polls }) });
-const settle = () => new Promise((resolve) => setTimeout(resolve, 5));
+const settle = () => new Promise<void>((resolve) => setTimeout(resolve, 5));
 const answersOf = async (res: Response) => (await res.json()).answers as LiveAnswer[];
 
-Deno.test("answers the polls that have data and closes the rest against Electric", async () => {
+Deno.test("answers the polls that have data and keeps the rest open at Electric", async () => {
   const e = electric();
   const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 20 });
   const pending = live(ask([
@@ -50,7 +50,7 @@ Deno.test("answers the polls that have data and closes the rest against Electric
   const answers = await answersOf(await pending);
   assertEquals(answers.map((a) => [a.id, a.status, a.body, a.headers["electric-offset"]]), [["1", 200, "[1]", "0_1"], ["3", 200, "[3]", "0_7"]]);
   assertEquals(answers[0].headers["x-internal"], undefined);
-  assertEquals(e.aborted, ["item"]);
+  assertEquals(e.aborted, []);
 });
 
 Deno.test("a poll the gate refuses is answered as refused and never reaches Electric", async () => {
@@ -93,20 +93,164 @@ Deno.test("an upstream failure keeps its status and loses its text", async () =>
   assertEquals([answer.status, answer.headers["retry-after"], answer.body], [503, "2", `{"error":"sync unavailable"}`]);
 });
 
-Deno.test("a page that stops listening closes every poll", async () => {
-  const e = electric();
-  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher });
+const NOTE = { query: "table=note&where=a&offset=0_0&handle=h&live=true", authorization: "Bearer n" };
+const ITEM = { query: "table=item&where=b&offset=0_0&handle=h&live=true", authorization: "Bearer i" };
+/** A request the page may leave. */
+const leaving = (polls: unknown) => {
   const gone = new AbortController();
-  const req = new Request("http://auth:9999/auth/shape/live", {
-    method: "POST",
-    signal: gone.signal,
-    body: JSON.stringify({ polls: [{ id: "1", query: "table=note&where=a&offset=0_0&handle=h&live=true", authorization: "" }] }),
-  });
-  const pending = live(req);
+  return { req: new Request(ask(polls), { signal: gone.signal }), leave: () => gone.abort() };
+};
+
+// Regression: every answer, and every shape that joined, opened all of the
+// page's polls again, and Electric kept each one left for the rest of its
+// 20 s: 120 shapes with one change a second held some 2,100 connections.
+Deno.test("the page's next request finds the polls the last one left", async () => {
+  const e = electric();
+  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 0 });
+  const first = live(ask([{ id: "1", ...NOTE }, { id: "2", ...ITEM }]));
   await settle();
-  gone.abort();
-  assertEquals(await answersOf(await pending), []);
-  assertEquals(e.aborted, ["note"]);
+  e.open.get("note")!.answer(new Response("[1]"));
+  assertEquals((await answersOf(await first)).map((a) => a.id), ["1"]);
+  const second = leaving([{ id: "3", ...NOTE, query: NOTE.query.replace("0_0", "0_1") }, { id: "2", ...ITEM }]);
+  const replaced = live(second.req);
+  await settle();
+  second.leave();
+  assertEquals((await replaced).status, 499);
+  const third = live(ask([{ id: "2", ...ITEM }]));
+  await settle();
+  assertEquals([e.asked(), e.aborted], [3, []]);
+  e.open.get("item")!.answer(new Response("[2]"));
+  assertEquals((await answersOf(await third)).map((a) => [a.id, a.body]), [["2", "[2]"]]);
+});
+
+// A session revoked, or a grant withdrawn, while its poll was held.
+Deno.test("a poll the gate no longer admits is refused, though it is held and answered", async () => {
+  const e = electric();
+  let admitted = true;
+  let judged = 0;
+  const verify = () => (judged++, Promise.resolve(new Response("{}", { status: admitted ? 200 : 401 })));
+  const live = liveHandler({ verify, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 20 });
+  const first = leaving([{ id: "1", ...NOTE }]);
+  const left = live(first.req);
+  await settle();
+  first.leave();
+  await left;
+  admitted = false;
+  const second = live(ask([{ id: "2", ...NOTE }]));
+  await settle();
+  e.open.get("note")!.answer(new Response("[1]"));
+  assertEquals((await answersOf(await second)).map((a) => [a.status, a.refused, a.body]), [[401, true, "{}"]]);
+  assertEquals([judged, e.asked()], [2, 1]);
+});
+
+// Regression: a whole and an app_shape_key shape state no reader in their
+// predicate, so Electric went on answering a poll opened before the grant was
+// withdrawn, and a row written after reached a reader the gate refuses.
+Deno.test("an answer is judged once it is here, in the request that held it throughout", async () => {
+  const e = electric();
+  const withdrawn = new Set<string>();
+  // The other shape's answer comes while the first is judged.
+  let judging = () => Promise.resolve();
+  const verify = async (_method: string, uri: string) => {
+    await judging();
+    return ([...withdrawn].some((t) => uri.includes(t)) ? new Response(`{"error":"whole not admitted"}`, { status: 403 }) : new Response("{}"));
+  };
+  const live = liveHandler({ verify, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 0, answerBytes: 12 });
+  const pending = live(ask([{ id: "1", ...NOTE }, { id: "2", ...NOTE }, { id: "3", ...ITEM }]));
+  await settle();
+  withdrawn.add("table=note").add("table=item");
+  judging = () => {
+    e.open.get("item")!.answer(new Response("[2]"));
+    return settle();
+  };
+  e.open.get("note")!.answer(new Response("[1,2,3]"));
+  const refused = { status: 403, headers: { "content-type": "application/json" }, body: `{"error":"whole not admitted"}`, refused: true as const };
+  assertEquals(await answersOf(await pending), [{ id: "1", ...refused }, { id: "2", ...refused }]);
+});
+
+Deno.test("an answer is judged once it is here, for a poll an earlier request opened", async () => {
+  const e = electric();
+  let admitted = true;
+  const verify = () => Promise.resolve(new Response("{}", { status: admitted ? 200 : 403 }));
+  const live = liveHandler({ verify, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 0 });
+  const first = leaving([{ id: "1", ...NOTE }]);
+  const left = live(first.req);
+  await settle();
+  first.leave();
+  await left;
+  const second = live(ask([{ id: "2", ...NOTE }]));
+  await settle();
+  admitted = false;
+  e.open.get("note")!.answer(new Response("[1]"));
+  assertEquals((await answersOf(await second)).map((a) => [a.status, a.refused, a.body]), [[403, true, "{}"]]);
+  assertEquals(e.asked(), 1);
+});
+
+// The host tier's stand-in for Electric answers by the token's subject, so
+// one query under two tokens is two polls.
+Deno.test("a held poll's answer reaches no other token", async () => {
+  const asked: string[] = [];
+  const answer: (() => void)[] = [];
+  const fetcher = ((_url: string, init: RequestInit) => {
+    const token = new Headers(init.headers).get("authorization")!;
+    asked.push(token);
+    return new Promise<Response>((resolve) => answer.push(() => resolve(new Response(`rows of ${token}`))));
+  }) as unknown as typeof fetch;
+  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher, lingerMs: 0 });
+  const first = leaving([{ id: "1", ...NOTE, authorization: "Bearer ana" }]);
+  const left = live(first.req);
+  await settle();
+  first.leave();
+  await left;
+  const second = live(ask([{ id: "1", ...NOTE, authorization: "Bearer bo" }]));
+  await settle();
+  for (const go of answer) go();
+  assertEquals((await answersOf(await second)).map((a) => a.body), ["rows of Bearer bo"]);
+  assertEquals(asked, ["Bearer ana", "Bearer bo"]);
+});
+
+Deno.test("two requests waiting on one poll are both answered", async () => {
+  const e = electric();
+  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 0 });
+  const [first, second] = [live(ask([{ id: "1", ...NOTE }])), live(ask([{ id: "2", ...NOTE }]))];
+  await settle();
+  assertEquals(e.asked(), 1);
+  e.open.get("note")!.answer(new Response("[1]"));
+  assertEquals([await answersOf(await first), await answersOf(await second)].flat().map((a) => [a.id, a.body]), [["1", "[1]"], ["2", "[1]"]]);
+});
+
+// The page still states the offset the lost answer was for.
+Deno.test("an answer a request left before it was told is asked of Electric again", async () => {
+  const e = electric();
+  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher: e.fetcher, lingerMs: 1000 });
+  const first = leaving([{ id: "1", ...NOTE }, { id: "2", ...ITEM }]);
+  const left = live(first.req);
+  await settle();
+  e.open.get("note")!.answer(new Response("[1]"));
+  await settle();
+  first.leave();
+  assertEquals((await left).status, 499);
+  const second = live(ask([{ id: "1", ...NOTE }]));
+  await settle();
+  assertEquals(e.asked(), 3);
+  e.open.get("note")!.answer(new Response("[1,2]"));
+  assertEquals((await answersOf(await second)).map((a) => a.body), ["[1,2]"]);
+});
+
+Deno.test("every request waiting on a poll that fails hears it, and the next asks again", async () => {
+  let down = true;
+  let fail!: () => void;
+  const fetcher = (() => down
+    ? new Promise<Response>((_, reject) => { fail = () => reject(new TypeError("reset")); })
+    : Promise.resolve(new Response("[1]"))) as unknown as typeof fetch;
+  const live = liveHandler({ verify: admits, electricUrl: "http://electric:3000", secret: "s3", fetcher, lingerMs: 0 });
+  const both = [live(ask([{ id: "1", ...NOTE }])), live(ask([{ id: "1", ...NOTE }]))];
+  const heard = Promise.all(both.map((res) => assertRejects(() => res, Error, "Electric could not be reached")));
+  await settle();
+  fail();
+  await heard;
+  down = false;
+  assertEquals((await answersOf(await live(ask([{ id: "1", ...NOTE }])))).map((a) => a.body), ["[1]"]);
 });
 
 Deno.test("refuses a batch that is no list of polls, or repeats an id", async () => {

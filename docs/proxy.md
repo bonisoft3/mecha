@@ -148,15 +148,47 @@ the auth service holds them against Electric and answers with those that have
 data ([`live.ts`](../services/auth/live.ts)). Each poll passes the same gate
 `forward_auth` asks, so a batch reaches nothing its polls could not reach
 alone, and auth adds the secret Caddy adds. Snapshots, catch-up and subsets
-keep the Electric route. A poll that joins replaces the request, which
-re-opens every poll against Electric: cheap for a quiet screen, and a cost per
-change on a busy one that holding the polls across requests would remove. A
-request carries at most 1024 polls, and a page waiting on more sends several;
+keep the Electric route.
+
+Each answer ends its request, and so does a shape that joins, but not the polls
+([`held.ts`](../services/auth/held.ts)): Electric keeps a poll's connection for
+its whole 20 s though the asker has gone
+([its open files](../services/electric/README.md#open-files)), so a poll belongs
+to the service, and the page's next request, stating the same query and token,
+joins it. 120 shapes hold about 130 connections at one change a second and at
+five. Opened again by every request they held some 2,200 at one.
+
+- A poll no request waits on is closed after 5 s. One opened 15 s ago is not
+  joined but opened anew: polls end 20 s after they opened, each at its own
+  time, and each end would be a request of an idle page.
+- An answer that finds no request is dropped, not kept. The page still states
+  the offset it answers, and Electric answers that again at once, with what
+  followed. Nothing is lost or told twice, and nothing is held for a page that
+  may be gone.
+- The gate judges every poll of every request before it is held, and each one
+  answered again once the answer is here. A `whole` or an `app_shape_key` shape
+  names no reader in its predicate, so when a grant is withdrawn Electric goes
+  on answering a poll already open, and only the gate says no. A poll sent
+  alone through `/v1/shape` is judged once, before it waits: a row written in
+  the 20 s after a withdrawal still reaches it.
+- An instance of the service holds its own polls. A request that lands on
+  another opens them there, and those it left are closed after their 5 s.
+
+What a request still costs is its judging: 120 polls take the gate about 10 ms,
+most of them a question of Postgres each, for every answer the page receives. So
+the shapes of a page still opening wait for each other: 100 ms after the last,
+half a second at most. 120 shapes 10 ms apart are five requests and 277 polls
+judged, where one request each was 7,260. A shape opened on a quiet page, and
+the next poll of one just answered, go out within 5 ms. What waits is only the
+live poll: the shape's rows are already shown, and a change to them made
+meanwhile arrives with it.
+
+A request carries at most 1024 polls, and a page waiting on more sends several;
 one that is full takes no poll, so it stays in flight while the others are
 replaced.
 A poll the gate refuses is asked again alone, where a session is renewed; an
 Electric that cannot be reached, or refuses the secret auth holds, fails the
-request. The page's and the edge's clusters do not serve the route yet.
+request.
 
 So the cluster publishes one port, `meta.door`, serving h2 over TLS on 8443.
 It binds the host at `${CADDY_TLS_HOST_PORT:-<n>}`, where `<n>` is the app's

@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest"
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest"
 import { createMechaClient } from "../test/client.js"
 import { fakeElectric } from "./fake-electric.js"
 import { liveMux } from "./live-mux.js"
@@ -50,8 +50,7 @@ describe("liveMux", () => {
     expect(await (await b).text()).toBe("[2]")
   })
 
-  // The gate holds a request's polls against Electric until the request
-  // goes, so a poll that joined is a request replaced, not one added.
+  // A request added would hold another of the connections the tabs share.
   it("replaces the request in flight when a poll joins, and leaves it be when one leaves", async () => {
     const g = gate()
     const mux = liveMux("/auth/shape/live", g.fetcher)
@@ -180,6 +179,131 @@ describe("liveMux", () => {
     await gathered()
     g.sent[0].answer([{ id: g.sent[0].ids[0], status: 204, headers: { "electric-offset": "0_1" }, body: "" }])
     expect((await a).status).toBe(204)
+  })
+
+  // Regression: every shape that began to listen sent the page's whole request
+  // again, so one load of 120 had the gate judge 7,260 polls.
+  describe("while a page opens its shapes", () => {
+    beforeEach(() => {
+      vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout", "performance"] })
+    })
+    afterEach(() => {
+      vi.useRealTimers()
+    })
+    const pass = (ms: number) => vi.advanceTimersByTimeAsync(ms)
+    const sizes = (g: ReturnType<typeof gate>) => g.sent.map((s) => s.ids.length)
+    const reply = (s: Sent, table: string) =>
+      s.answer([{ id: s.polls.find((p) => p.query.startsWith(`table=${table}&`))!.id, status: 200, headers: {}, body: "[]" }])
+
+    it.each([
+      { shapes: 40, gap: 0, requests: 1, polls: 40 },
+      { shapes: 40, gap: 10, requests: 3, polls: 43 },
+      { shapes: 120, gap: 10, requests: 5, polls: 277 },
+      { shapes: 120, gap: 50, requests: 14, polls: 805 },
+    ])("sends few requests for $shapes shapes $gap ms apart", async ({ shapes, gap, requests, polls }) => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      let settled = 0
+      for (let i = 0; i < shapes; i++) {
+        mux(poll(`t${i}`)).finally(() => settled++).catch(() => {})
+        await pass(gap)
+      }
+      await pass(1000)
+      expect(g.sent.at(-1)!.ids).toHaveLength(shapes)
+      expect(g.sent.filter((s) => !s.aborted)).toHaveLength(1)
+      expect({ requests: g.sent.length, polls: sizes(g).reduce((a, b) => a + b) }).toEqual({ requests, polls })
+      // A request replaced is neither a poll's failure nor its answer.
+      expect(settled).toBe(0)
+    })
+
+    it("holds no shape back more than half a second, though others keep coming", async () => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      const waiting = new Map<string, number>()
+      for (let i = 0; i < 300; i++) {
+        waiting.set(String(i + 1), performance.now())
+        mux(poll(`t${i}`)).catch(() => {})
+        await pass(20)
+        for (const id of g.sent.at(-1)!.ids) waiting.delete(id)
+        for (const asked of waiting.values()) expect(performance.now() - asked).toBeLessThanOrEqual(500)
+      }
+      expect(g.sent.length).toBeLessThan(15)
+    })
+
+    it("sends a shape opened on a quiet page at once", async () => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      for (const n of [1, 2, 3]) {
+        mux(poll(`t${n}`)).catch(() => {})
+        await pass(5)
+        expect(g.sent.at(-1)!.ids).toHaveLength(n)
+        await pass(1000)
+      }
+    })
+
+    it("sends an answered shape's next poll at once, late or among shapes still opening", async () => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      const a = mux(poll("a"))
+      for (const table of ["b", "c", "d"]) mux(poll(table)).catch(() => {})
+      await pass(5)
+      reply(g.sent[0], "a")
+      await a
+      mux(`${poll("a").replace("0_0", "5_0")}&handle=h&cursor=1`).catch(() => {})
+      await pass(5)
+      expect(sizes(g)).toEqual([4, 4])
+      // A stream that took its time finds the others already sent.
+      reply(g.sent[1], "b")
+      await pass(50)
+      expect(sizes(g)).toEqual([4, 4, 3])
+      for (const table of ["e", "f"]) {
+        mux(poll(table)).catch(() => {})
+        await pass(10)
+      }
+      expect(sizes(g)).toEqual([4, 4, 3, 4])
+      mux(`${poll("b").replace("0_0", "6_0")}&handle=h&cursor=2`).catch(() => {})
+      await pass(5)
+      expect(sizes(g)).toEqual([4, 4, 3, 4, 6])
+    })
+
+    // Regression: a shape answered and never polled again was remembered for
+    // the page's life, its query with it.
+    it("takes a shape answered long ago for a newcomer", async () => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      const a = mux(poll("a"))
+      mux(poll("b")).catch(() => {})
+      await pass(5)
+      reply(g.sent[0], "a")
+      await a
+      await pass(2000)
+      expect(vi.getTimerCount()).toBe(0)
+      mux(poll("c")).catch(() => {})
+      await pass(10)
+      mux(poll("a")).catch(() => {})
+      await pass(10)
+      expect(sizes(g)).toEqual([2, 1, 2])
+      await pass(100)
+      expect(sizes(g)).toEqual([2, 1, 2, 3])
+    })
+
+    // The streams of a request that failed come back one by one, each at its
+    // own backoff, while the server is least able to take them.
+    it("gathers the retries of a request that failed", async () => {
+      const g = gate()
+      const mux = liveMux("/auth/shape/live", g.fetcher)
+      const ask = (i: number) => mux(poll(`t${i}`)).catch(() => {})
+      for (let i = 0; i < 40; i++) ask(i)
+      await pass(5)
+      g.sent[0].answer(g.sent[0].ids.map((id) => ({ id, status: 503, headers: {}, body: "" })))
+      await pass(100)
+      for (let i = 0; i < 40; i++) {
+        ask(i)
+        await pass(10)
+      }
+      await pass(1000)
+      expect(sizes(g)).toEqual([40, 1, 2, 40])
+    })
   })
 })
 

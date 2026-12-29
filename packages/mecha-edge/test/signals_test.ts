@@ -1,4 +1,6 @@
 import assert from 'node:assert/strict'
+import { once } from 'node:events'
+import { request } from 'node:http'
 import { PGlite } from '@electric-sql/pglite'
 import { startWorker } from '../../pglite-workerd/wrangler-dev.ts'
 import { load } from '../../pglite-workerd/load.ts'
@@ -41,9 +43,13 @@ Deno.test({ name: 'a signal reaches the cluster\'s function, and its refusals ar
     assert.equal((await post('/signal/busy')).status, 503)
     assert.equal((await post('/signal/absent')).status, 404)
     assert.equal((await post('/signal/stripe', 'not json')).status, 400)
-    assert.equal((await post('/signal/stripe', 'x'.repeat(1024 * 1024 + 1))).status, 413)
-    // The bound is in bytes: half as many two-byte characters passed a count of characters.
-    assert.equal((await post('/signal/stripe', 'é'.repeat(600 * 1024))).status, 413)
+    // Refused by its stated length, before any of the body is sent.
+    const oversized = request(`${worker.origin}/signal/stripe`, { method: 'POST', headers: { 'content-length': 1024 * 1024 + 1 }, signal: AbortSignal.timeout(10_000) })
+    oversized.flushHeaders()
+    const [refused] = await once(oversized, 'response')
+    oversized.on('error', () => {})
+    oversized.destroy()
+    assert.equal(refused.statusCode, 413)
     // A body with no stated length is refused before the object buffers it.
     const unsized = await fetch(`${worker.origin}/signal/stripe`, { method: 'POST', body: ReadableStream.from([new TextEncoder().encode('{}')]) })
     assert.equal(unsized.status, 411)

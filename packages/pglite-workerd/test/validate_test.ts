@@ -1,4 +1,4 @@
-// The package in a Durable Object under wrangler dev: a data directory loads and
+// The package in a Durable Object under Miniflare: a data directory loads and
 // verifies, PGlite boots over it with no runtime wasm compilation, PL/pgSQL
 // triggers and DO blocks run, the snowball dictionaries load, an ICU collation
 // over the root locale ignores accents and case, a schema applies inside the

@@ -183,7 +183,7 @@ Free runtime quotas or its per-object size limit.
 
 `just test` runs codec corruption checks and
 [`test/validate_test.ts`](test/validate_test.ts) against
-[`test/worker.ts`](test/worker.ts) under `wrangler dev` at the `mise.toml` pin
+[`test/worker.ts`](test/worker.ts) under Miniflare at the `mise.toml` pin
 ([`wrangler-dev.ts`](wrangler-dev.ts), which mecha-edge's test runs too), for both
 raw 8 KiB and compressed 128 KiB storage: two
 directories seeded on disk and loaded, a second load that leaves the complete

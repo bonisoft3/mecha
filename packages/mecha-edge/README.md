@@ -328,7 +328,7 @@ Reads the object answered are answered again from the colo's Cache API, with
 ## Test
 
 `just test` runs [`test/cluster_test.ts`](test/cluster_test.ts) against
-[`test/worker.ts`](test/worker.ts) under the pinned `wrangler dev`, over a
+[`test/worker.ts`](test/worker.ts) under the pinned Miniflare, over a
 fixture ([`test/fixture.sql`](test/fixture.sql)) loaded as a release loads a
 data directory: the import's token, refusal without a session, two guests
 each reading only their own rows, a shape under its token's predicate, a
@@ -340,7 +340,7 @@ eviction, and a reset of live data (503 while the new directory loads). It needs
 the ticker's `node_modules`, where wrangler's bundler finds the cron reader. [`test/clock_test.ts`](test/clock_test.ts) runs the
 clock over real PGlite: deadlines, a cron schedule's occurrences and late
 span, watermarks, retries; [`test/clock-object_test.ts`](test/clock-object_test.ts)
-runs it in the object under `wrangler dev`: a failed deadline retrying while a
+runs it in the object under Miniflare: a failed deadline retrying while a
 healthy one fires without requests, the Cron Trigger (`/__scheduled`) and a
 publish's poke sweeping a cron schedule, and a frozen archive clearing its
 alarms. [`test/drains_test.ts`](test/drains_test.ts) runs

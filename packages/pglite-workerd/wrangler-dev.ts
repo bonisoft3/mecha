@@ -1,5 +1,7 @@
-// A Worker under `wrangler dev` (mise.toml's wrangler) on a free port and its
-// own state directory, for tests. restart() kills wrangler and its workerd and
+// A Worker in Miniflare on a free port and its own state directory, for tests.
+// Wrangler (mise.toml's) bundles it and reads its config. `wrangler dev` would
+// put a proxy in front, which reuses its own connections to workerd and answers
+// 500 "Network connection lost" when one closes. restart() kills Miniflare and its workerd and
 // starts them again on the same state: a fresh isolate and object, and an
 // eviction without a clean shutdown.
 import { wranglerTools } from './wrangler-tools.ts'
@@ -13,7 +15,14 @@ async function output(cmd: string, args: string[], env?: Record<string, string>)
   return new TextDecoder().decode(r.stdout).trim()
 }
 
-const { wrangler, env } = await wranglerTools()
+// After an answer that took workerd over five seconds to compute, it closes the
+// connection as idle, under whatever request a test sends on it next. So no
+// request here reuses one.
+const unpooled = { client: Deno.createHttpClient({ poolMaxIdlePerHost: 0 }) }
+const pooled = globalThis.fetch
+globalThis.fetch = (input, init) => pooled(input, { ...unpooled, ...init })
+
+const { node, wrangler, env } = await wranglerTools()
 // A Worker here bundles mecha's edge sources, whose clock reads cron through
 // the ticker's node_modules (services/ticker/deno.json) and whose auth routes
 // reach WebAuthn through auth's: wrangler's bundler resolves no npm: specifier,
@@ -35,10 +44,19 @@ export interface Worker {
   stop(): Promise<void>
 }
 
-/** Starts `wrangler dev --config <config>`, keeping state in `state` and its
+/** Starts the Worker `config` describes, and its companions, keeping state in `state` and its
  * output in `<state>.log{,.err}`. */
 export async function startWorker(config: URL, state: string, companions: URL[] = []): Promise<Worker> {
-  const dir = new URL('.', config).pathname
+  const bundled = async () => {
+    const workers: { config: string; bundle: string }[] = []
+    for (const [i, { pathname }] of [config, ...companions].entries()) {
+      const bundle = `${state}.bundle-${i}`
+      const built = await new Deno.Command(wrangler, { args: ['deploy', '--dry-run', '--config', pathname, '--outdir', bundle], env, cwd: new URL('.', config).pathname, stdout: 'piped', stderr: 'piped' }).output()
+      if (!built.success) throw new Error(`wrangler could not bundle ${pathname}:\n${new TextDecoder().decode(built.stdout)}${new TextDecoder().decode(built.stderr)}`)
+      workers.push({ config: pathname, bundle })
+    }
+    return workers
+  }
   const log = `${state}.log`
   let child: Deno.ChildProcess
   const terminate = async () => {
@@ -50,12 +68,14 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
     return tree
   }
   const start = async () => {
+    // On every start: a test edits the Worker or its config, then restarts it.
+    const workers = await bundled()
     const out = await Deno.open(log, { write: true, create: true, truncate: true })
     const err = await Deno.open(`${log}.err`, { write: true, create: true, truncate: true })
-    child = new Deno.Command(wrangler, {
-      args: ['dev', '--test-scheduled', '--config', config.pathname, ...companions.flatMap(c => ['--config', c.pathname]), '--ip', '127.0.0.1', '--port', '0', '--inspector-port', '0', '--persist-to', state],
+    child = new Deno.Command(node, {
+      args: [`${here}miniflare.mjs`, JSON.stringify({ wrangler, state, workers })],
       env,
-      cwd: dir,
+      cwd: here,
       stdout: 'piped',
       stderr: 'piped',
     }).spawn()
@@ -76,16 +96,13 @@ export async function startWorker(config: URL, state: string, companions: URL[] 
         seen += chunk
         const ready = /Ready on (http:\/\/127\.0\.0\.1:[1-9]\d*)[^\r\n]*\r?\n/.exec(seen)
         if (ready) return ready[1]
-        if (seen.includes('[ERROR]') || seen.includes('Build failed')) {
-          throw new Error(`wrangler dev build failed:\n${seen}`)
-        }
       }
     } catch (e) {
       await terminate()
-      throw new Error(`wrangler dev failed to become ready: ${e}\n${seen}${await logs()}`)
+      throw new Error(`Miniflare failed to become ready: ${e}\n${seen}${await logs()}`)
     }
     await terminate()
-    throw new Error(`wrangler dev exited before ready${await logs()}`)
+    throw new Error(`Miniflare exited before ready${await logs()}`)
   }
   const stop = async () => {
     const tree = await terminate()

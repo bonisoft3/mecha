@@ -47,7 +47,7 @@ Deno.test({ name: 'the Cron Trigger and a publish poke the object, which sweeps 
     await load(`${tmp}/pgdata`, (route, init) => fetch(at(`/import/${route}`), { ...init, headers: { authorization: 'Bearer test-import' } }), { log: () => {} })
     assert.equal((await fetch(at('/test/cron-start'))).status, 200)
     // wrangler's --test-scheduled: the Cron Trigger's scheduled() runs.
-    const triggered = await fetch(at('/__scheduled?cron=0+*+*+*+*'))
+    const triggered = await fetch(at('/cdn-cgi/local/scheduled?cron=0+*+*+*+*'))
     assert.equal(triggered.status, 200, await triggered.text())
     const before = Date.now()
     const state = await (await fetch(at('/test/clock-state'))).json() as { alarm: number | null; ticks: { schedule: string; caller: string }[] }

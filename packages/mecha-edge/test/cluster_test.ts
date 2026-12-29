@@ -1,4 +1,4 @@
-// The edge cluster in a Durable Object under wrangler dev, over a data
+// The edge cluster in a Durable Object under Miniflare, over a data
 // directory loaded as a release loads one: guests, row policy per request,
 // shapes from the start and held open, a write confirmed by its x-txid in the
 // shape stream, and the object resumed after an eviction and after

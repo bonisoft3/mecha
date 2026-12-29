@@ -44,9 +44,13 @@ async function until(what: string, ready: () => Promise<boolean>) {
 /** Past daprd's default 4Mi, as an answer's pictures are. */
 const BIG = 5 * 1024 * 1024;
 
+/** The amount whose call the sink answers only once its gate opens. */
+const HELD = 700;
+
 /** The sink: POSTs recorded by idempotency key; an amount of 402 is refused and
  * one of 500 is a sink that answers nothing useful; GET ?key= reconciles. */
 function sink() {
+  const held = { out: 0, gate: Promise.withResolvers<void>() };
   const posts: { key: string; body: unknown; authorization?: string }[] = [];
   const paths: string[] = [];
   const server = Deno.serve({ port: 0, hostname: "0.0.0.0", onListen() {} }, async (req) => {
@@ -73,11 +77,16 @@ function sink() {
     }
     const body = await req.json();
     posts.push({ key, body, ...(req.headers.has("authorization") ? { authorization: req.headers.get("authorization")! } : {}) });
+    if (body.amount === HELD) {
+      held.out++;
+      await held.gate.promise;
+      held.out--;
+    }
     if (body.amount === 402) return Response.json("card_declined", { status: 402 });
     if (body.amount === 500) return new Response("upstream down", { status: 500 });
     return Response.json({ id: `ch_${key}` });
   });
-  return { posts, paths, server, port: server.addr.port };
+  return { posts, paths, held, server, port: server.addr.port };
 }
 
 const HANDLER = `
@@ -766,6 +775,32 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
       assertEquals(await settled("dead", "d2"), { status: "settled", entered: 1, kind: "done", reconciled: false });
       assertEquals((await db!.query("SELECT outcome FROM airlock.external_effect_ledger WHERE key = 'ghost:g1'")).rows[0].outcome, null);
       await db!.query("DELETE FROM graphile_worker._private_jobs WHERE key = airlock.job_key('ghost:g1'); DELETE FROM airlock.external_effect_ledger WHERE key = 'ghost:g1'");
+    });
+
+    await t.step("a deployment that says four runs four at once and no fifth, and a quick call waits behind no slow one", async () => {
+      await worker!.stop();
+      worker = undefined;
+      const liveness = await hold(connectionString);
+      const several = { ...deployment, section: { ...deployment.section, airlock: { concurrency: 4 } } };
+      const runner = await start({ ...airlock, deployment: several }, liveness.key, { noHandleSignals: true });
+      worker = { stop: async () => (await runner.stop(), await liveness.release()) };
+      try {
+        for (const id of ["s1", "s2", "s3"]) await charging("notify", id, HELD);
+        await until("three calls out", () => Promise.resolve(target.held.out === 3));
+        await charging("notify", "quick", 1);
+        assertEquals((await settled("notify", "quick")).status, "settled");
+        assertEquals(target.held.out, 3);
+        for (const id of ["s4", "s5"]) await charging("notify", id, HELD);
+        await until("a fourth call out", () => Promise.resolve(target.held.out === 4));
+        await new Promise((r) => setTimeout(r, 500));
+        assertEquals(target.held.out, 4);
+      } finally {
+        target.held.gate.resolve();
+      }
+      for (const id of ["s1", "s2", "s3", "s4", "s5"]) {
+        assertEquals(await settled("notify", id), { status: "settled", entered: 1, kind: "done", reconciled: false });
+        assertEquals(calls(`notify:${id}`), 1);
+      }
     });
   } finally {
     await worker?.stop();

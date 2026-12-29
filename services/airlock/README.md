@@ -103,6 +103,21 @@ each bridge and the AI gateway is (`BRIDGE_<NAME>_URL`, `TSBIFROST_URL`): an
 origin must expand to an https origin without a path, a URL to an absolute
 http(s) one. The local stack always runs `dev`, on target `compose`.
 
+### Several at once
+
+A deployment's airlock runs one effect or read at a time, or as many as its section's
+`airlock: {concurrency}` says, up to ten. Graphile hands them out; the machine is what orders
+them. Only the outcome leaves an invoking state, so a machine's next invocation on a row is
+not enqueued before its last one settled, retries included, whatever the number. A run
+waiting for its retry holds up no other row.
+
+Nothing orders two rows, or two machines on one row: their runs may overlap and finish either
+way round. Work that must go in sequence across rows is one row's, whose machine invokes
+once per item. An invocation ended by hand ([After a crash](#after-a-crash)) frees its row at
+once, so a run still out at the sink can overlap the row's next.
+
+The edge's airlock takes no number: it leases every due run and its queue's consumer runs them.
+
 ## A handler
 
 `effects/<name>.js` in the program, or one the framework ships and embeds there (pronto's conversion handlers): one ES module, importing nothing, in compute's

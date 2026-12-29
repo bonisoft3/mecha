@@ -70,6 +70,22 @@ export function notDeployed(deployment: Deployment, effect: string, onError: str
   return { target: onError, kind: "failed", data, reconciled: false };
 }
 
+/** The most a deployment may run at once: Graphile's pool and the airlock's
+ * hold ten connections each. */
+export const MAX_CONCURRENCY = 10;
+
+/** How many jobs the deployment's airlock runs at once: one unless its
+ * section says. */
+export function concurrencyOf(deployment: Deployment): number {
+  const airlock = deployment.section.airlock as { concurrency?: unknown } | undefined;
+  if (airlock === undefined) return 1;
+  const n = object(airlock) && Object.keys(airlock).join() === "concurrency" ? airlock.concurrency : undefined;
+  if (typeof n !== "number" || !Number.isInteger(n) || n < 1 || n > MAX_CONCURRENCY) {
+    throw new Error(`deployment ${deployment.name}'s airlock is not {concurrency}, an integer from 1 to ${MAX_CONCURRENCY}: generate the app`);
+  }
+  return n;
+}
+
 /** Whether the deployment calls the effect's sink: one it does not reach it
  * settles not deployed, and reads none of its keys. */
 export function reaches(deployment: Deployment, effect: string): boolean {

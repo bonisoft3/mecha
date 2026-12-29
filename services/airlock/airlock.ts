@@ -21,7 +21,7 @@ import { run, type Runner, type Task } from "graphile-worker";
 import { EventEmitter } from "node:events";
 import pg from "pg";
 import { type Answer, DEFAULT_MOVES, type Effect, LANDED_SQL, LEDGER_OPS_SQL, LEDGER_RUN_SQL, ledgerKeySql, moveLimit, outcome, type Outcome, RECORD_SWEEP_FAILURE_SQL, refusal, refusedSql, skipped, step } from "./reentry.ts";
-import { type Deployment, notDeployed } from "./config.ts";
+import { concurrencyOf, type Deployment, notDeployed } from "./config.ts";
 import { BreakerOpen, type Handler, type Transport } from "./handler.ts";
 import { type BlobStore, stowed } from "./blobs.ts";
 import { expand, get, journalIndexed, journalIndexes, type Read, READ_JOURNAL_SQL, ReadCache, readOutcome, Unparsable, Unsendable } from "./read.ts";
@@ -524,6 +524,7 @@ export async function start(a: Airlock, key: string, opts: { noHandleSignals?: b
 
   const runner = await run({
     connectionString: a.connectionString,
+    concurrency: concurrencyOf(a.deployment),
     events,
     noHandleSignals: opts.noHandleSignals,
     taskList: {

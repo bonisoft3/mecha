@@ -1,5 +1,5 @@
 import { assertEquals, assertThrows } from "@std/assert";
-import { type Config, deploymentNamed, endpoints, expandedSink, identityOf, load, notDeployed, parseConfig, reaches } from "./config.ts";
+import { concurrencyOf, type Config, deploymentNamed, endpoints, expandedSink, identityOf, load, notDeployed, parseConfig, reaches } from "./config.ts";
 
 // The shape pronto's #Deployments emits: a complete section per deployment,
 // the dev one reaching a stand-in that production reaches at its origin.
@@ -143,6 +143,15 @@ Deno.test("an expanded sink is an https origin or an absolute URL, refused namin
     assertEquals(value !== "" && e.message.includes(value), false, e.message);
   }
   assertThrows(() => expandedSink("draft", { ai: "text", tier: "cheap", url: "${TSBIFROST_URL}" }, { TSBIFROST_URL: "tsbifrost:8090" }), Error, "effect draft's url ${TSBIFROST_URL} expands to no absolute http(s) URL");
+});
+
+Deno.test("a deployment runs one effect at a time unless its section says", () => {
+  const running = (airlock?: unknown) => concurrencyOf({ name: "live", effects: {}, section: airlock === undefined ? {} : { airlock: airlock as never } });
+  assertEquals(running(), 1);
+  assertEquals(running({ concurrency: 4 }), 4);
+  for (const bad of [null, {}, 4, { concurrency: 0 }, { concurrency: 11 }, { concurrency: 1.5 }, { concurrency: "4" }, { concurrency: 4, lanes: 2 }]) {
+    assertThrows(() => running(bad), Error, "deployment live's airlock is not {concurrency}, an integer from 1 to 10: generate the app");
+  }
 });
 
 Deno.test("render refuses a sink its environment expands to no URL", async () => {

@@ -1313,6 +1313,8 @@ pgTest(
       await until(async () =>
         (await db.query("SELECT requested = completed AND completed > 3 AS done FROM compute.batch WHERE name = 'standings'")).rows[0].done
       );
+      // A batch reads as completed at its commit, before its release has run.
+      await until(() => Promise.resolve(digestReleased === 1));
       assertEquals([counts.standings, digestCalculations, digestPublications, digestReleased], [4, 1, 1, 1]);
 
       // An ignored source row and a 0-row sink statement do not force republication when the query digest is unchanged.
@@ -1322,6 +1324,7 @@ pgTest(
       await until(async () =>
         (await db.query("SELECT requested = completed AND completed = 5 AS done FROM compute.batch WHERE name = 'standings'")).rows[0].done
       );
+      await until(() => Promise.resolve(digestReleased === 2));
       assertEquals([counts.standings, digestCalculations, digestPublications, digestReleased], [5, 1, 1, 2]);
       await batches.close();
       batches = undefined;
@@ -1336,6 +1339,7 @@ pgTest(
       await until(async () =>
         (await db.query("SELECT requested = completed AND completed = 6 AS done FROM compute.batch WHERE name = 'standings'")).rows[0].done
       );
+      await until(() => Promise.resolve(digestReleased === 3));
       assertEquals([counts.standings, digestCalculations, digestPublications, digestReleased], [6, 2, 2, 3]);
       await batches.close();
       batches = undefined;

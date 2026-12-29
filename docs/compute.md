@@ -16,6 +16,19 @@ A microbatch is a scheduling boundary. It need not correspond to a HOP or TUMBLE
 window, which assigns rows to event-time groups. A correction to a historical row
 can request a new batch without changing which time interval that row belongs to.
 
+## Data-parallel jobs in Futhark
+
+A job's wasm is any WASI command, so a [Futhark](https://futhark-lang.org)
+program needs no host of its own: its `c` backend compiled as a library and
+linked for `wasm32-wasi` with a `main` that reads the job's JSON from stdin and
+writes its answer to stdout, as
+[[../services/compute/testdata/near/build.sh|testdata/near]] does. The `main`
+uses `read` and `write`, not stdio, which asks `fd_fdstat_get` of a host that
+does not provide it. Parallelism comes from the plan, not from Futhark's
+multicore backend, which the WASI host has no threads for: a job that takes a
+slice of its input, as `near_block` takes rows, lets the plan spread one
+computation over the worker pool.
+
 ## Pure job reuse
 
 [[../services/compute/workers.ts|The WASM runner]] automatically reuses successful

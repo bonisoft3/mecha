@@ -39,6 +39,12 @@ outside one, Caddy sorts `uri` ahead of `forward_auth`, and the gate would
 refuse the secret the proxy had just added. mecha's own Caddyfile carries the
 gate, and its smoke drives a shape through it.
 
+Every answer under `/electric/*` leaves the door as `Cache-Control: private,
+no-store`, whoever wrote it. Electric's own header is `public,
+max-age=604800`, and a browser that keeps the answer serves it again without
+the gate, to whoever opens the page next. `no-cache` would ask the gate and
+still leave the rows on the disk of a reader who signed out.
+
 The gate compares what decides reach and admits the rest by name: `table` and
 `where` must equal the token's, every parameter must appear once, the method
 must be GET, and `replica` is admitted only as `full`. It compares the query
@@ -246,9 +252,8 @@ also works where the browser reaches it some other way.
   six anyway, and the split is arithmetic redone whenever a screen grows a
   table. Two findings from it hold regardless: Electric answers CORS itself, so
   a second grant fails every shape with "Access-Control-Allow-Origin contains
-  multiple values"; and shape responses are `public, max-age=604800` with the
-  origin echoed, so without `Vary: Origin` one cached entry serves every origin,
-  and opening a shape URL in a tab poisons it for the app.
+  multiple values"; and it echoes the origin without `Vary: Origin`, so a
+  cache that keeps a shape response serves one entry to every origin.
 - **Only `tls internal` for `localhost`.** Caddy's own root lives in the container,
   so no browser trusts it, and an untrusted certificate blocks WebAuthn.
 - **A CA the checkers trust.** A pair issued in the build, its CA copied into

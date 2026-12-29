@@ -1,4 +1,4 @@
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import { DatabaseSync } from "node:sqlite";
 import "fake-indexeddb/auto";
 import {
@@ -9,6 +9,7 @@ import {
   type SqlBridge,
 } from "./storage.js";
 import { SqliteShapeSnapshotStore } from "./shape-snapshot.js";
+import { fakeElectric } from "./fake-electric.js";
 import { createMechaClient } from "./mecha-client.js";
 
 function nodeSqliteBridge(): SqlBridge {
@@ -192,5 +193,46 @@ describe("SqliteShapeSnapshotStore & offline cold boot", () => {
     // with no column default to recognise it by: replayed under the provisional
     // id, the owner policy refuses it.
     expect(saved.map((tx) => tx.mutations[0].modified.owner ?? tx.mutations[0].modified.writer)).toEqual([realGuest, realGuest]);
+  });
+
+  // Electric sends an update as the key and the columns that changed, and the
+  // snapshot kept it as it came: a cold start offline opened a row without its
+  // other columns.
+  it("keeps a row whole across partial updates", async () => {
+    const sql = nodeSqliteBridge();
+    const type = { type: "text" };
+    const electric = fakeElectric({
+      schema: { expense: { id: type, trip_id: type, label: type } },
+      rows: { expense: [{ id: "e1", trip_id: "t1", label: "taxi" }, { id: "e2", trip_id: "t1", label: "hotel" }] },
+    });
+    const open = (fetcher: typeof fetch) => createMechaClient({
+      authUrl: "http://fake/auth", electricUrl: "http://fake/electric", crudUrl: "http://fake/crud",
+      sql, fetcher, tables: [{ id: "expense", table: "expense", access: { scope: "public" } }],
+    }).collections.expense;
+    const online = open(electric.fetcher);
+    const sub = online.subscribeChanges(() => {}, { includeInitialState: true });
+    await vi.waitFor(() => expect(online.isReady()).toBe(true));
+    electric.push("expense",
+      { operation: "update", value: { id: "e1", label: "cab" }, txid: 2 },
+      // Its base row is in this batch, not yet in the snapshot.
+      { operation: "insert", value: { id: "e3", trip_id: "t1", label: "lunch" }, txid: 2 },
+      { operation: "update", value: { id: "e3", label: "dinner" }, txid: 2 },
+      { operation: "delete", value: { id: "e2" }, txid: 2 });
+    await vi.waitFor(() => expect(online.get("e3")).toMatchObject({ label: "dinner" }));
+    electric.push("expense", { operation: "update", value: { id: "e1", trip_id: "t2" }, txid: 3 });
+    const stored = async () => (await new SqliteShapeSnapshotStore(sql).load("expense", "")).rows.find((r) => r.id === "e1");
+    await vi.waitFor(async () => expect(await stored()).toMatchObject({ trip_id: "t2" }));
+    sub.unsubscribe();
+    await online.cleanup();
+
+    const cold = open(() => Promise.reject(new TypeError("Failed to fetch")));
+    const coldSub = cold.subscribeChanges(() => {}, { includeInitialState: true });
+    await vi.waitFor(() => expect(cold.isReady()).toBe(true));
+    expect(cold.toArray.map(({ id, trip_id, label }: any) => [id, trip_id, label]).sort()).toEqual([
+      ["e1", "t2", "cab"],
+      ["e3", "t1", "dinner"],
+    ]);
+    coldSub.unsubscribe();
+    await cold.cleanup();
   });
 });

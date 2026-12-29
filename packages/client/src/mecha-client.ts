@@ -967,6 +967,11 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       let persistChain: Promise<void> = Promise.resolve()
       let batchOps: ShapeSnapshotOp[] = []
       let batchTruncated = false
+      // The rows as delivered, whole: an update carries the columns that
+      // changed, and the snapshot keeps rows. Not the collection's own, which
+      // wait while a write is in flight; those hold what a resumed stream,
+      // which sends no snapshot, changes.
+      const whole = new Map<string | number, Record<string, unknown>>()
       const skipHydration = Boolean(
         ((params.collection as any).isReloading ?? (params.collection as any)._lifecycle?.reloading) &&
         params.collection.status === "ready",
@@ -983,6 +988,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const applyBegin = (opts?: { snapshot?: boolean }) => {
         batchOps = []
         batchTruncated = opts?.snapshot === true
+        if (batchTruncated) whole.clear()
         sink.begin(opts)
       }
       const applyWrite = (message: any) => {
@@ -991,9 +997,17 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
           : { ...message, value: normalizeRow(t.fields, message.value, "electric") }
         if (normalized.type === "delete") {
           const delKey = normalized.key ?? (normalized.value !== undefined ? getKey(normalized.value) : undefined)
-          if (delKey !== undefined) batchOps.push({ type: "delete", key: String(delKey) })
+          if (delKey !== undefined) {
+            whole.delete(delKey)
+            batchOps.push({ type: "delete", key: String(delKey) })
+          }
         } else if (normalized.value !== undefined) {
-          batchOps.push({ type: "upsert", key: String(getKey(normalized.value)), value: normalized.value })
+          const key = getKey(normalized.value)
+          const value = normalized.type === "update"
+            ? { ...(whole.get(key) ?? params.collection._state.syncedData.get(key)), ...normalized.value }
+            : normalized.value
+          whole.set(key, value)
+          batchOps.push({ type: "upsert", key: String(key), value })
         }
         sink.write(normalized)
       }
@@ -1021,6 +1035,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
       const applyTruncate = () => {
         batchOps = []
         batchTruncated = true
+        whole.clear()
         sink.truncate()
       }
 

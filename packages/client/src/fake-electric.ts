@@ -18,6 +18,8 @@ export interface FakeElectricOptions {
   key?: string
   /** The snapshot's visibility: a change whose txid is below `xmin` is in it. */
   xmin?: number
+  /** Tables read through a subquery, whose rows carry the tag a move-out names. */
+  reached?: string[]
 }
 
 function compare(type: string | undefined, left: string, right: string): number {
@@ -138,23 +140,29 @@ export function fakeElectric(options: FakeElectricOptions) {
   const requests: URL[] = []
   const subsets: FakeSubset[] = []
   const failing = new Map<string, { status: number; body: unknown }[]>()
-  const live = new Map<string, { offset: number; batches: FakeChange[][]; wake: (() => void) | null }>()
+  const live = new Map<string, { offset: number; batches: unknown[][]; wake: (() => void) | null }>()
   const stream = (table: string) => {
     let s = live.get(table)
     if (s === undefined) live.set(table, (s = { offset: 0, batches: [], wake: null }))
     return s
   }
+  const rotations = new Map<string, number>()
+  const handleOf = (table: string) => `h-${table}${rotations.has(table) ? `-${rotations.get(table)}` : ""}`
   const headers = (table: string) => ({
     "content-type": "application/json",
-    "electric-handle": `h-${table}`,
+    "electric-handle": handleOf(table),
     "electric-offset": `0_${stream(table).offset}`,
     "electric-schema": JSON.stringify(options.schema[table]),
     "electric-cursor": String(++cursor),
   })
-  const message = (table: string, operation: string, value: FakeRow, txid?: number) => ({
+  const tag = (handle: string, row: string | null) => `${handle}/${row}`.replaceAll("/", "_")
+  const message = (table: string, operation: string, value: FakeRow, txid?: number, handle = handleOf(table)) => ({
     key: `"public"."${table}"/"${value[key]}"`,
     value,
-    headers: { operation, relation: ["public", table], ...(txid === undefined ? {} : { txids: [txid] }) },
+    headers: {
+      operation, relation: ["public", table], ...(txid === undefined ? {} : { txids: [txid] }),
+      ...(options.reached?.includes(table) ? { tags: [tag(handle, value[key])], active_conditions: [true] } : {}),
+    },
   })
   const upToDate = (table: string) => ({ headers: { control: "up-to-date", global_last_seen_lsn: String(stream(table).offset) } })
   const json = (table: string, body: unknown, status = 200) => new Response(JSON.stringify(body), { status, headers: headers(table) })
@@ -163,11 +171,16 @@ export function fakeElectric(options: FakeElectricOptions) {
     const url = new URL(String(input instanceof Request ? input.url : input))
     if (url.pathname.endsWith("/auth/shape")) {
       const body = JSON.parse(String(init?.body ?? "{}"))
-      return new Response(JSON.stringify({ token: "t", where: `table ${body.table}`, expires_in: 900 }), { status: 200 })
+      const where = options.reached?.includes(body.table) ? `id IN (SELECT row_id FROM ${body.table}_reach)` : `table ${body.table}`
+      return new Response(JSON.stringify({ token: "t", where, expires_in: 900 }), { status: 200 })
     }
     requests.push(url)
     const p = url.searchParams
     const table = p.get("table") ?? ""
+    const unplaced = ["now", "-1"].includes(p.get("offset") ?? "-1")
+    const stale = () => !unplaced && p.get("handle") !== handleOf(table)
+    const refetch = () => json(table, [{ headers: { control: "must-refetch" } }], 409)
+    if (stale()) return refetch()
     if (p.has("subset__where")) {
       const where = p.get("subset__where")!
       const params = JSON.parse(p.get("subset__params") ?? "{}")
@@ -202,7 +215,9 @@ export function fakeElectric(options: FakeElectricOptions) {
       const xmin = String(options.xmin ?? 1)
       return json(table, {
         metadata: { xmin, xmax: xmin, xip_list: [], snapshot_mark: subsets.length, database_lsn: String(stream(table).offset) },
-        data: rows.map((row) => message(table, "insert", row)),
+        // Electric 1.8.1 hashes a subset's tags with the handle the request
+        // states, and reads none from one asked at `now` or `-1`.
+        data: rows.map((row) => message(table, "insert", row, undefined, unplaced ? "" : handleOf(table))),
       })
     }
     if (p.get("live") !== "true") {
@@ -216,9 +231,17 @@ export function fakeElectric(options: FakeElectricOptions) {
         init?.signal?.addEventListener("abort", () => reject(new DOMException("aborted", "AbortError")))
       })
     }
+    if (stale()) return refetch()
     const batch = s.batches.shift()!
     s.offset += 1
-    return json(table, [...batch.map((c) => message(table, c.operation, c.value, c.txid)), upToDate(table)])
+    return json(table, [...batch, upToDate(table)])
+  }
+  const deliver = (table: string, batch: unknown[]) => {
+    const s = stream(table)
+    s.batches.push(batch)
+    const wake = s.wake
+    s.wake = null
+    wake?.()
   }
 
   return {
@@ -236,11 +259,22 @@ export function fakeElectric(options: FakeElectricOptions) {
         } else if (at >= 0) rows[at] = c.value
         else rows.push(c.value)
       }
+      deliver(table, changes.map((c) => message(table, c.operation, c.value, c.txid)))
+    },
+    /** Takes a row out of the reader's reach, deleted or no longer theirs:
+     * Electric says both by the row's tag, and nothing of the row. */
+    moveOut(table: string, id: string, txid: number) {
+      server[table] = (server[table] ?? []).filter((r) => r[key] !== id)
+      deliver(table, [{ headers: { event: "move-out", patterns: [{ pos: 0, value: tag(handleOf(table), id) }], txids: [txid] } }])
+    },
+    /** Drops the shape for a new one, as Electric does when it restarts or
+     * loses it: whoever holds the old handle is told to fetch again. */
+    rotate(table: string) {
+      rotations.set(table, (rotations.get(table) ?? 0) + 1)
       const s = stream(table)
-      s.batches.push(changes)
-      const wake = s.wake
+      s.batches = []
+      s.wake?.()
       s.wake = null
-      wake?.()
     },
     /** Answers the next subsets of `table` with each `status` and `body` in
      * turn, one per subset. */

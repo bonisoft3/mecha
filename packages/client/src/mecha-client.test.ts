@@ -386,6 +386,109 @@ describe("createMechaClient", () => {
     }
   }, 10_000)
 
+  // Electric 1.8.1 tags the rows of a subset asked at `now` without the shape's
+  // handle, so no move-out finds them: a reader who lost a row, by its deletion
+  // or by losing its reach, went on seeing it until something wrote to it.
+  it.each(["a first load", "a shape dropped before its first rows"])("a move-out takes away a row loaded by %s", async (start) => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" } } }
+    const electric = fakeElectric({ schema, reached: ["task"], rows: { task: [{ id: "a", title: "due" }, { id: "b", title: "due" }] } })
+    let drop = start === "a shape dropped before its first rows"
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      authUrl: "http://fake/auth",
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        // A network's delay: the subset is asked before the stream has a position.
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        init?.signal?.throwIfAborted()
+        if (drop && String(input).includes("subset__")) {
+          drop = false
+          electric.rotate("task")
+        }
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+    const view = createLiveQueryCollection({
+      query: (q) => q.from({ row: remote.collections.task }).where(({ row }) => eq(row.title, "due")),
+    })
+    const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+    const shown = () => view.toArray.map((row: any) => row.id).sort()
+    try {
+      await vi.waitFor(() => expect(shown()).toEqual(["a", "b"]))
+      electric.moveOut("task", "b", 7)
+      await vi.waitFor(() => expect(shown()).toEqual(["a"]))
+    } finally {
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections.task.cleanup()
+    }
+  })
+
+  it("asks no subset without a position while a dropped shape starts again", async () => {
+    const schema = { task: { id: { type: "text" }, title: { type: "text" } } }
+    const electric = fakeElectric({ schema, reached: ["task"], rows: { task: [{ id: "a", title: "due" }, { id: "b", title: "late" }] } })
+    const asked: { offset: string | null; live: string | null; subset: boolean }[] = []
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      authUrl: "http://fake/auth",
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        const { searchParams: p } = new URL(String(input))
+        asked.push({ offset: p.get("offset"), live: p.get("live"), subset: p.has("subset__where") })
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        init?.signal?.throwIfAborted()
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+    const open = (title: string) => {
+      const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections.task }).where(({ row }) => eq(row.title, title)) })
+      const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+      return { ids: () => view.toArray.map((row: any) => row.id), close: () => { sub.unsubscribe(); return view.cleanup() } }
+    }
+    const due = open("due")
+    let late: ReturnType<typeof open> | undefined
+    try {
+      await vi.waitFor(() => expect(due.ids()).toEqual(["a"]))
+      await vi.waitFor(() => expect(asked.at(-1)).toEqual({ offset: "0_0", live: "true", subset: false }))
+      electric.rotate("task")
+      await vi.waitFor(() => expect(asked.at(-1)!.offset).toBe("-1"), { interval: 1 })
+      late = open("late")
+      await vi.waitFor(() => expect(late!.ids()).toEqual(["b"]))
+      expect(electric.subsets.map(({ url }) => url.searchParams.get("offset"))).not.toContain("-1")
+    } finally {
+      await late?.close()
+      await due.close()
+      await remote.collections.task.cleanup()
+    }
+  })
+
+  it("asks a table's position before its first subset only where a move-out can name its rows", async () => {
+    const schema = { task: { id: { type: "text" } }, plain: { id: { type: "text" } } }
+    const electric = fakeElectric({ schema, reached: ["task"], rows: { task: [{ id: "a" }], plain: [{ id: "a" }] } })
+    const remote = createMechaClient({
+      tables: [{ id: "task", table: "task", sync: "on-demand" }, { id: "plain", table: "plain", sync: "on-demand" }],
+      electricUrl: "http://fake/electric",
+      authUrl: "http://fake/auth",
+      fetcher: (async (input: RequestInfo | URL, init?: RequestInit) => {
+        await new Promise((resolve) => setTimeout(resolve, 20))
+        init?.signal?.throwIfAborted()
+        return electric.fetcher(input, init)
+      }) as typeof fetch,
+    })
+    for (const table of ["task", "plain"]) {
+      const view = createLiveQueryCollection({ query: (q) => q.from({ row: remote.collections[table] }).where(({ row }) => eq(row.id, "a")) })
+      const sub = view.subscribeChanges(() => {}, { includeInitialState: true })
+      await vi.waitFor(() => expect(view.toArray).toHaveLength(1))
+      sub.unsubscribe()
+      await view.cleanup()
+      await remote.collections[table].cleanup()
+    }
+    const first = (table: string) => electric.requests.find((url) => url.searchParams.get("table") === table)!
+    expect(first("task").searchParams.has("subset__where")).toBe(false)
+    expect(first("plain").searchParams.has("subset__where")).toBe(true)
+    expect(electric.subsets.map(({ table, url }) => [table, url.searchParams.get("offset")])).toEqual([["task", "0_0"], ["plain", "now"]])
+  })
+
   it("does not settle an on-demand handshake on a must-refetch control response", async () => {
     const schema = { task: { id: { type: "text" }, title: { type: "text" }, txid: { type: "int8" } } }
     const electric = fakeElectric({ schema })
@@ -418,7 +521,7 @@ describe("createMechaClient", () => {
               status: 200,
               headers: {
                 "content-type": "application/json",
-                "electric-handle": "h-stale",
+                "electric-handle": "h-task",
                 "electric-offset": "0_0",
                 "electric-schema": JSON.stringify(schema.task),
               },

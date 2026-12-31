@@ -593,6 +593,27 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     return [new Request(input as Request, { headers }), init]
   }
   const batched = config.batchLive ? liveMux(`${electricUrl}/v1/live`, doFetch) : undefined
+  // Electric tags the rows of a subset by the handle its request states, which
+  // one asked before the stream has a position cannot. A move-out names the
+  // shape's own tags, so such a subset is asked from the position it learns
+  // first. Only a predicate with a subquery has rows that move out.
+  const fetchPlaced = async (input: RequestInfo | URL, url: URL, init: RequestInit): Promise<Response> => {
+    const ask = (at: URL) => doFetch(input instanceof Request ? new Request(at, input) : at.href, init)
+    if (!["now", "-1"].includes(url.searchParams.get("offset")!) || !/\bselect\b/i.test(url.searchParams.get("where") ?? "")) return doFetch(input, init)
+    const start = new URL(url)
+    for (const key of [...start.searchParams.keys()]) if (key.startsWith("subset__")) start.searchParams.delete(key)
+    start.searchParams.set("offset", "now")
+    start.searchParams.delete("handle")
+    const position = await ask(start)
+    const handle = position.headers.get("electric-handle"), offset = position.headers.get("electric-offset")
+    // A refusal is the subset's own; an answer that states no position is no subset, and fails as one.
+    if (!position.ok || handle === null || offset === null) return position
+    await position.text()
+    const placed = new URL(url)
+    placed.searchParams.set("handle", handle)
+    placed.searchParams.set("offset", offset)
+    return ask(placed)
+  }
   const subsetFetch = (input: RequestInfo | URL, init: RequestInit | undefined, lifetime: AbortSignal) => {
     [input, init] = withoutEmptyAuth(input, init)
     const url = new URL(input instanceof Request ? input.url : String(input), 'https://mecha.invalid')
@@ -603,7 +624,7 @@ export function createMechaClient(config: MechaClientConfig): MechaClient {
     }
     const requestSignal = init?.signal ?? (input instanceof Request ? input.signal : neverAbort)
     const signal = AbortSignal.any([requestSignal, lifetime])
-    return scheduleSubsetRequest(() => doFetch(input, { ...init, signal }), signal, () => { throw signal.reason ?? new DOMException('Aborted', 'AbortError') })
+    return scheduleSubsetRequest(() => fetchPlaced(input, url, { ...init, signal }), signal, () => { throw signal.reason ?? new DOMException('Aborted', 'AbortError') })
   }
   const gcTime = config.shapeIdleMs ?? SHAPE_IDLE_MS
   const identity = () => config.subject ? config.subject() : config.token?.()

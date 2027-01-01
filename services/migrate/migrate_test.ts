@@ -325,7 +325,11 @@ project: bayt.#project & {name: "large_migration_fixture", dir: "libraries/mecha
 `);
     const nu = `cd ${dir}; use ${root}/plugins/bayt/core/generate.nu; generate --runtime plugins/bayt`;
     await must(run("mise", ["x", "--", "nu", "-c", nu]), "bayt generate");
-    await must(run("docker", ["build", "-q", "--target", "migrate", "-t", tag, "-f", `${dir}/.bayt/Dockerfile.migrate`, dir]), "build migration image");
+    // The Dockerfile's `COPY --parents` needs the frontend its compose file pins:
+    // an older Docker's own refuses the flag.
+    const frontend = (await Deno.readTextFile(`${dir}/.bayt/compose.migrate.yaml`)).match(/BUILDKIT_SYNTAX: >-\s+(\S+)/)?.[1];
+    assert(frontend, "the generated compose file pins a Dockerfile frontend");
+    await must(run("docker", ["build", "-q", "--build-arg", `BUILDKIT_SYNTAX=${frontend}`, "--target", "migrate", "-t", tag, "-f", `${dir}/.bayt/Dockerfile.migrate`, dir]), "build migration image");
     built = true;
     const json = JSON.parse(await must(run("docker", ["run", "--rm", "--entrypoint", "cat", tag, "/pgroll/01_large.json"]), "read migration"));
     assert.deepEqual(json, { operations: [{ sql: { up: sql } }] });

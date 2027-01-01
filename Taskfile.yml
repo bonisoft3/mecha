@@ -67,7 +67,7 @@ tasks:
     desc: "OIDC authorization, issuer isolation and browser sessions"
     dir: services/auth
     cmds:
-      - mise x -- deno check --frozen main.ts main_test.ts
+      - mise x -- deno check --frozen main.ts main_test.ts docker_test.ts
       - mise x -- deno test --frozen --allow-read --allow-write --allow-env oidc_test.ts handles_test.ts deployment_test.ts held_test.ts live_test.ts jwt_test.ts exchange_test.ts
 
   test:machines:
@@ -215,6 +215,12 @@ tasks:
     desc: "Run blobs smoke tests (rclone-s3 + imgproxy)"
     cmds:
       - docker compose up --build --wait smoke-blobs
+
+  integrate:auth:
+    desc: "the auth service's suite over postgres"
+    dir: services/auth
+    cmds:
+      - mise x -- deno test --frozen --allow-read --allow-write --allow-run=docker,deno docker_test.ts
 
   integrate:airlock:
     desc: "airlock end to end: postgres, Graphile, the cluster's daprd and a sink, across crashes; the mail bridge against Mailpit"

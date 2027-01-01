@@ -684,7 +684,7 @@ Deno.test({
     const begun = await stepUpStart.json();
     const stepUpVerify = await serve(atDoor("/auth/step-up/verify", {
       state: begun.state,
-      response: await owner.key.login(begun.challenge, `https://${door}`, { counter: 1 }),
+      response: await owner.key.login(begun.challenge, `https://${door}`, { counter: 1, flags: 0x05 }),
     }, door, undefined, owner.jar, `https://${door}`));
     assertEquals(stepUpVerify.status, 200);
     const upgradedPair = stepUpVerify.headers.getSetCookie().find((c) => c.startsWith(`${SESSION_COOKIE}=`))!.split(";")[0];
@@ -2684,6 +2684,18 @@ Deno.test({
       });
     const a = await account();
     await effect({ role: "app_user", sub: a.user.id });
+    // An upsert that changes nothing still locks its row until commit, which
+    // made one person's writes wait for each other.
+    const mine = JSON.stringify({ role: "app_user", sub: a.user.id });
+    await sql.begin(async (held) => {
+      await held`select set_config('request.jwt.claims', ${mine}, true)`;
+      await held`insert into airlock.external_effect_ledger values (${crypto.randomUUID()}, 'charge', '{}', '{}')`;
+      await sql.begin(async (tx) => {
+        await tx`set local lock_timeout = '1s'`;
+        await tx`select set_config('request.jwt.claims', ${mine}, true)`;
+        await tx`insert into airlock.external_effect_ledger values (${crypto.randomUUID()}, 'charge', '{}', '{}')`;
+      });
+    });
     // The service's own moves stamp no one.
     await effect({ role: "service", sub: a.user.id });
     assertEquals((await ways(a.jar)).recovery, false, "the effect is this sign-in's");

@@ -122,3 +122,4 @@ say:
         cmds:
           - do: "mise x -- deno test --no-config --no-lock --allow-run=docker,cue,mise --allow-read --allow-write --allow-env --allow-net services/migrate/migrate_test.ts tests/planes_test.ts tests/caddy_test.ts"
           - do: "mise x -- task integrate:compute"
+          - do: "mise x -- task integrate:auth"

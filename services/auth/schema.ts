@@ -215,8 +215,9 @@ CREATE INDEX IF NOT EXISTS identity_link_issuer_sub_idx ON mecha_auth.identity_l
  * claims it: the ledger's insert runs in the writer's transaction, under the
  * claims of the request that moved the machine, so a person's write stamps
  * their account and the service's own moves stamp none. Set up recovery is
- * asked of an account so stamped (core.ts). A cluster with no ledger has no
- * external effects to stamp. */
+ * asked of an account so stamped (core.ts). A stamped account is only read,
+ * since an upsert locks its row until the writer commits. A cluster with no
+ * ledger has no external effects to stamp. */
 export const EFFECT_STAMP_FUNCTION = `
 CREATE OR REPLACE FUNCTION mecha_auth.effect_requested() RETURNS trigger
 LANGUAGE plpgsql SECURITY DEFINER SET search_path = pg_catalog AS $stamp$
@@ -226,6 +227,7 @@ BEGIN
   IF claims->>'role' = 'app_user' AND claims->>'sub' ~* '^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$' THEN
     INSERT INTO mecha_auth.account_recovery (user_id, effected_at)
       SELECT u.id, now() FROM public.app_user u WHERE u.id = (claims->>'sub')::uuid
+        AND NOT EXISTS (SELECT 1 FROM mecha_auth.account_recovery r WHERE r.user_id = u.id AND r.effected_at IS NOT NULL)
       ON CONFLICT (user_id) DO UPDATE SET effected_at = coalesce(account_recovery.effected_at, excluded.effected_at);
   END IF;
   RETURN NULL;

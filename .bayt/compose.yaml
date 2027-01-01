@@ -53,6 +53,12 @@ services:
       service: libraries_mecha-auth-image
     profiles:
     - auth-image
+  mirror-image:
+    extends:
+      file: ./compose.mirror-image.yaml
+      service: libraries_mecha-mirror-image
+    profiles:
+    - mirror-image
   ticker-image:
     extends:
       file: ./compose.ticker-image.yaml

@@ -334,6 +334,7 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 	meshInternal: 50002
 	airlock:      9997
 	ticker:       9998
+	mirror:       8095
 	lake:         #LakePort
 	events:       #EventsPort
 }
@@ -765,6 +766,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		// is no browser, and is an account where admit_session admits it.
 		admissionGuests?: true
 		recovery?: {delaySeconds: int & >=0, codes: *true | bool}
+		// Cross-service IVM manifests (paths relative to app root or container mount).
+		exports?:     string
+		mirrors?:     string
+		peerSecrets?: [...string]
 		signIn: {
 			[!~"^(google|apple|bluesky|email)$"]~(K,_): error("signIn.\(K): field not allowed")
 			google?:                                    _#SignInProvider & {_name: "google"}
@@ -1322,27 +1327,44 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 				let _own = X.meta.config == null
 				let _ownConfig = json.Marshal({deployments: dev: identity: providers: [for p, _ in X.capabilities.signIn {p}]})
 				let _config = [if _own {"let config = (($env.BAYT_LOCAL_WORK_DIR? | default $nu.temp-dir) | path join $'auth-config-($nu.pid).json'); '\(_ownConfig)' | save -f $config; "}, "let config = ('\(X.meta.config)' | path expand); "][0]
+				let _hasExports = X.capabilities.exports != _|_
+				let _hasMirrors = X.capabilities.mirrors != _|_
+				let _readLocalExtra = strings.Join([if _hasExports {X.capabilities.exports}, if _hasMirrors {X.capabilities.mirrors}], ",")
+				let _readLocal = [if _readLocalExtra != "" {",\(_readLocalExtra)"}, ""][0]
+				let _readContainer = "/auth/config.json" + [if _hasExports {",\("/auth/exports.json")"}, ""][0] + [if _hasMirrors {",\("/auth/mirrors.json")"}, ""][0]
 				"auth": X._image & {
 					"process-compose": {
 						activate: "mise x --"
 						env?:     _
 					}
-					if !_own {srcs: globs: [X.meta.config]}
+					if !_own || _hasExports || _hasMirrors {
+						srcs: globs: list.Concat([
+							[if !_own {X.meta.config}],
+							[if _hasExports {X.capabilities.exports}],
+							[if _hasMirrors {X.capabilities.mirrors}],
+						])
+					}
 					dockerfile: {
 						from: (_from & {in: X.meta.images.auth}).out
 						// deno runs `main.ts` from the working directory, and bayt
 						// sets one per stage.
 						workdir: "/app"
-						if !_own {copy: [{srcs: [X.meta.config], dst: "/auth/config.json"}]}
+						if !_own || _hasExports || _hasMirrors {
+							copy: list.Concat([
+								[if !_own {srcs: [X.meta.config], dst: "/auth/config.json"}],
+								[if _hasExports {srcs: [X.capabilities.exports], dst: "/auth/exports.json"}],
+								[if _hasMirrors {srcs: [X.capabilities.mirrors], dst: "/auth/mirrors.json"}],
+							])
+						}
 						epilogue: list.Concat([[if _own {"COPY <<'CONFIG' /auth/config.json\n\(_ownConfig)\nCONFIG"}], ["RUN mkdir -p /monorepo"]])
 						user:     _denoUser
 					}
 					expose: http: {port: 9999, env: "PORT"}
 					entrypoint: {
-						do:    "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); \(_config)with-env {PRONTO_CONFIG: $config} { exec deno run --allow-net --allow-env $\"--allow-read=($config)\" --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"
+						do:    "let app = (if (($env.AUTH_APP_DIR? | default '') != '') { $env.AUTH_APP_DIR } else if ('/app/main.ts' | path exists) { '/app' } else if ('services/auth/main.ts' | path exists) { 'services/auth' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/auth') }); \(_config)with-env {PRONTO_CONFIG: $config} { exec deno run --allow-net --allow-env $\"--allow-read=($config)\(_readLocal)\" --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"
 						shell: "nu"
 						dockerfile: {
-							do:    "deno run --allow-net --allow-env --allow-read=/auth/config.json --config /app/deno.json /app/main.ts"
+							do:    "deno run --allow-net --allow-env --allow-read=\(_readContainer) --config /app/deno.json /app/main.ts"
 							shell: "exec"
 						}
 						env: {
@@ -1353,6 +1375,18 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							if X.capabilities.server {
 								ELECTRIC_URL:    {peer: "electric", port: "http", prefix: "http://"}
 								ELECTRIC_SECRET: "${ELECTRIC_SECRET:-\(_devElectricSecret)}"
+							}
+							if X.capabilities.exports != _|_ {
+								EXPORTS_PATH:     X.capabilities.exports
+								TRUSTED_JWKS:     "${TRUSTED_JWKS:-}"
+								TRUSTED_ISSUER:   "${TRUSTED_ISSUER:-}"
+								SHAPE_AUDIENCE:   "${SHAPE_AUDIENCE:-}"
+								ALLOW_DEV_TOKENS: "${ALLOW_DEV_TOKENS:-}"
+							}
+							if X.capabilities.mirrors != _|_ {
+								MIRROR_URL:   {peer: "mirror", port: "http", prefix: "http://"}
+								MIRRORS_PATH: X.capabilities.mirrors
+								SERVICE_JWT:  "${SERVICE_JWT:-\(_devServiceJwt)}"
 							}
 							if X.capabilities.admin != _|_ {
 								ADMIN_POLICY: json.Marshal(X.capabilities.admin)
@@ -1401,8 +1435,66 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 						after: X._schemaReady
 					}
 					compose: {
-						environment: PRONTO_CONFIG: "/auth/config.json"
-						if !_own {develop: watch: [{action: "sync+restart", path: "../\(X.meta.config)", target: "/auth/config.json"}]}
+						environment: {
+							PRONTO_CONFIG: "/auth/config.json"
+							if _hasExports {EXPORTS_PATH: "/auth/exports.json"}
+							if _hasMirrors {MIRRORS_PATH: "/auth/mirrors.json"}
+						}
+						if !_own || _hasExports || _hasMirrors {
+							develop: watch: list.Concat([
+								[if !_own {action: "sync+restart", path: "../\(X.meta.config)", target: "/auth/config.json"}],
+								[if _hasExports {action: "sync+restart", path: "../\(X.capabilities.exports)", target: "/auth/exports.json"}],
+								[if _hasMirrors {action: "sync+restart", path: "../\(X.capabilities.mirrors)", target: "/auth/mirrors.json"}],
+							])
+						}
+					}
+				}
+			}
+			if X.capabilities.mirrors != _|_ {
+				let _mirrorOwn = X.meta.config == null
+				let _mirrorConfig = [if _mirrorOwn {"let config = ''; "}, "let config = ('\(X.meta.config)' | path expand); "][0]
+				mirror: bayt.healthcheck.http200 & X._image & {
+					healthcheck: {
+						port:         8095
+						path:         "/healthz"
+						interval:     "5s"
+						timeout:      "3s"
+						retries:      20
+						start_period: "0s"
+					}
+					expose: http: {port: 8095, env: "PORT"}
+					dockerfile: {
+						from:    (_from & {in: X.meta.images.mirror}).out
+						workdir: "/app/mirror"
+						copy: [
+							if !_mirrorOwn {srcs: [X.meta.config], dst: "/mirror/config.json"},
+							{srcs: [X.capabilities.mirrors], dst: "/mirror/mirrors.json"},
+						]
+					}
+					entrypoint: {
+						do:    "let app = (if (($env.MIRROR_APP_DIR? | default '') != '') { $env.MIRROR_APP_DIR } else if ('/app/mirror/main.ts' | path exists) { '/app/mirror' } else if ('services/mirror/main.ts' | path exists) { 'services/mirror' } else { ((^mise where github:bonisoft3/mecha | str trim) | path join 'services/mirror') }); \(_mirrorConfig)with-env {PRONTO_CONFIG: $config} { exec deno run --allow-net --allow-env $\"--allow-read=($config),\(X.capabilities.mirrors),($app | path join '..')\" --config ($app | path join 'deno.json') ($app | path join 'main.ts') }"
+						shell: "nu"
+						dockerfile: {
+							do:    "deno run --frozen --allow-net --allow-env --allow-read=/mirror/config.json,/mirror/mirrors.json,/app --config /app/mirror/deno.json /app/mirror/main.ts"
+							shell: "exec"
+						}
+						env: {
+							DATABASE_URL:      databaseUrlEnv
+							MIRRORS_PATH:      X.capabilities.mirrors
+							PRONTO_DEPLOYMENT: "${PRONTO_DEPLOYMENT}"
+							PGRST_JWT_SECRET:  jwtSecret
+							SHAPE_IDLE_MS:     "${SHAPE_IDLE_MS:-30000}"
+							if X.capabilities.peerSecrets != _|_ for s in X.capabilities.peerSecrets {(s): "${\(s):-}"}
+						}
+						after: X._schemaReady
+					}
+					compose: {
+						environment: {
+							PRONTO_CONFIG:     "/mirror/config.json"
+							MIRRORS_PATH:      "/mirror/mirrors.json"
+							PRONTO_DEPLOYMENT: "dev"
+						}
+						if !_mirrorOwn {develop: watch: [{action: "sync+restart", path: "../\(X.meta.config)", target: "/mirror/config.json"}]}
 					}
 				}
 			}
@@ -2249,8 +2341,10 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 							// job an interpreter enqueued.
 							WAKE_URLS: list.Concat([
 								[if X.surface.containerCapture {{peer: "mesh-events", port: "http", prefix: "http://", suffix: "/v1.0/healthz/outbound"}}],
-								[if X.surface.containerCapture && len(X.state.effects) > 0 {","}],
+								[if X.surface.containerCapture && (len(X.state.effects) > 0 || X.capabilities.mirrors != _|_) {","}],
 								[if len(X.state.effects) > 0 {{peer: "airlock", port: "tcp", prefix: "http://", suffix: "/healthz"}}],
+								[if len(X.state.effects) > 0 && X.capabilities.mirrors != _|_ {","}],
+								[if X.capabilities.mirrors != _|_ {{peer: "mirror", port: "http", prefix: "http://", suffix: "/healthz"}}],
 							])
 							SERVICE_JWT: "${SERVICE_JWT:-\(_devServiceJwt)}"
 						}
@@ -2723,6 +2817,8 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 			airlock:    #From
 			// The lake writer, for a cluster that keeps events.
 			lake?: #From
+			// The cross-service stream mirror ingestor.
+			mirror?: #From
 		}
 		// The program's effects.json (services/airlock/README.md), relative to
 		// the app dir.

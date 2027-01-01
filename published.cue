@@ -7,7 +7,9 @@ import "strings"
 
 // Only clusters with events need these images. Their pins are optional.
 #EventsImages: ["lake"]
-let releaseImages = [for s in #Images {s}, for s in #EventsImages {s}]
+// Only clusters with cross-service stream mirrors need these images. Their pins are optional.
+#MirrorImages: ["mirror"]
+let releaseImages = [for s in #Images {s}, for s in #EventsImages {s}, for s in #MirrorImages {s}]
 
 // Those built from mecha's sources, which a consumer that builds them from a
 // checkout carries as each target's srcs view (bayt.cue holds this to the

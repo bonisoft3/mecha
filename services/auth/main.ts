@@ -42,6 +42,18 @@ import {
   subsetParams,
 } from "./where.ts";
 import { authorizeStoredDocument } from "./blob-read.ts";
+import {
+  checkExportColumnsParam,
+  checkExportSubsetParams,
+  createDemandLeaseNotifier,
+  DemandLeaseError,
+  type ExportAuthConfig,
+  type ExportsMap,
+  mintExportShapeToken,
+  parseExportsMap,
+  resolveExportAuthConfig,
+  resolveExportCaller,
+} from "./exports.ts";
 import { type Provider } from "./oidc.ts";
 import { liveHandler } from "./live.ts";
 import { deploymentIdentity } from "./deployment.ts";
@@ -271,11 +283,56 @@ async function selectable(table: string): Promise<boolean> {
   return row.allowed === true;
 }
 
+async function isDeclaredTokenRole(role: string): Promise<boolean> {
+  const [present] = await sql`SELECT to_regclass('mecha.token_role') IS NOT NULL AS ok`;
+  if (!present?.ok) return false;
+  const [row] = await sql`SELECT 1 FROM mecha.token_role WHERE role_name = ${role}`;
+  return Boolean(row);
+}
+
+function loadExportsFromEnv(): ExportsMap | undefined {
+  const exportsPath = Deno.env.get("EXPORTS_PATH");
+  if (!exportsPath) return undefined;
+  return parseExportsMap(JSON.parse(Deno.readTextFileSync(exportsPath)));
+}
+
+function exportAuthConfig(exportsMap: ExportsMap | undefined, opts: AuthHandlerOptions): ExportAuthConfig | null {
+  const configuredOrigin = opts.origin ?? ORIGIN;
+  return resolveExportAuthConfig(exportsMap, {
+    origin: configuredOrigin,
+    devDoor: DEV_DOOR,
+    trustedJwks: opts.trustedJwks ?? Deno.env.get("TRUSTED_JWKS") ?? undefined,
+    trustedIssuer: opts.trustedIssuer ?? Deno.env.get("TRUSTED_ISSUER") ?? undefined,
+    shapeAudience: opts.shapeAudience ?? (Deno.env.get("SHAPE_AUDIENCE") || undefined),
+    devSecret: JWT_SECRET,
+    allowDevTokens: Deno.env.get("ALLOW_DEV_TOKENS") === "true",
+    deployment: Deno.env.get("PRONTO_DEPLOYMENT") ?? undefined,
+    isDeclaredRole: opts.isDeclaredRole ?? isDeclaredTokenRole,
+    signShapeToken: signJwt,
+  });
+}
+
 // Mints one token per shape, so a token names the table it was issued for and
 // carries no reach beyond it.
-async function shapeToken(req: Request, account?: AccountGate): Promise<Response> {
+async function shapeToken(
+  req: Request,
+  account?: AccountGate,
+  exportCfg: ExportAuthConfig | null = null,
+  renewLease?: (table: string) => Promise<void>,
+): Promise<Response> {
   const subject = await subjectOf(req);
-  if (subject === "refused" || subject.claims === null) return jsonError(401, "invalid token");
+  if (subject === "refused" || subject.claims === null) {
+    if (exportCfg !== null && req.headers.get("authorization")) {
+      const caller = await resolveExportCaller(req, exportCfg);
+      if (caller !== null) {
+        const body = await readBody(req);
+        if (!body) return jsonError(400, "table required");
+        const minted = await mintExportShapeToken(caller, body, exportCfg);
+        return json(minted.status, minted.body);
+      }
+    }
+    return jsonError(401, "invalid token");
+  }
   const sub = subject.claims.sub as string;
   // A token outlives its account's deletion; the account's shapes do not.
   const [live] = await sql`select 1 from app_user where id = ${sub}`;
@@ -293,6 +350,12 @@ async function shapeToken(req: Request, account?: AccountGate): Promise<Response
   if (whole === null) return jsonError(400, "a whole is one column and one value");
   if (whole !== undefined) {
     if (!(await admitsWhole(sql, body.table, whole, sub))) return jsonError(403, "whole not admitted");
+    try {
+      await renewLease?.(body.table);
+    } catch (e) {
+      if (e instanceof DemandLeaseError) return jsonError(503, e.message);
+      throw e;
+    }
     const where = wholeWhere(whole);
     const token = await signJwt({
       typ: "shape",
@@ -316,6 +379,12 @@ async function shapeToken(req: Request, account?: AccountGate): Promise<Response
       `${body.table} carries no scope_id: it is exempt from the tenancy floor, ` +
         `so no shape over it can be scoped`,
     );
+  }
+  try {
+    await renewLease?.(body.table);
+  } catch (e) {
+    if (e instanceof DemandLeaseError) return jsonError(503, e.message);
+    throw e;
   }
   const token = await signJwt({
     typ: "shape",
@@ -387,13 +456,19 @@ const subsetError = (param: string, message: string) =>
 // Caddy actually received, not about one the client describes: the method and
 // URI arrive in X-Forwarded-Method and X-Forwarded-Uri, and every parameter
 // that decides reach is compared.
-function shapeVerify(req: Request, account?: AccountGate): Promise<Response> {
-  return judgeShape(req.headers.get("x-forwarded-method"), req.headers.get("x-forwarded-uri"), req.headers.get("authorization"), account);
+function shapeVerify(req: Request, account?: AccountGate, renewLease?: (table: string) => Promise<void>): Promise<Response> {
+  return judgeShape(req.headers.get("x-forwarded-method"), req.headers.get("x-forwarded-uri"), req.headers.get("authorization"), account, renewLease);
 }
 
 // The gate's answer for one shape request, however it arrived: Caddy's
 // forward_auth, or one poll of a batch (live.ts).
-async function judgeShape(method: string | null, forwarded: string | null, authHeader: string | null, account?: AccountGate): Promise<Response> {
+async function judgeShape(
+  method: string | null,
+  forwarded: string | null,
+  authHeader: string | null,
+  account?: AccountGate,
+  renewLease?: (table: string) => Promise<void>,
+): Promise<Response> {
   const claims = authHeader?.startsWith("Bearer ") ? await verifyJwt(authHeader.slice("Bearer ".length)) : null;
   // Invalid or expired tokens are always refused 401; absent Authorization may
   // still read public `anon`-selectable shapes with `PUBLIC_WHERE`.
@@ -430,16 +505,21 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
       continue;
     }
     if (key.startsWith("subset__") && !SUBSET_PARAMS.has(key)) return subsetError(key.slice("subset__".length), `${key} is not served`);
-    if (key !== "table" && key !== "where" && !SHAPE_FREE_PARAMS.has(key) && !SUBSET_PARAMS.has(key)) {
+    if (key !== "table" && key !== "where" && key !== "columns" && !SHAPE_FREE_PARAMS.has(key) && !SUBSET_PARAMS.has(key)) {
       return jsonError(403, `${key} is not a shape parameter`);
     }
   }
   const get = (key: string) => params.get(key)?.[0] ?? null;
+  const colCheck = checkExportColumnsParam(get("columns"), claims);
+  if (!colCheck.ok) return jsonError(colCheck.status, colCheck.error);
+  const subsetCheck = checkExportSubsetParams(params.keys(), claims);
+  if (!subsetCheck.ok) return jsonError(subsetCheck.status, subsetCheck.error);
   // A missing parameter is not a matching one. `??` would let an absent `where`
   // read as authorized against a claim that named a predicate.
   const target = get("table");
   if (!validTable(target)) return jsonError(403, "table not authorized");
-  if (account) {
+  const isExportRole = claims?.typ === "shape" && claims?.export_role === true;
+  if (account && !isExportRole) {
     if (!claims) return jsonError(401, "sign-in required");
     const session = claims.typ === "shape" ? claims.session as Row | undefined : claims;
     if (!session || session.sub !== claims.sub || !(await account(session)) || !(await selectable(target))) return jsonError(403, "table not authorized");
@@ -448,7 +528,7 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
   const whole = claims?.typ === "shape" ? claims.whole as { column: string; value: string } | undefined : undefined;
   if (whole !== undefined) {
     if (!(await admitsWhole(sql, target, whole, claims!.sub as string))) return jsonError(403, "whole not admitted");
-  } else {
+  } else if (!isExportRole) {
     const restricted = await restrictedShape(sql, target, claims?.authority);
     if (restricted !== undefined && (!restricted || claims?.typ !== "shape" || restricted !== claims.where)) {
       return jsonError(403, "table not authorized");
@@ -473,6 +553,12 @@ async function judgeShape(method: string | null, forwarded: string | null, authH
   if (subsetOrder !== null && !SUBSET_ORDER.test(subsetOrder)) return subsetError("order_by", "subset__order_by is not a list of columns");
   const subsetLimit = get("subset__limit");
   if (subsetLimit !== null && !SUBSET_LIMIT.test(subsetLimit)) return subsetError("limit", "subset__limit is not a count");
+  try {
+    await renewLease?.(target);
+  } catch (e) {
+    if (e instanceof DemandLeaseError) return jsonError(503, e.message);
+    throw e;
+  }
   return json(200, { ok: true });
 }
 
@@ -530,6 +616,16 @@ export type AuthHandlerOptions = {
   exchanges?: Record<string, Exchange>;
   fetcher?: typeof fetch;
   recovery?: RecoveryConfig;
+  exports?: ExportsMap;
+  trustedJwks?: string;
+  trustedIssuer?: string;
+  shapeAudience?: string;
+  isDeclaredRole?: (role: string) => Promise<boolean>;
+  demandMirrorTables?: ReadonlySet<string>;
+  mirrorUrl?: string;
+  serviceJwt?: string;
+  demandFetcher?: typeof fetch;
+  demandThrottleMs?: number;
 };
 
 export function coreFor(opts: AuthHandlerOptions) {
@@ -585,12 +681,32 @@ const ACCOUNTS_ONLY = Deno.env.get("AUTH_ACCOUNTS_ONLY") === "true";
 const core = coreFor({});
 export const { links, tickets, issueUserToken } = core;
 
+const MIRROR_URL = Deno.env.get("MIRROR_URL") || undefined;
+const SERVICE_JWT = Deno.env.get("SERVICE_JWT") || undefined;
+const DEMAND_MIRROR_TABLES = new Set<string>(
+  (() => {
+    const p = Deno.env.get("MIRRORS_PATH");
+    if (!p) return [];
+    const list = JSON.parse(Deno.readTextFileSync(p)) as { table: string; lifecycle?: string }[];
+    return list.filter((m) => m.lifecycle === "demand").map((m) => m.table);
+  })(),
+);
+
+const ENV_EXPORTS = loadExportsFromEnv();
 export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => Promise<Response> {
   const auth = Object.keys(opts).length === 0 ? core : coreFor(opts);
   const account = auth.accountsOnly ? auth.account : undefined;
+  const exportCfg = exportAuthConfig(opts.exports ?? ENV_EXPORTS, opts);
+  const renewLease = createDemandLeaseNotifier({
+    mirrorUrl: opts.mirrorUrl ?? MIRROR_URL,
+    demandTables: opts.demandMirrorTables ?? DEMAND_MIRROR_TABLES,
+    serviceJwt: opts.serviceJwt ?? SERVICE_JWT,
+    fetcher: opts.demandFetcher,
+    throttleMs: opts.demandThrottleMs,
+  });
   const live = ELECTRIC_URL
     ? liveHandler({
-      verify: (method, uri, authorization) => judgeShape(method, uri, authorization, account),
+      verify: (method, uri, authorization) => judgeShape(method, uri, authorization, account, renewLease),
       electricUrl: ELECTRIC_URL,
       secret: required("ELECTRIC_SECRET"),
     })
@@ -600,7 +716,7 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
     try {
       const answered = auth.route(req);
       if (answered !== null) return await answered;
-      if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req, account);
+      if (req.method === "POST" && path === "/auth/shape") return await shapeToken(req, account, exportCfg, renewLease);
       if (req.method === "GET" && path === "/auth/account/verify") {
         const claims = await bearerClaims(req);
         // The accounts-only gate admits people; the cluster's own service token
@@ -634,7 +750,7 @@ export function createHandler(opts: AuthHandlerOptions = {}): (req: Request) => 
         }, buckets, method);
         return new Response(null, { status, headers: { "cache-control": "private, no-store" } });
       }
-      if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req, account);
+      if (req.method === "GET" && path === "/auth/shape/verify") return await shapeVerify(req, account, renewLease);
       if (req.method === "POST" && path === "/auth/shape/live" && live !== null) return await live(req);
       return jsonError(404, "not found");
     } catch (e) {

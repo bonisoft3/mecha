@@ -1,4 +1,4 @@
-import { errors, jwtVerify, SignJWT } from "jose";
+import { createLocalJWKSet, errors, type JSONWebKeySet, jwtVerify, SignJWT } from "jose";
 import { GUEST_ACR } from "./claims.ts";
 
 // The auth service's own tokens, HS256 through jose, and the encodings and
@@ -102,6 +102,75 @@ export async function signJwt(secret: string, claims: Record<string, unknown>): 
 export async function verifyJwt(secret: string, token: string): Promise<Record<string, unknown> | null> {
   try {
     return (await jwtVerify(token, key(secret), { algorithms: ["HS256"], requiredClaims: ["exp"] })).payload;
+  } catch (e) {
+    if (e instanceof errors.JOSEError) return null;
+    throw e;
+  }
+}
+
+/** Verify an external trusted-issuer JWT against its JWKS and a dedicated
+ * audience. Refuses STACK_ISSUER and symmetric/unsigned algorithms. */
+const TRUSTED_ALGS = ["RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512", "EdDSA"];
+const jwksCache = new Map<string, ReturnType<typeof createLocalJWKSet>>();
+
+/** Parse and validate configured trusted JWKS JSON. Throws loudly on invalid
+ * configuration instead of masking misconfiguration as a caller 401. */
+export function parseTrustedJwks(jwksJson: string): ReturnType<typeof createLocalJWKSet> {
+  const cached = jwksCache.get(jwksJson);
+  if (cached !== undefined) return cached;
+  let parsed: JSONWebKeySet;
+  try {
+    parsed = JSON.parse(jwksJson) as JSONWebKeySet;
+  } catch (e) {
+    throw new Error(`invalid TRUSTED_JWKS configuration: ${(e as Error).message}`);
+  }
+  if (!parsed || typeof parsed !== "object" || !Array.isArray(parsed.keys)) {
+    throw new Error("invalid TRUSTED_JWKS configuration: expected object with keys array");
+  }
+  const jwks = createLocalJWKSet(parsed);
+  jwksCache.set(jwksJson, jwks);
+  return jwks;
+}
+
+export async function verifyTrustedJwt(
+  jwksJson: string,
+  expectedIssuer: string,
+  expectedAudience: string,
+  token: string,
+): Promise<Record<string, unknown> | null> {
+  if (!expectedIssuer || expectedIssuer === STACK_ISSUER) return null;
+  if (!expectedAudience) return null;
+  const jwks = parseTrustedJwks(jwksJson);
+  try {
+    return (await jwtVerify(token, jwks, {
+      algorithms: TRUSTED_ALGS,
+      issuer: expectedIssuer,
+      audience: expectedAudience,
+      requiredClaims: ["exp", "role"],
+    })).payload;
+  } catch (e) {
+    if (e instanceof errors.JOSEError) return null;
+    throw e;
+  }
+}
+
+export const DEV_TOKEN_ISSUER = "mecha:dev-token";
+
+/** Verify a local dev token (dev-token.ts) signed with JWT_SECRET when
+ * TRUSTED_JWKS is not configured. */
+export async function verifyDevRoleJwt(
+  secret: string,
+  expectedAudience: string,
+  token: string,
+): Promise<Record<string, unknown> | null> {
+  if (!secret || !expectedAudience) return null;
+  try {
+    return (await jwtVerify(token, key(secret), {
+      algorithms: ["HS256"],
+      issuer: DEV_TOKEN_ISSUER,
+      audience: expectedAudience,
+      requiredClaims: ["exp", "role"],
+    })).payload;
   } catch (e) {
     if (e instanceof errors.JOSEError) return null;
     throw e;

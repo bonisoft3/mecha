@@ -1,0 +1,10 @@
+{
+  "nodeModulesDir": "auto",
+  "imports": {
+    "jose": "npm:jose@6.2.15",
+    "pg": "npm:pg@8.16.3",
+    "@types/pg": "npm:@types/pg@8.15.4",
+    "@std/assert": "jsr:@std/assert@1.0.11"
+  },
+  "lock": true
+}

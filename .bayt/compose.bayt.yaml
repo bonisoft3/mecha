@@ -16,6 +16,8 @@ include:
   required: false
 - path: ./compose.auth-image.yaml
   required: false
+- path: ./compose.mirror-image.yaml
+  required: false
 - path: ./compose.ticker-image.yaml
   required: false
 - path: ./compose.compute-image.yaml

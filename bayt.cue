@@ -267,7 +267,7 @@ _mecha: bayt.#project & _where & {
 			}
 		}
 		"auth-image": _image & (deno.#cache & {entrypoints: "main.ts", frozen: false}).out & {
-			let _files = [for f in ["deno.json", "deno.lock", "atproto.ts", "blob-read.ts", "claims.ts", "core.ts", "deployment.ts", "exchange.ts", "handles.ts", "held.ts", "jwt.ts", "live.ts", "main.ts", "notify.ts", "oidc.ts", "schema.ts", "session.ts", "where.ts", "whole.ts"] {"services/auth/\(f)"}]
+			let _files = [for f in ["deno.json", "deno.lock", "atproto.ts", "blob-read.ts", "claims.ts", "core.ts", "deployment.ts", "exchange.ts", "exports.ts", "handles.ts", "held.ts", "jwt.ts", "live.ts", "main.ts", "notify.ts", "oidc.ts", "schema.ts", "session.ts", "where.ts", "whole.ts"] {"services/auth/\(f)"}]
 			// deployment.ts reads config.json as the airlock does, with its reader.
 			let _airlock = [for f in ["config.ts", "expand.ts", "reentry.ts"] {"services/airlock/\(f)"}]
 			srcs: globs: list.Concat([_files, _airlock, ["services/compute/language.ts"]])
@@ -278,6 +278,18 @@ _mecha: bayt.#project & _where & {
 				copy: [{srcs: _files, dst: "/app/"}, {srcs: _airlock, dst: "/airlock/"}, {srcs: ["services/compute/language.ts"], dst: "/compute/"}]
 				expose: [9999]
 				cmd: ["run", "--allow-net", "--allow-env", "main.ts"]
+			}
+		}
+		"mirror-image": _image & (deno.#cache & {entrypoints: "main.ts"}).out & {
+			let _mirror = [for f in ["deno.json", "deno.lock", "cursor.sql", "main.ts"] {"services/mirror/\(f)"}]
+			let _auth = [for f in ["jwt.ts", "claims.ts"] {"services/auth/\(f)"}]
+			srcs: globs: list.Concat([_mirror, _auth])
+			dockerfile: {
+				from:    name: _deno
+				workdir: "/app/mirror"
+				copy: [{srcs: _mirror, dst: "/app/mirror/"}, {srcs: _auth, dst: "/app/auth/"}]
+				expose: [8095]
+				cmd: ["run", "--frozen", "--allow-net", "--allow-env", "main.ts"]
 			}
 		}
 		"ticker-image": _image & (deno.#cache & {entrypoints: "main.ts", frozen: false}).out & {

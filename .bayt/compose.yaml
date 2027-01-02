@@ -77,12 +77,6 @@ services:
       service: libraries_mecha-lake-image
     profiles:
     - lake-image
-  activepieces-image:
-    extends:
-      file: ./compose.activepieces-image.yaml
-      service: libraries_mecha-activepieces-image
-    profiles:
-    - activepieces-image
   airlock-image:
     extends:
       file: ./compose.airlock-image.yaml

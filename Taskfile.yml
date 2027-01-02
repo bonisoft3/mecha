@@ -227,13 +227,6 @@ tasks:
     dir: services/airlock
     cmds:
       - mise x -- deno test --frozen --unstable-worker-options --allow-read --allow-write --allow-env --allow-sys --allow-net --allow-run=docker,cue docker_test.ts
-      - task: integrate:mail
-
-  integrate:mail:
-    desc: "Mail HTTP, MIME, SMTP and TLS contract"
-    dir: tests/activepieces-mail
-    cmds:
-      - mise x -- deno test --frozen --allow-read --allow-write --allow-env --allow-net --allow-run --allow-sys=ca integrate_test.ts transport_test.ts tls_test.ts
 
   # ================================================================
   # Benchmarks

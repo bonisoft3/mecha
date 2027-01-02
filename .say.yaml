@@ -19,15 +19,14 @@ say:
         - "libraries/mecha/**"
         - "plugins/sayt/**"
         - "plugins/bayt/**"
-        - "plugins/omnishell/**"
-        - "plugins/pronto/**"
         - "cue.mod/**"
         - ".mise.toml"
         - "mise.lock"
     rulemap:
       builtin: null
+      # Task sources omit transitive imports. Force execution on a Bayt miss.
       proto:
-        unit: {seeded: false}
+        unit: &local {seeded: false, exclude: ["libraries/mecha/packages/machine-test/**"]}
         priority: -2
         cmds:
           - do: "mise x -- task buf:generate"
@@ -35,57 +34,94 @@ say:
           - do: "buf lint proto"
       # The single-file page's cluster under the pins a bundler takes from it.
       cluster:
-        unit: {seeded: false}
+        unit: *local
         priority: -1
         cmds:
           - do: "mise x -- deno test --no-config --import-map packages/mecha-browser/cluster.deno.json --lock packages/mecha-browser/deno.lock --frozen --allow-read --allow-env packages/mecha-browser/cluster_test.ts packages/mecha-browser/drains_test.ts packages/mecha-browser/shapes_test.ts packages/incremental-views/runtime_test.ts"
       ticker:
-        unit: &service {seeded: false, exclude: ["plugins/pronto/**", "plugins/omnishell/**"]}
+        unit:
+          seeded: false
+          srcs:
+            - "libraries/mecha/*"
+            - "libraries/mecha/services/ticker/**"
+            - "plugins/sayt/**"
+            - "plugins/bayt/**"
+            - ".mise.toml"
+            - "mise.lock"
         priority: -1
         cmds:
-          - do: "mise x -- task test:ticker"
+          - do: "mise x -- task --force test:ticker"
       compute:
-        unit: *service
+        unit: *local
         priority: -1
         cmds:
-          - do: "mise x -- task test:compute"
+          - do: "mise x -- task --force test:compute"
       lake:
-        unit: *service
+        unit:
+          seeded: false
+          srcs:
+            - "libraries/mecha/*"
+            - "libraries/mecha/services/lake/**"
+            - "libraries/mecha/services/compute/pg-test.ts"
+            - "plugins/sayt/**"
+            - "plugins/bayt/**"
+            - ".mise.toml"
+            - "mise.lock"
         priority: -1
         cmds:
-          - do: "mise x -- task test:lake"
+          - do: "mise x -- task --force test:lake"
       durex:
-        unit: *service
+        unit:
+          seeded: false
+          srcs:
+            - "libraries/mecha/*"
+            - "libraries/mecha/services/durex/**"
+            - "libraries/mecha/services/compute/pg-test.ts"
+            - "plugins/sayt/**"
+            - "plugins/bayt/**"
+            - ".mise.toml"
+            - "mise.lock"
         priority: -1
         cmds:
-          - do: "mise x -- task test:durex"
+          - do: "mise x -- task --force test:durex"
       airlock:
-        unit: *service
+        unit: *local
         priority: -1
         cmds:
-          - do: "mise x -- task test:airlock"
+          - do: "mise x -- task --force test:airlock"
       auth:
-        unit: *service
+        unit:
+          seeded: false
+          srcs:
+            - "libraries/mecha/*"
+            - "libraries/mecha/services/auth/**"
+            - "libraries/mecha/services/airlock/**"
+            - "libraries/mecha/services/database/rls/**"
+            - "libraries/mecha/packages/client/**"
+            - "plugins/sayt/**"
+            - "plugins/bayt/**"
+            - ".mise.toml"
+            - "mise.lock"
         priority: -1
         cmds:
           - do: "mise x -- task test:auth"
       pgroll:
-        unit: {seeded: false}
+        unit: *local
         priority: -1
         cmds:
           - do: "mise x -- task test:pgroll"
       cluster-tmpl:
-        unit: {seeded: false}
+        unit: *local
         priority: -1
         cmds:
           - do: "mise x -- task test:cluster"
       isolate:
-        unit: {seeded: false}
+        unit: *local
         priority: -1
         cmds:
           - do: "mise x -- task test:isolate"
       browser:
-        unit: *service
+        unit: *local
         priority: -1
         cmds:
           - do: "mise x -- task test:browser"

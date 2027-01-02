@@ -10,7 +10,7 @@ import { ENDOWABLE } from "./services/compute/language.ts";
 const MECHA = fileURLToPath(new URL(".", import.meta.url));
 
 type Effect = { name: string; origin?: string; bridge?: string; ai?: "text" | "image"; tier?: "cheap" | "heavy"; handler?: string; secrets?: string[]; simulator?: true; deployed?: false };
-type Bridge = { name: string; container: string; port?: number; action?: string; targets?: string[]; instance_type?: string; simulator?: boolean | Record<string, unknown>; appliance?: Record<string, unknown> };
+type Bridge = { name: string; container: string; port?: number; targets?: string[]; instance_type?: string; simulator?: boolean | Record<string, unknown>; appliance?: Record<string, unknown> };
 type State = {
   migrations: string[];
   pipelines: { name: string; file: string; group?: string }[];
@@ -408,29 +408,19 @@ Deno.test("a key of an effect the dev deployment does not reach is not required 
 // server a test points inside the stack.
 const MAIL: Bridge = { name: "mail", container: "smtp", simulator: true };
 const CONFIRM: Effect = { name: "confirm", bridge: "mail" };
-const activepiecesConfig = { image: {name: "img"}, source: "activepieces/integrations", secrets: ["SMTP_AUTH_JSON"] };
-const activepiecesTarget = (config = activepiecesConfig) => `(#ActivepiecesContainer & ${JSON.stringify(config)}).target`;
+const smtp = `{smtp: {dockerfile: from: name: "img", compose: {}}}`;
 const withContainers = (state: Partial<State>, containers: string) => `(${cluster(state, {})} & {surface: targets: ${containers}})`;
 const runtimeWith = (state: Partial<State>, containers: string, field = "targets") =>
   evaluated(`(#Runtime & {project: "p", cluster: ${withContainers(state, containers)}}).${field}`);
 
-Deno.test("Activepieces is an ordinary container serving an Airlock bridge", async () => {
-  const got = await runtimeWith({effects: [PROBE, CONFIRM], bridges: [MAIL]}, `{smtp: ${activepiecesTarget()}}`);
+Deno.test("the mesh reaches an ordinary bridge through its dedicated network", async () => {
+  const got = await runtimeWith({effects: [PROBE, CONFIRM], bridges: [MAIL]}, smtp);
   assert.equal(got.ok, true, got.stderr);
   const t = got.value;
   const bridge = t.smtp;
-  assert.equal(bridge.dockerfile.workdir, "/app");
-  assert.deepEqual(bridge.srcs.globs, ["activepieces/integrations/**"]);
-  assert.equal(bridge.dockerfile.cmd, undefined);
   assert.deepEqual(bridge.compose.networks, {"airlock-out": {aliases: ["smtp"]}, "bridge-mail-egress": {aliases: ["smtp"]}});
   const networks = await exported({ effects: [PROBE, CONFIRM], bridges: [MAIL] }, "surface.networks");
   assert.deepEqual(networks.value["bridge-mail-egress"], {});
-  assert.deepEqual(bridge.compose.environment, {
-    ACTIVEPIECES_MANIFEST: "/app/manifest.json",
-    ACTIVEPIECES_REGISTRY: "/app/registry.ts",
-    PORT: "8080",
-    SMTP_AUTH_JSON: "${SMTP_AUTH_JSON:?SMTP_AUTH_JSON is required by the integration hatch}",
-  });
   assert.equal(t["airlock-mesh"].compose.environment.AIRLOCK_BRIDGES, "mail");
   assert.deepEqual(t["airlock-mesh"].compose.depends_on["p-smtp"], { condition: "service_started" });
   assert.ok(t["airlock-mesh"].deps.includes(":smtp:outs"));
@@ -450,7 +440,7 @@ Deno.test("the local stack runs a bridge only as its simulator", async () => {
   assert.deepEqual(stub.value.smtp.compose.networks, {"airlock-out": {aliases: ["smtp"]}, "bridge-mail-egress": {aliases: ["smtp"]}});
   // Without a simulator the real container never starts locally: none wired,
   // none waited on, though the release's container is declared.
-  const bare = await runtimeWith({effects: [PROBE, CONFIRM], bridges: [{ name: "mail", container: "smtp" }]}, `{smtp: ${activepiecesTarget()}}`);
+  const bare = await runtimeWith({effects: [PROBE, CONFIRM], bridges: [{ name: "mail", container: "smtp" }]}, smtp);
   assert.equal(bare.ok, true, bare.stderr);
   assert.equal(bare.value.smtp, undefined);
   assert.equal(bare.value["airlock-mesh"].compose.environment.AIRLOCK_BRIDGES, "");
@@ -471,13 +461,6 @@ Deno.test("a simulator is the container itself or an image of its own, never nei
   assert.equal(own.ok, true, own.stderr);
   assert.equal(own.value.smtp.dockerfile.from.name, "real@sha256:fixture");
   assert.equal(own.value["airlock-mesh"].compose.environment.AIRLOCK_BRIDGES, "mail");
-});
-
-Deno.test("Activepieces container requires valid secret names", async () => {
-  for (const secret of ["smtp_auth", "1KEY", ""]) {
-    const got = await evaluated(activepiecesTarget({...activepiecesConfig, secrets: [secret]}));
-    assert.equal(got.ok, false, secret);
-  }
 });
 
 Deno.test("a custom acquisition container gets the bridge role without mail configuration or implicit database access", async () => {
@@ -751,16 +734,6 @@ Deno.test("the release builds exactly the published images", async () => {
   assert.deepEqual(matrix[1].slice(1, -1).split(",").map((s) => s.trim()), images);
 });
 
-Deno.test("the standalone Activepieces Dockerfile matches the shared build recipe", async () => {
-  const out = await new Deno.Command("cue", {
-    args: ["export", "./services/activepieces:activepieces", "-e", "Dockerfile", "--out", "text"],
-    cwd: MECHA, stdout: "piped", stderr: "piped",
-  }).output();
-  assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
-  const dockerfile = new TextDecoder().decode(out.stdout);
-  assert.equal(dockerfile, await Deno.readTextFile(`${MECHA}services/activepieces/Dockerfile`));
-});
-
 // The migration runner is the database image run as a runner: pgroll and the
 // script ship there, so one image serves both and one pin names it.
 Deno.test("the migrate runner takes the database image", async () => {
@@ -816,15 +789,15 @@ Deno.test("the blob store runs rclone's own image", async () => {
   assert.match(got.value.entrypoint.join(" "), /mkdir -p .*RCLONE_LOCAL_BUCKET.* && exec rclone serve s3/);
 });
 
-Deno.test("a cluster requires the core published images; Activepieces, pglite-workerd, and duckdb-workerd stay outside #Cluster.meta.images", async () => {
+Deno.test("a cluster requires the core published images; pglite and duckdb-workerd stay outside #Cluster.meta.images", async () => {
   const out = await new Deno.Command("cue", {
     args: ["export", ".:cluster", "-e", "{images: [for k, _ in #Cluster.meta.images {k}], published: #Images}"],
     cwd: MECHA, stdout: "piped", stderr: "piped",
   }).output();
   assert.equal(out.success, true, new TextDecoder().decode(out.stderr));
   const { images, published } = JSON.parse(new TextDecoder().decode(out.stdout));
-  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "activepieces" && s !== "pglite" && s !== "duckdb-workerd").sort());
-  assert.deepEqual([...published].sort(), ["activepieces", "airlock", "auth", "clock", "compute", "conduit", "database", "duckdb-workerd", "extensions", "mesh", "pglite", "ticker"]);
+  assert.deepEqual([...images].sort(), published.filter((s: string) => s !== "pglite" && s !== "duckdb-workerd").sort());
+  assert.deepEqual([...published].sort(), ["airlock", "auth", "clock", "compute", "conduit", "database", "duckdb-workerd", "extensions", "mesh", "pglite", "ticker"]);
 });
 
 Deno.test("#MechaPglite is a valid pinned release image", async () => {

@@ -671,7 +671,6 @@ Deno.test({ name: "the airlock runs every effect to an outcome, across crashes, 
     await t.step("an endpoint's base path stays beneath the handler's", async () => {
       await meshTransport(mesh)("based", "/x", { method: "POST", body: { amount: 1 } }, "based:1", {});
       assertEquals(target.paths.at(-1), "/actions/send/x");
-      // An Activepieces bridge's action is the endpoint itself.
       await meshTransport(mesh)("based", "/", { method: "POST", body: { amount: 1 } }, "based:2", {});
       assertEquals(target.paths.at(-1), "/actions/send");
     });

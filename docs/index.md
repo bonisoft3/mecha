@@ -47,8 +47,6 @@
 * [@mecha/lake](../packages/lake/README.md) - reference: The browser-side consumer of a published DuckLake.
 * [The lake writer](../services/lake/README.md) - reference: The service that commits event batches into a DuckLake over a Postgres catalog — its HTTP contract, the event's shape, its environment and its scheduled maintenance.
 
-* [[../services/activepieces/README|Activepieces runner]] — app-selected standard pieces, scoped actions and process isolation; optional [[../pieces/mail/README|mail piece]].
-
 # Archive
 
 * [[decisions/2026-11-23-incremental-test-execution|Incremental execution experiments]] - archived: synthetic and IVM evidence; the live Cortex contract is in [[machine-testing#incremental-cortex-revisions|machine testing]].

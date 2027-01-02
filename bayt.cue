@@ -29,7 +29,6 @@ import (
 	mise "github.com/bonisoft3/bayt/stacks/mise"
 	sayt "github.com/bonisoft3/bayt/stacks/sayt"
 	cluster "github.com/bonisoft3/mecha:cluster"
-	activepieces "github.com/bonisoft3/mecha/services/activepieces:activepieces"
 	pljs "github.com/bonisoft3/mecha/services/database/pljs"
 )
 
@@ -340,7 +339,6 @@ _mecha: bayt.#project & _where & {
 				cmd: ["run", "--allow-ffi", "--allow-read", "--allow-write", "--allow-net", "--allow-env", "--allow-sys", "/app/main.ts"]
 			}
 		}
-		"activepieces-image": (activepieces.#Target & {source: "services/activepieces"}).target
 		// The handler cage imports compute's realm through its sibling directory.
 		"airlock-image": _image & (deno.#cache & {entrypoints: "main.ts cage.ts tsbifrost.ts"}).out & {
 			let _airlock = ["deno.json", "deno.lock", "main.ts", "config.ts", "render.ts", "expand.ts", "airlock.ts", "handler.ts", "admission.ts", "cage.ts", "reentry.ts", "read.ts", "blobs.ts", "multipart.ts", "seal.ts", "seal-tables.ts", "pdf.ts", "xlsx.ts", "tsbifrost.ts", "ai-models.ts", "white-background.ts", "package.json", "dapr.yaml"]

@@ -268,7 +268,6 @@ _machineTimersSql: _ @embed(file="services/ticker/machine-timers.sql", type=text
 	let BR = self
 	name:      =~#EffectName
 	container: =~#EffectName
-	action?:   =~"^[a-zA-Z][a-zA-Z0-9_]*$"
 	port:      *8080 | int & >=1 & <=65535
 	// An isolate hatch's bridge: its container is the one #IsolateContainer
 	// generates under the hatch's name, serving #BridgePort, and on cloudflare
@@ -962,7 +961,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 		name:      [if regexp.Match(#EffectName, b.name) {b.name}][0]
 		container: [if regexp.Match(#EffectName, b.container) {b.container}][0]
 		port:      b.port
-		if b.action != _|_ {action: b.action}
 	}]
 
 	// The secrets, each matched like the fields above. Read from the
@@ -2540,7 +2538,6 @@ _devLakeReaderPassword:    "dev-lake-reader-password"
 									peer:   b.container
 									port:   "http"
 									prefix: "http://"
-									if b.action != _|_ {suffix: "/actions/\(b.action)"}
 								}
 							}
 						}

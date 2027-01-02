@@ -43,7 +43,6 @@ This file is the contract.
   handler the airlock would refuse fails before it is deployed.
 - [dapr.yaml](dapr.yaml): the airlock daprd's configuration, the bindings API
   and nothing else.
-- [[../activepieces/README|Activepieces runner]]: standard pieces in application container hatches.
 - [[../durex/graphile.sql|Graphile's shared schema]], written by [[../durex/graphile_sql.ts|its generator]]
   (`task generate:graphile`): Graphile Worker's schema as one initdb step.
 
@@ -513,14 +512,10 @@ bindings-only API and the airlock's `--allow-net` remain, and a bridge's own
 destination policy carries the rest
 ([[../../../../plugins/pronto/docs/release-targets#docker|the docker target]]).
 
-Mecha's `#ActivepiecesContainer` supplies the generic action runner. Pronto
-instantiates it from a container hatch's `activepieces` definition and scopes
-each bridge to one action alias. Applications select local or pinned catalogue
-pieces and own their fixed inputs, contracts and credential references. See
-[[../../../../plugins/pronto/docs/activepieces-hatches|Activepieces hatches]].
-The optional [[../../pieces/mail/README|mail piece]] implements SMTP; no mail
-transport knowledge is built into the runner. Past a bridge, as past any sink,
-external delivery remains subject to the effect's reentry policy.
+The application owns the bridge protocol. If the provider can accept a
+request before its reply is lost, the effect's reentry policy must account
+for uncertain delivery. A stable request key only prevents duplicates when
+the recipient honors it.
 
 **The wake is the ticker's.** Inside a running cluster the airlock is
 reactive: it hears every enqueue at its commit. For a cluster scaled to zero,

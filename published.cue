@@ -3,7 +3,7 @@ package cluster
 import "strings"
 
 // Pronto pins every core image in clusters/mecha.cue.
-#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "activepieces", "pglite", "duckdb-workerd"]
+#Images: ["database", "extensions", "mesh", "conduit", "auth", "ticker", "clock", "compute", "airlock", "pglite", "duckdb-workerd"]
 
 // Only clusters with events need these images. Their pins are optional.
 #EventsImages: ["lake"]
@@ -14,7 +14,7 @@ let releaseImages = [for s in #Images {s}, for s in #EventsImages {s}, for s in 
 // Those built from mecha's sources, which a consumer that builds them from a
 // checkout carries as each target's srcs view (bayt.cue holds this to the
 // targets).
-#Sourced: ["database", "extensions", "mesh", "auth", "ticker", "clock", "compute", "airlock", "activepieces"]
+#Sourced: ["database", "extensions", "mesh", "auth", "ticker", "clock", "compute", "airlock"]
 
 // The targets an image builds from in a checkout, beside its own (bayt.cue):
 // a consumer that builds the image there declares these too.

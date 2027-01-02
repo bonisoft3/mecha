@@ -88,14 +88,14 @@ jobs:
         if: startsWith(github.ref, 'refs/tags/')
         run: echo '${{ matrix.arch }}=${{ steps.build.outputs.digest }}' >> "$GITHUB_OUTPUT"
 
-  # One pin per service in #Images and #EventsImages for Pronto's clusters/mecha.cue.
+  # One pin per service in #Images, #EventsImages and #MirrorImages for Pronto's clusters/mecha.cue.
   images:
     needs: lake
     runs-on: ubuntu-latest
     strategy:
       fail-fast: true
       matrix:
-        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, pglite, duckdb-workerd, lake]
+        service: [database, extensions, mesh, conduit, auth, ticker, clock, compute, airlock, pglite, duckdb-workerd, lake, mirror]
     steps:
       - name: Checkout
         uses: actions/checkout@v4

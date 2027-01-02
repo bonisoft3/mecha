@@ -725,7 +725,7 @@ Deno.test("a lake pin must name the lake image", async () => {
 });
 
 Deno.test("the release builds exactly the published images", async () => {
-  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "[for s in #Images {s}, for s in #EventsImages {s}]"], cwd: MECHA, stdout: "piped" }).output();
+  const out = await new Deno.Command("cue", { args: ["export", ".:cluster", "-e", "[for s in #Images {s}, for s in #EventsImages {s}, for s in #MirrorImages {s}]"], cwd: MECHA, stdout: "piped" }).output();
   assert.equal(out.success, true);
   const images: string[] = JSON.parse(new TextDecoder().decode(out.stdout));
   const cd = await Deno.readTextFile(`${MECHA}.github/workflows/cd.yml`);
